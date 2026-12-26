@@ -1185,6 +1185,8 @@ virtual clock, which runs on while the card's synchronous I/O holds
 the vCPUs, here with the host also writing back a copy of the image;
 three later runs did not reset. Killing rpi5-boot left its QEMU running on the card, so QEMU
 now ends with rpi5-boot. The image is not in CI.
+The 2026-12-24 image (kernel 6.18.65), on QEMU v11.2.0, passes the same
+test: the system comes up running, reboots and powers off.
 
 #### WS3.6 Reset and power semantics (done)
 *Delivered:* the audit found every stateful child of the SoC on the main
