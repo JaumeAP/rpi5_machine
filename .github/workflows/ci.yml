@@ -17,13 +17,13 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           fetch-depth: 1
@@ -38,7 +38,7 @@ jobs:
             libglib2.0-dev libpixman-1-dev libfdt-dev
 
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-${{ runner.os }}-${{ hashFiles('.gitmodules', 'patches/**', 'overlay/**') }}
@@ -50,7 +50,7 @@ jobs:
 
       # ruff is pinned here; its rules are in ruff.toml
       - name: Install ruff
-        run: pipx install ruff==0.15.20
+        run: pipx install ruff==0.17.8
 
       - name: Lint
         run: make lint
@@ -73,7 +73,7 @@ jobs:
           echo "$RUNNER_TEMP/dtschema/bin" >> "$GITHUB_PATH"
 
       - name: Restore processed device-tree bindings
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build-dt-schema
           key: dt-schema-2026.12-${{ hashFiles('Makefile') }}
@@ -83,7 +83,7 @@ jobs:
 
       # Built from the pins in the script, which make up the cache key
       - name: Restore the firmware
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build-firmware
           key: firmware-${{ hashFiles('scripts/firmware') }}
