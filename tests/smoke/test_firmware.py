@@ -35,7 +35,7 @@ MODULES = FIRMWARE / "modules"
 FIRMWARE_DTB = FIRMWARE / "bcm2712-rpi-5-b.dtb"
 
 # What TF-A prints each time it starts
-TFA_BANNER = "NOTICE:  BL31: v2.15.0(release)"
+TFA_BANNER = "NOTICE:  BL31: v2.16.0(release)"
 
 # The suite's tests for EL3, which runs TF-A here
 EL3_ONLY = {"timer/secure-physical", "gic/security-groups"}
@@ -291,7 +291,7 @@ class BootTest(unittest.TestCase):
                 ])
                 self.assertTrue(reached, out)
                 self.assertIn(TFA_BANNER, out)
-                self.assertIn("U-Boot 2026.07", out)
+                self.assertIn("U-Boot 2026.10", out)
                 self.assertIn("RPI 5 Model B (0xb04170)", out)
                 self.assertIn("Starting kernel ...", out)
                 self.assertLinuxBooted(out, dtb)

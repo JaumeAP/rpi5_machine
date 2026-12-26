@@ -33,12 +33,12 @@
 set -euo pipefail
 
 TFA_URL=https://github.com/ARM-software/arm-trusted-firmware.git
-TFA_TAG=v2.15.0
-TFA_COMMIT=da738d5eae93af342fdc4995dd3c05acb4c9d757
+TFA_TAG=v2.16.0
+TFA_COMMIT=87cc230066271910096e025cf07376dba6c361d8
 
 UBOOT_URL=https://github.com/u-boot/u-boot.git
-UBOOT_TAG=v2026.07
-UBOOT_COMMIT=ece349ade2973e220f524ce59e59711cc919263f
+UBOOT_TAG=v2026.10
+UBOOT_COMMIT=5508406582f6f7120dce0c4b3059819a41788db2
 
 EDK2_URL=https://github.com/worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip
 EDK2_SHA256=2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724

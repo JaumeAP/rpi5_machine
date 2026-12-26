@@ -997,11 +997,11 @@ guest, which passes its PSCI tests against TF-A's PSCI instead of QEMU's.
 
 #### WS3.4 TF-A, U-Boot and UEFI validation (done)
 *Delivered:* `make check-firmware` boots each chain as far as the missing
-storage lets it, in CI: TF-A v2.15.0's `rpi5` BL31 entering the Raspberry
+storage lets it, in CI: TF-A v2.16.0's `rpi5` BL31 entering the Raspberry
 Pi OS kernel (6.18, from release 1.20260915 of the Raspberry Pi firmware
 repository) at EL2, on the built-in tree and on the firmware's
 `bcm2712-rpi-5-b.dtb`, until it waits for its root device; the same
-through U-Boot v2026.07 (`rpi_arm64_defconfig`, which finds no SD card,
+through U-Boot v2026.10 (`rpi_arm64_defconfig`, which finds no SD card,
 USB or network, so the test gives `booti` a kernel placed in memory);
 and the community EDK2 port's v0.3 release (its own TF-A v2.10 and UEFI
 in `RPI_EFI.fd`, its device tree at `0x1f_0000`) to the UEFI shell,
