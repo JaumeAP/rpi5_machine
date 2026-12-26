@@ -75,7 +75,7 @@ Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, 
 
 | Area | State |
 | --- | --- |
-| Repository | pinned QEMU v11.1.1 submodule, overlay + patch series (patches may share files) managed by `scripts/qemu-tree`, the Raspberry Pi utilities pinned as a submodule for `dtmerge`, CI with ccache |
+| Repository | pinned QEMU v11.2.0 submodule, overlay + patch series (patches may share files) managed by `scripts/qemu-tree`, the Raspberry Pi utilities pinned as a submodule for `dtmerge`, CI with ccache |
 | Kconfig (WS0.6) | every BCM283x device model has its own symbol, so `bcm2712` can select just the models it reuses; a `raspi5b`-only configuration is checked (`make check-minimal`) |
 | SoC (`bcm2712`) | 1–4 Cortex-A76 (`MPIDR.Aff1` = core with `MPIDR.MT` set (WS1.2), CNTFRQ 54 MHz, optional EL3, the IMPDEF registers firmware writes (WS1.5), warm reset through `RMR_EL3` (WS3.3)), GIC-400 with 288 SPIs, 5 priority bits and all timer/maintenance PPIs, UART10 (PL011), UARTA (a 16550 with 32-byte FIFOs, WS4.5), system timer (WS2.1), watchdog and reset status (WS2.4), RNG200 (WS2.5), the AVS monitor's temperature sensor (WS2.6), the seven brcmstb level 2 interrupt controllers (WS4.1), the two brcmstb GPIO blocks (WS4.2) and their pin controllers (WS4.3), the HDMI ports' two DDC I²C controllers (WS4.4), the two SD hosts with SDMA and ADMA2 (WS5.1), the three PCIe root complexes with their root ports, windows, INTx and RC-internal MSI, and the reset controller and PHY calibration block (WS6.1), the two MIPs that turn PCIe MSIs into SPIs (WS6.2), PCIe2 optionally started as the firmware leaves it with `pciex4_reset=0` (WS6.4), VideoCore mailbox with the BCM283x property and framebuffer channels (WS2.2), every identity tag answered (WS2.3a) and the Pi 5 firmware's own answers: its clocks, power domains and devices, temperature limit and reboot flags (WS2.3b), its framebuffer, kept within the VideoCore's 4 MiB (WS2.3c), its real-time clock (WS2.3d), the temperature the AVS monitor reads (WS2.6) and `vcgencmd`'s text commands (WS2.3f), complete memory map with T0 placeholders and two catch-all windows |
 | Board (`raspi5b`) | 1/2/4/8/16 GiB RAM, board revision code, serial number (`serial=`), PSCI over SMC with EL2 entry (default) or guest-owned EL3 (`secure=on`), firmware such as TF-A's BL31 loaded with `-bios` and handed the kernel, initrd and device tree as the Pi's firmware does (WS3.3), system reset and power-off through PSCI, the watchdog and the monitor (WS3.6), with what a reset leaves for the next boot read, and set for the first, through `reset-status`, `reboot-flags` and `boot-count`, and the partition the files come from given by `boot-partition` (WS3.5), a built-in device tree when no `-dtb` is given (WS3.2; `builtin-dtb=off` passes none), the power button on GIO 20, which `system_powerdown` presses, and the ACT LED on GIO AON 9 (WS4.6), a monitor's EDID on HDMI0's DDC bus (WS4.4), the SD card slot on SDIO1, filled by `-drive if=sd` and changed at run time, with its card-detect switch on GIO AON 5 (WS5.1), PCIe1's connector for QEMU's PCI Express devices (WS6.3) and `pcie2-preinit` (WS6.4), and in whichever tree the guest gets the firmware's changes, made anew for each boot (WS3.1): model, serial number, the command line it builds, `/chosen` with the boot's reset status, partition, count and tryboot, a 5 A supply and seeds, the CMA size, the bootloader configuration, the Ethernet address, unmodelled devices disabled |
@@ -247,12 +247,12 @@ board is `raspi5b` and checks that Kconfig resolves it with
 `CONFIG_RASPI=n` (configure only since the cleanup that retired the
 upstream work: building and testing that QEMU again doubled CI's time).
 The raspi5b-only build also exposed an upstream link failure: QEMU 11.1
-builds `target/arm/tcg/gicv5-cpuif.c` unconditionally but the GICv5
-helpers it calls only with `CONFIG_ARM_GICV5`, and the TCG stub for
-`define_gicv5_cpuif_regs()` asserts. `tests/configs/raspi5b-only.mak`
-enables `ARM_GICV5` as a workaround; *follow-up (S):* fix it in a patch
-(build the file only with `ARM_GICV5`, make the stub a no-op for CPUs
-without FEAT_GCIE).
+builds `target/arm/tcg/gicv5-cpuif.c` unconditionally, as 11.2 still
+does, but the GICv5 helpers it calls only with `CONFIG_ARM_GICV5`, and
+the TCG stub for `define_gicv5_cpuif_regs()` asserts.
+`tests/configs/raspi5b-only.mak` enables `ARM_GICV5` as a workaround;
+*follow-up (S):* fix it in a patch (build the file only with
+`ARM_GICV5`, make the stub a no-op for CPUs without FEAT_GCIE).
 
 Before this unit `bcm2835_systmr.c`, `bcm2835_mbox.c`, `bcm2835_property.c`,
 `bcm2835_powermgt.c`, `bcm2835_rng.c`, `bcm2835_thermal.c`, `bcm2835_fb.c`,
@@ -555,7 +555,7 @@ tries first by passing its address to `FRAMEBUFFER_ALLOCATE`
 (undocumented), is answered with the model's own, to which Linux falls
 back.
 
-*WS2.3d delivered:* `bcm2712-property` (patch 0030, which now also names
+*WS2.3d delivered:* `bcm2712-property` (patch 0027, which now also names
 the two tags in `raspberrypi-fw-defs.h`) answers `GET_RTC_REG` and
 `SET_RTC_REG` for the eight registers of the downstream `rtc-rpi`
 driver. The time, in seconds from 1970 modulo 2^32, starts as QEMU's
@@ -655,10 +655,10 @@ match the seeded table.
 *Delivered:* the SoC maps QEMU's `bcm2835-powermgt` (generalising it
 needed no variant: the watchdog registers are identical) and the DT node
 stays enabled. Two upstream-first fixes to the model (patches 0004/0005):
-the watchdog now counts `WDOG` down at 65536 Hz instead of resetting as
-soon as it is armed (which rebooted any guest that merely started it),
-reads back the ticks left, pauses when disarmed, fires through
-`watchdog_perform_action()` and is migrated; and `RSTS` survives system
+the watchdog counts `WDOG` down at 65536 Hz (before v11.2.0, QEMU's
+reset as soon as it was armed, which rebooted any guest that merely
+started it), reads back the ticks left, pauses when disarmed and fires
+through `watchdog_perform_action()`; and `RSTS` survives system
 reset, with the power-on flag replaced by `HADWRF` (bit 5) when the
 watchdog fires. The halt test now looks at the partition bits only.
 qtests cover the password, the countdown, kicking, pausing, the reset and
@@ -746,8 +746,8 @@ bare-metal suite draws 1 KiB.
 #### WS2.6 AVS monitor / thermal (done)
 *Delivered:* a new model, `bcm2711-avs-monitor`
 (`hw/misc/bcm2711_avs_monitor.c`), with its Kconfig symbol, meson line
-and trace events as upstream-first patch 0026, ahead of the property
-interface's patches, 0027–0030, with the framebuffer fixes at 0031–0032
+and trace events as upstream-first patch 0023, ahead of the property
+interface's patches, 0024–0027, with the framebuffer fixes at 0028–0029
 and the SoC, board, qtest and documentation patches at 0033–0036. With
 no datasheet, it models the one register Linux's
 `bcm2711_thermal` reads, `AVS_RO_TEMP_STATUS`: both valid bits (16 and
@@ -1175,7 +1175,7 @@ not reboot: its initramfs grows the root partition, systemd grows the
 file system, and `fstrim` then trims it. The trim found QEMU's SD card
 erasing 512 bytes at a time with the BQL held: `fstrim` took 8 minutes
 17 seconds, user space 11 minutes 57, and udisks2 failed on a D-Bus
-timeout, leaving the system degraded. With patch 0022 (WS5.1),
+timeout, leaving the system degraded. With patch 0020 (WS5.1),
 `fstrim` takes 13.9 seconds, user space 4 minutes 8, and the system
 comes up running. An earlier attempt was reset about 80 seconds into
 its first boot, with nothing from the guest; most likely the watchdog
@@ -1220,7 +1220,7 @@ counter; Linux `reboot` loops three times.
 #### WS4.1 brcmstb L2 interrupt controllers (done)
 *Delivered:* a new model, `brcmstb-l2-intc` (`hw/intc/brcmstb_l2_intc.c`),
 with its Kconfig symbol, meson line and trace events as upstream-first
-patch 0015, ahead of the SoC patch. A boolean `edge` property selects the
+patch 0014, ahead of the SoC patch. A boolean `edge` property selects the
 layout rather than a `variant` string: there are only two, and a bool is
 what qdev offers without a QAPI enum. The table and semantics below hold,
 with two details the driver leaves open: an input held high latches
@@ -1320,7 +1320,7 @@ right widths.
 #### WS4.3 Pin control (done)
 *Delivered:* a new model, `brcmstb-pinctrl` (`hw/gpio/brcmstb_pinctrl.c`),
 with its Kconfig symbol, meson line and trace events as upstream-first
-patch 0017, ahead of the SoC patch. A `num-regs` property sets the
+patch 0016, ahead of the SoC patch. A `num-regs` property sets the
 number of 32-bit registers, and the SoC gives each block as many as its
 device tree node spans: 12 for `pinctrl`, 8 for `pinctrl_aon`. The
 registers store what software writes and reset to zero (*unverified*, section 10);
@@ -1358,7 +1358,7 @@ consistent.
 #### WS4.4 BSC I²C (done)
 *Delivered:* a new model, `brcmstb-i2c` (`hw/i2c/brcmstb_i2c.c`), with
 its Kconfig symbol, meson line and trace events as upstream-first patch
-0019, after a fix to QEMU's `i2c-ddc` (patch 0018, below). It has the
+0018, after a fix to QEMU's `i2c-ddc` (patch 0017, below). It has the
 registers `i2c-brcmstb.c` names, keeping the fields the driver uses.
 Setting `ENABLE` runs a transfer at once: a start and the address unless
 `NOSTART` (a repeated start while the bus is held), up to 32 bytes (8
@@ -1380,7 +1380,7 @@ patch selects `DDC` and attaches QEMU's `i2c-ddc`, a monitor's EDID, at
 `-device i2c-ddc,bus=i2c-bus.1,address=0x50`. The migration test found
 that `i2c-ddc` leaves its I2C slave state out of its migration state, so
 a read that holds the bus lost its target on the destination and read
-0xff; patch 0018 adds that state in a subsection sent only while the
+0xff; patch 0017 adds that state in a subsection sent only while the
 device takes part in a transfer. qtests cover reset values, the register
 fields, the EDID read as Linux reads it (the offset, then 32-byte chunks
 without stops between them; offsets wrap), `ENABLE` written again
@@ -1415,7 +1415,7 @@ divides the clock `8250_bcm7271` gives it. That driver gives the
 BCM7271 UART 32-byte FIFOs and writes 32 bytes each time the transmit
 FIFO empties; with QEMU's 16-byte ones, a 32-byte loopback overran the
 receive FIFO at the 17th byte, and a backend slow to take bytes would
-lose the oldest. Upstream-first patch 0020 makes the depth of both
+lose the oldest. Upstream-first patch 0019 makes the depth of both
 FIFOs a `serial` property, `fifo-size`, 16 by default and no less, as
 the receive trigger levels stay the 16550A's (1, 4, 8 and 14 bytes,
 where Linux gives the BCM7271 1, 8, 16 and 30); the SoC sets 32. The
@@ -1436,7 +1436,7 @@ receive FIFO and its overrun, the 32-byte transmit FIFO behind a socket
 that stops taking bytes, the receive and transmit interrupts on SPI 276,
 the second `-serial` both ways, system reset, and migration with 28
 bytes in the receive FIFO; 10 mutants of the wiring and of patch
-0020 each fail one. Linux 6.18 probes `ttyS0` ("Broadcom BCM7271
+0019 each fail one. Linux 6.18 probes `ttyS0` ("Broadcom BCM7271
 UART", base baud 6000000) on both trees; lprobe's loopback of 16, 32,
 62 and 125 bytes comes back intact, and bytes cross to and from a host
 socket.
@@ -1504,7 +1504,7 @@ device, and the card-detect override in `SDIO_CFG_CTRL` has no effect,
 as Linux and U-Boot set it only to report a card in a slot that cannot
 lose one; and UHS-I is never negotiated, since QEMU's cards do not take
 1.8 V (no S18A in their OCR), so cards run in high-speed mode at 50 MHz
-and step 4's switching and tuning go unused. Patch 0023 gives QEMU's
+and step 4's switching and tuning go unused. Patch 0021 gives QEMU's
 SDHCI a `card-inserted` output, which the board inverts onto GIO AON 5
 (`SD_CDET_N`); Linux polls that line every second, as GIO AON has no
 interrupt. The board takes `-drive if=sd,index=0` (`IF_SD` is its
@@ -1513,14 +1513,12 @@ default block interface, and `auto_create_sdcard` gives it an empty
 `id` QMP's `blockdev-change-medium` and `eject` take. Two QEMU bugs
 surfaced. Since a362b19a39e4, a card realized on a drive without a
 medium took no permissions on it and registered no callbacks, so no
-card could go into the empty slot. Patch 0021 fixed it; master made the
-same fix in 15d4bc75 (September 2026, after v11.1.1), and 0021 is now
-its backport.
+card could go into the empty slot; upstream made the same fix in
+15d4bc75, which v11.2.0 has.
 QEMU also ignored the address write that resumes an SDMA transfer
 stopped at a buffer boundary, which timed U-Boot out on any read across
-512 KiB: upstream fixed it in 725a8f10 (September 2026, after v11.1.1),
-and patch 0023 backports it with its authorship and a cherry-pick line,
-to leave the series on the rebase onto `master`. The built-in tree gains
+512 KiB: upstream fixed it in 725a8f10, which v11.2.0 also has. (The
+series carried both until the pin moved there.) The built-in tree gains
 `/clocks/clk-emmc2` (200 MHz), both hosts as `bcm2712.dtsi` (SDIO1) and
 `bcm2712-ds.dtsi` (SDIO2, disabled, with its capability mask) have them,
 the card slot on SDIO1 as
@@ -1552,12 +1550,12 @@ Data moves at about 3 MB/s, as QEMU's cards read and write a 512-byte
 block at a time through the block layer. Erases went a block at a
 time too, with the guest stopped until they ended, which the M3 exit
 test found when the first boot's `fstrim` took minutes (WS3.5): new
-upstream-first patch 0022 erases a range in one request that may
+upstream-first patch 0020 erases a range in one request that may
 unmap, to zeroes, which is what the card's SCR says erased blocks read
-as, and moves the patches after it up by one (0023–0036). qtests
+as. qtests
 erase across a protected write protect group of a standard capacity
 card and past 2 GiB on a high capacity card. Each of 12 deliberate breakages
-of the model, its SoC and board wiring and patches 0021 to 0023 fails at
+of the model, its SoC and board wiring and the patches to QEMU fails at
 least one of these tests.
 
 **Depends:** WS4.2 for card detect.
@@ -2077,14 +2075,13 @@ counts cores with PSCI `AFFINITY_INFO`. The suite passes on 1, 2 and 4
 cores with every DT mode and at EL3, and with the firmware's
 `bcm2712-rpi-5-b.dtb`.
 
-Two QEMU bugs found by these tests are fixed by upstream-first patches
-ahead of the SoC patch: with the Security Extensions,
+Two QEMU bugs were found by these tests. With the Security Extensions,
 `GICD_SGIR` ignored `NSATT` and the security of the write, so
-Non-secure code could raise Secure SGIs (`hw/intc/arm_gic`); and
+Non-secure code could raise Secure SGIs, which patch 0010 fixes; and
 a timer whose offset exceeds the physical count, such as the virtual
 timer with `CNTVOFF_EL2` above `CNTPCT` (a virtual count below zero),
-never fired, because the deadline's wrap-around was taken for "never"
-(`target/arm`). `uart/echo` does not feed input before its prompt:
+never fired, because the deadline's wrap-around was taken for "never",
+which QEMU v11.2.0 fixes. `uart/echo` does not feed input before its prompt:
 every reset, and enabling the PL011 FIFO, empties the receiver.
 
 **9.2c A guest of EL2 (M, done).** The virtualisation a
@@ -2249,7 +2246,7 @@ pin them check the model against itself, not against silicon.
 | P20 | the MIPs: `INT_CLEAR` taking a vector number, the masks' and configuration's reset values, one status for VPU and host | `overlay/hw/intc/bcm2712_mip.c` | qtest MIP tests | WS0.4 |
 | P21 | how the firmware leaves the SD card for the OS | — | `tests/guest/suite/sd.c` | WS0.4 |
 | P22 | *deferred:* QEMU's generic counter runs 2.9% fast (a whole number of ns per tick); the suite allows 4% | — | `tests/guest/suite/systimer.c` | WS1.7 |
-| P23 | *deferred:* split `overlay/tests/qtest/raspi5b-test.c` (127 tests, every device) into a test per device beside a small board test. Its helpers (GIC pending checks, mailbox requests, PCIe and SD set-up) are shared across devices, so the split needs a common header or source and per-test meson entries in `patches/0038-*`; left out of the cleanup that retired the upstream work | — | — | WS9.1 |
+| P23 | *deferred:* split `overlay/tests/qtest/raspi5b-test.c` (129 tests, every device) into a test per device beside a small board test. Its helpers (GIC pending checks, mailbox requests, PCIe and SD set-up) are shared across devices, so the split needs a common header or source and per-test meson entries in `patches/0035-*`; left out of the cleanup that retired the upstream work | — | — | WS9.1 |
 | P24 | *deferred:* `make check-minimal` configures the `raspi5b`-only QEMU but no longer builds or boots it, so a device the machine uses but its Kconfig fails to `select` shows only at run time, in a build without the other boards. A cheap check that derives the symbols of the types `bcm2712.c` creates from the build's own meson rules would close it | — | — | WS0.6 |
 | P25 | *deferred:* `dtmerge` (Raspberry Pi utilities, `dtoverlay_extract_override()`) read an override's cell offset with `atoi()`, so a negative one (`"prop:-4"`) made `dtoverlay_override_one_target()` write before the property's buffer, and one near `INT_MAX` overflowed the length it computes. rpi5-boot runs `dtmerge` on the trees and overlays of the card it boots, so a crafted image could corrupt the host process's heap; upstream (checked at `e0484c8`) has no fix. `make build` builds `dtmerge` with `patches/rpi-utils/0001-*.patch`, which refuses such an offset as a malformed override; a `dtmerge` named with `DTMERGE` or `--dtmerge` must carry it too. Report upstream, move to the fixed commit and drop the patch | `Makefile` (`DTMERGE_PATCH`) | `test_rpi5_boot.OverlayTest.test_failures` (`neg`) | WS3.5 |
 | P26 | *deferred:* a parameter with several `__overrides__` targets is skipped whole when one target fails, and an overlay one of whose fragments cannot be merged is skipped whole: `dtmerge` stops at the first error and writes nothing, where the firmware changes the tree in place and keeps the targets it set and the fragments it merged before the failing one. Matching it needs `dtmerge` to keep going past a non-fatal error (a patch to `dtmerge.c`, with rpi5-boot reading the errors from its output), not a parser of the overrides here | `scripts/rpi5-boot` (`compose_tree`) | — | WS3.5 |

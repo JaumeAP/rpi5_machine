@@ -25,7 +25,7 @@ for it.
  1 file changed, 113 insertions(+), 80 deletions(-)
 
 diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
-index 362c1a7..d4d9a03 100644
+index 362c1a79..d4d9a03e 100644
 --- a/hw/misc/bcm2835_property.c
 +++ b/hw/misc/bcm2835_property.c
 @@ -51,6 +51,30 @@ static size_t bcm2835_property_answer32(BCM2835PropertyState *s,

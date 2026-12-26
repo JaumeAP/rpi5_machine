@@ -65,7 +65,7 @@ OS Lite boots from an SD card to its login prompt) are done.
 ## Repository layout
 
 ```
-qemu/          upstream QEMU, pinned as a git submodule (v11.1.1)
+qemu/          upstream QEMU, pinned as a git submodule (v11.2.0)
 rpi-utils/     the Raspberry Pi utilities, pinned as a git submodule, for
                dtmerge, the firmware's overlay code
 overlay/       new files, laid out exactly as in the QEMU tree

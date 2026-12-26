@@ -30,10 +30,10 @@ STATUS & ~MASK. Reset masks every input.
  4 files changed, 12 insertions(+)
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index da5355f..cfbbbdb 100644
+index d2efd783..e519ed2b 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -1020,9 +1020,11 @@ S: Odd Fixes
+@@ -1040,9 +1040,11 @@ S: Odd Fixes
  F: hw/arm/raspi*.c
  F: hw/*/bcm27*
  F: hw/*/bcm283*
@@ -46,10 +46,10 @@ index da5355f..cfbbbdb 100644
  F: tests/functional/arm/test_raspi2.py
  F: tests/functional/aarch64/test_raspi*.py
 diff --git a/hw/intc/Kconfig b/hw/intc/Kconfig
-index bfa8cde..ef03dc7 100644
+index adb6b508..b38bae06 100644
 --- a/hw/intc/Kconfig
 +++ b/hw/intc/Kconfig
-@@ -123,3 +123,6 @@ config BCM2835_IC
+@@ -132,3 +132,6 @@ config BCM2835_IC
  
  config BCM2836_CONTROL
      bool
@@ -57,10 +57,10 @@ index bfa8cde..ef03dc7 100644
 +config BRCMSTB_L2_INTC
 +    bool
 diff --git a/hw/intc/meson.build b/hw/intc/meson.build
-index 496360f..6793fe8 100644
+index e4960719..86525246 100644
 --- a/hw/intc/meson.build
 +++ b/hw/intc/meson.build
-@@ -30,6 +30,7 @@ system_ss.add(when: 'CONFIG_OPENPIC', if_true: files('openpic.c'))
+@@ -31,6 +31,7 @@ system_ss.add(when: 'CONFIG_OPENPIC', if_true: files('openpic.c'))
  system_ss.add(when: 'CONFIG_PL190', if_true: files('pl190.c'))
  system_ss.add(when: 'CONFIG_BCM2835_IC', if_true: files('bcm2835_ic.c'))
  system_ss.add(when: 'CONFIG_BCM2836_CONTROL', if_true: files('bcm2836_control.c'))
@@ -69,7 +69,7 @@ index 496360f..6793fe8 100644
  system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_intctl.c'))
  system_ss.add(when: 'CONFIG_XILINX', if_true: files('xilinx_intc.c'))
 diff --git a/hw/intc/trace-events b/hw/intc/trace-events
-index e7d6c30..16af32e 100644
+index 003924dd..a255db9f 100644
 --- a/hw/intc/trace-events
 +++ b/hw/intc/trace-events
 @@ -276,6 +276,12 @@ heathrow_set_irq(int num, int level) "set_irq: num=0x%02x level=%d"

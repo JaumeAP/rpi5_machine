@@ -7,7 +7,7 @@
 
 CONFIG_RASPI5=y
 
-# QEMU 11.1 builds target/arm/tcg/gicv5-cpuif.c unconditionally, and TCG
+# QEMU 11.2 builds target/arm/tcg/gicv5-cpuif.c unconditionally, and TCG
 # calls it for every CPU, but its GICv5 helpers are built only with
 # ARM_GICV5, so an AArch64 TCG build fails to link without it. Only the
 # CPU interface registers of CPUs with FEAT_GCIE come from it; the

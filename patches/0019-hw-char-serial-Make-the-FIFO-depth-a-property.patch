@@ -24,7 +24,7 @@ whose FIFOs hold 32 bytes.
  2 files changed, 11 insertions(+), 3 deletions(-)
 
 diff --git a/hw/char/serial.c b/hw/char/serial.c
-index 4339562..5e0f2c1 100644
+index fefd2cf9..b457a792 100644
 --- a/hw/char/serial.c
 +++ b/hw/char/serial.c
 @@ -560,7 +560,7 @@ static int serial_can_receive(SerialState *s)
@@ -69,7 +69,7 @@ index 4339562..5e0f2c1 100644
  
  static void serial_class_init(ObjectClass *klass, const void *data)
 diff --git a/include/hw/char/serial.h b/include/hw/char/serial.h
-index ea82ffa..73efc31 100644
+index ea82ffac..73efc313 100644
 --- a/include/hw/char/serial.h
 +++ b/include/hw/char/serial.h
 @@ -66,6 +66,7 @@ struct SerialState {

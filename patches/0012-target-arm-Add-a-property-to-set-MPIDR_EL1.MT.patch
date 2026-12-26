@@ -17,17 +17,26 @@ names. Add an "mpidr-mt" property, off by default, which sets MT in
 MPIDR_EL1 and so in VMPIDR_EL2's reset value, for boards that model such
 cores to set.
 ---
- target/arm/cpu.c    | 1 +
- target/arm/cpu.h    | 5 +++++
- target/arm/helper.c | 3 +++
- 3 files changed, 9 insertions(+)
+ target/arm/cpu.c | 4 ++++
+ target/arm/cpu.h | 5 +++++
+ 2 files changed, 9 insertions(+)
 
 diff --git a/target/arm/cpu.c b/target/arm/cpu.c
-index 787e4dc..49168cc 100644
+index dde03ffd..90225f14 100644
 --- a/target/arm/cpu.c
 +++ b/target/arm/cpu.c
-@@ -2489,6 +2489,7 @@ static const Property arm_cpu_properties[] = {
-     DEFINE_PROP_UINT64("midr", ARMCPU, midr, 0),
+@@ -2208,6 +2208,9 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+             if (cpu->mp_is_up) {
+                 mpidr |= (1u << 30);
+             }
++            if (cpu->mp_is_mt) {
++                mpidr |= (1u << 24);
++            }
+         }
+         SET_IDREG(&cpu->isar, MPIDR, mpidr);
+     }
+@@ -2514,6 +2517,7 @@ static const Property arm_cpu_properties[] = {
+     DEFINE_PROP_UINT64("midr", ARMCPU, isar.idregs[MIDR_EL1_IDX], 0),
      DEFINE_PROP_UINT64("mp-affinity", ARMCPU,
                          mp_affinity, ARM64_AFFINITY_INVALID),
 +    DEFINE_PROP_BOOL("mpidr-mt", ARMCPU, mp_is_mt, false),
@@ -35,10 +44,10 @@ index 787e4dc..49168cc 100644
      DEFINE_PROP_INT32("core-count", ARMCPU, core_count, -1),
      /* True to default to the backward-compat old CNTFRQ rather than 1Ghz */
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
-index c0492c8..cc92738 100644
+index b2f393f5..b8661eaa 100644
 --- a/target/arm/cpu.h
 +++ b/target/arm/cpu.h
-@@ -1056,6 +1056,11 @@ struct ArchCPU {
+@@ -1076,6 +1076,11 @@ struct ArchCPU {
  
      /* Uniprocessor system with MP extensions */
      bool mp_is_up;
@@ -48,19 +57,5 @@ index c0492c8..cc92738 100644
 +     */
 +    bool mp_is_mt;
  
-     /* True if we tried kvm_arm_host_cpu_features() during CPU instance_init
-      * and the probe failed (so we need to report the error in realize)
-diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 7755c8f..40cb37c 100644
---- a/target/arm/helper.c
-+++ b/target/arm/helper.c
-@@ -3029,6 +3029,9 @@ static uint64_t mpidr_read_val(CPUARMState *env)
-         if (cpu->mp_is_up) {
-             mpidr |= (1u << 30);
-         }
-+        if (cpu->mp_is_mt) {
-+            mpidr |= (1u << 24);
-+        }
-     }
-     return mpidr;
- }
+     /*
+      * Set if we tried *_set_cpu_features_from_host() during CPU instance_init

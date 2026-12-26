@@ -21,7 +21,7 @@ Linux does not use, and the bus speed.
  3 files changed, 11 insertions(+)
 
 diff --git a/hw/i2c/Kconfig b/hw/i2c/Kconfig
-index 0766130..14de427 100644
+index 0766130b..14de427f 100644
 --- a/hw/i2c/Kconfig
 +++ b/hw/i2c/Kconfig
 @@ -54,3 +54,7 @@ config PMBUS
@@ -33,7 +33,7 @@ index 0766130..14de427 100644
 +    bool
 +    select I2C
 diff --git a/hw/i2c/meson.build b/hw/i2c/meson.build
-index 88aea35..05edc58 100644
+index 88aea356..05edc58a 100644
 --- a/hw/i2c/meson.build
 +++ b/hw/i2c/meson.build
 @@ -19,4 +19,5 @@ i2c_ss.add(when: 'CONFIG_PPC4XX', if_true: files('ppc4xx_i2c.c'))
@@ -43,7 +43,7 @@ index 88aea35..05edc58 100644
 +i2c_ss.add(when: 'CONFIG_BRCMSTB_I2C', if_true: files('brcmstb_i2c.c'))
  system_ss.add_all(when: 'CONFIG_I2C', if_true: i2c_ss)
 diff --git a/hw/i2c/trace-events b/hw/i2c/trace-events
-index 1ad0e95..0578409 100644
+index 1ad0e95c..0578409c 100644
 --- a/hw/i2c/trace-events
 +++ b/hw/i2c/trace-events
 @@ -61,3 +61,9 @@ pca954x_read_data(uint8_t value) "PCA954X read data: 0x%02x"

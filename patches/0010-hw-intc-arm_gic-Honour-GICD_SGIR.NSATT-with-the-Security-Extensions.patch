@@ -23,7 +23,7 @@ the SGI pending. Without the Security Extensions nothing changes.
  1 file changed, 14 insertions(+)
 
 diff --git a/hw/intc/arm_gic.c b/hw/intc/arm_gic.c
-index 4d4b79e..c94809a 100644
+index 0236f45c..e74b30b1 100644
 --- a/hw/intc/arm_gic.c
 +++ b/hw/intc/arm_gic.c
 @@ -1522,6 +1522,20 @@ static void gic_dist_writel(void *opaque, hwaddr offset,

@@ -25,10 +25,10 @@ and the interrupt output is their AND with the enable register.
  4 files changed, 10 insertions(+)
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 902db77..da5355f 100644
+index ad9dfc43..d2efd783 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -1018,8 +1018,10 @@ R: Philippe Mathieu-Daudé <philmd@mailo.com>
+@@ -1038,8 +1038,10 @@ R: Philippe Mathieu-Daudé <philmd@oss.qualcomm.com>
  L: qemu-arm@nongnu.org
  S: Odd Fixes
  F: hw/arm/raspi*.c
@@ -40,12 +40,12 @@ index 902db77..da5355f 100644
  F: docs/system/arm/raspi.rst
  F: tests/functional/arm/test_raspi2.py
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index 1d05841..9b2f207 100644
+index bca65d5f..4304112b 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -259,6 +259,9 @@ config XLNX_ZYNQ_DDRC
- 
- source macio/Kconfig
+@@ -304,6 +304,9 @@ source macio/Kconfig
+ config QCOM_QDSP6SS_CLK
+     bool
  
 +config BCM2711_RNG200
 +    bool
@@ -54,10 +54,10 @@ index 1d05841..9b2f207 100644
      bool
  
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 13b01db..f4f8cf7 100644
+index acdf77b9..5799ca03 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -86,6 +86,7 @@ system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files(
+@@ -89,6 +89,7 @@ system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files(
  system_ss.add(when: 'CONFIG_OMAP', if_true: files(
    'omap_clk.c',
  ))
@@ -66,10 +66,10 @@ index 13b01db..f4f8cf7 100644
  system_ss.add(when: 'CONFIG_BCM2835_MBOX', if_true: files('bcm2835_mbox.c'))
  system_ss.add(when: 'CONFIG_BCM2835_MPHI', if_true: files('bcm2835_mphi.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index c9a868b..b29b0ed 100644
+index 6c425ce8..0d3934a5 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -339,6 +339,10 @@ aspeed_hace_hash_addr(const char *s, uint64_t addr) "%s: 0x%" PRIx64
+@@ -347,6 +347,10 @@ aspeed_hace_hash_addr(const char *s, uint64_t addr) "%s: 0x%" PRIx64
  aspeed_hace_hash_execute_acc_mode(bool final_request) "final request: %d"
  aspeed_hace_hexdump(const char *desc, uint32_t offset, char *s) "%s: 0x%08x: %s"
  

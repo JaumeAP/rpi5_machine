@@ -14,10 +14,10 @@ it. List the page next to the other Raspberry Pi boards.
  2 files changed, 2 insertions(+)
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 2bb2f5f..a794116 100644
+index 42ecf442..0b522954 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -1026,6 +1026,7 @@ F: include/hw/*/bcm27*
+@@ -1046,6 +1046,7 @@ F: include/hw/*/bcm27*
  F: include/hw/*/bcm283*
  F: include/hw/*/brcmstb*
  F: docs/system/arm/raspi.rst
@@ -26,10 +26,10 @@ index 2bb2f5f..a794116 100644
  F: tests/functional/aarch64/test_raspi*.py
  F: tests/qtest/raspi5b-test.c
 diff --git a/docs/system/target-arm.rst b/docs/system/target-arm.rst
-index e344924..8974100 100644
+index 260cd7e4..4291a9cf 100644
 --- a/docs/system/target-arm.rst
 +++ b/docs/system/target-arm.rst
-@@ -97,6 +97,7 @@ Board-specific documentation
+@@ -96,6 +96,7 @@ Board-specific documentation
     arm/imx8m
     arm/orangepi
     arm/raspi

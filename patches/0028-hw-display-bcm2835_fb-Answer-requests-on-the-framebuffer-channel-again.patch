@@ -23,10 +23,10 @@ Fixes: a2e1753b8054 ("memory: prevent dma-reentracy issues")
  1 file changed, 8 insertions(+)
 
 diff --git a/hw/display/bcm2835_fb.c b/hw/display/bcm2835_fb.c
-index bd58f625..7e88f942 100644
+index c5731521..9e9cf383 100644
 --- a/hw/display/bcm2835_fb.c
 +++ b/hw/display/bcm2835_fb.c
-@@ -386,6 +386,14 @@ static void bcm2835_fb_init(Object *obj)
+@@ -397,6 +397,14 @@ static void bcm2835_fb_init(Object *obj)
  
      memory_region_init_io(&s->iomem, obj, &bcm2835_fb_ops, s, TYPE_BCM2835_FB,
                            0x10);

@@ -17,7 +17,7 @@ CTRL_STATUS bit is set.
  1 file changed, 41 insertions(+)
 
 diff --git a/hw/timer/bcm2835_systmr.c b/hw/timer/bcm2835_systmr.c
-index 17a0e7d..11e6526 100644
+index 17a0e7d0..11e65262 100644
 --- a/hw/timer/bcm2835_systmr.c
 +++ b/hw/timer/bcm2835_systmr.c
 @@ -146,6 +146,43 @@ static void bcm2835_systmr_realize(DeviceState *dev, Error **errp)
