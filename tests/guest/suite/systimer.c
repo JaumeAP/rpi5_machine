@@ -28,39 +28,58 @@ static void st_write(uint32_t reg, uint32_t val)
     mmio_write32(bm_plat.systimer + reg, val);
 }
 
+/* The system timer's count, and the generic counter's just before and after */
+struct st_sample {
+    uint64_t before, after;
+    uint32_t clo;
+};
+
+/* The narrowest of several, as the first reads and a busy host are slow */
+static struct st_sample st_sample(void)
+{
+    struct st_sample best = { .before = 0, .after = UINT64_MAX };
+
+    for (unsigned i = 0; i < 32; i++) {
+        struct st_sample s;
+
+        s.before = counter_now();
+        s.clo = st_read(ST_CLO);
+        s.after = counter_now();
+        if (s.after - s.before < best.after - best.before) {
+            best = s;
+        }
+    }
+    return best;
+}
+
 /*
  * The 1 MHz counter agrees with the generic timer. Each system timer read
  * is bracketed by generic counter reads, so the time it reports must lie
  * between the inner and outer brackets however slow MMIO accesses are.
- *
- * Deferred (PLAN.md P22): QEMU derives the generic counter from a whole
- * number of nanoseconds per tick, 18 for 54 MHz, so it runs 2.9% fast
- * (55.6 MHz) against every other clock. Allow 4% until that is fixed;
- * the note reports the measured rate.
+ * 100 ms makes the brackets' width, a microsecond or so, and the system
+ * timer's resolution small beside the 100 ppm the rates may differ by.
  */
 TEST(systimer_rate, "systimer/rate")
 {
-    const uint64_t tolerance_pct = 4;
-    uint64_t a = counter_now();
-    uint32_t st0 = st_read(ST_CLO);
-    uint64_t b = counter_now();
+    const uint64_t tolerance_ppm = 100;
+    struct st_sample a = st_sample();
 
-    delay_us(2000);
+    delay_us(100000);
 
-    uint64_t c = counter_now();
-    uint32_t st1 = st_read(ST_CLO);
-    uint64_t d = counter_now();
-    uint64_t st_us = st1 - st0;
+    struct st_sample b = st_sample();
+    uint64_t inner = b.before - a.after, outer = b.after - a.before;
+    uint64_t st_us = (uint32_t)(b.clo - a.clo);
     uint64_t freq = counter_freq();
 
     /* In ticks: st_us * freq / 1e6 against the brackets */
     uint64_t st_ticks = st_us * freq / 1000000;
+    uint64_t slack = st_ticks * tolerance_ppm / 1000000;
     uint64_t one_us = freq / 1000000;
 
     bm_test_note("systimer/rate: %lu us of system timer = %lu-%lu ticks "
-                 "at a nominal %lu Hz", st_us, c - b, d - a, freq);
-    ASSERT_GE((st_ticks + one_us) * (100 + tolerance_pct), (c - b) * 100);
-    ASSERT_LE(st_ticks * (100 - tolerance_pct), (d - a + one_us) * 100);
+                 "at a nominal %lu Hz", st_us, inner, outer, freq);
+    ASSERT_GE(st_ticks + one_us + slack, inner);
+    ASSERT_LE(st_ticks, outer + one_us + slack);
 }
 
 static volatile unsigned st_fired, st_intid;

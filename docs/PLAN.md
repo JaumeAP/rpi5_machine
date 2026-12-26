@@ -345,16 +345,21 @@ none UNDEFs; use the WS0.4 reset values when available. Upstream in
 **Done when:** TF-A's `cortex_a76` reset and power-down paths run without
 UNDEF under `secure=on`.
 
-#### WS1.7 Generic counter rate (S, upstream)
-QEMU converts virtual time to generic-timer ticks with a whole number of
-nanoseconds per tick (`gt_cntfrq_period_ns()` in `target/arm/cpu.c`), so
-at the Pi 5's 54 MHz (18.52 ns) the counter really runs at 1 GHz / 18 =
-55.6 MHz: 2.9% fast against the system timer, the RTC and the host. A
-guest that trusts `CNTFRQ_EL0` sees its clock drift. The truncation exists
-so that timer deadlines are an exact inverse of the count; fixing it means
-giving the timers a rational scale (or `muldiv64()` both ways with
-matching rounding) upstream. The bare-metal `systimer/rate` test measures
-the rate and tolerates 4% until then (row P22).
+#### WS1.7 Generic counter rate (S, done)
+QEMU converted virtual time to generic-timer ticks with a whole number of
+nanoseconds per tick, so at the Pi 5's 54 MHz (18.52 ns) the counter ran
+at 1 GHz / 18 = 55.6 MHz: 2.9% fast against the system timer, the RTC and
+the host, and a guest that trusts `CNTFRQ_EL0` saw its clock drift. The
+truncation made timer deadlines an exact inverse of the count.
+
+*Delivered:* patch 0037 converts by the exact ratio of the two rates, the
+count rounded down and a deadline rounded up, which keeps the inverse: the
+count at a time reaches a tick if and only if the time reaches the tick's
+deadline. A timer therefore fires at the first nanosecond its condition
+holds, and never before it (which would set it again for the same time).
+Boards whose tick is a whole number of nanoseconds are unchanged.
+`systimer/rate` now holds the counter to `CNTFRQ_EL0` within 100 ppm of
+the system timer over 100 ms.
 **Done when:** the counter runs at `CNTFRQ` within 100 ppm of the system
 timer and the test's tolerance drops accordingly.
 
@@ -2247,9 +2252,9 @@ pin them check the model against itself, not against silicon.
 | P19 | the SD hosts' configuration registers' reset values | `bcm2712_sdhci.c` (reset) | qtest SDIO tests | WS0.4 |
 | P20 | the MIPs: `INT_CLEAR` taking a vector number, the masks' and configuration's reset values, one status for VPU and host | `overlay/hw/intc/bcm2712_mip.c` | qtest MIP tests | WS0.4 |
 | P21 | how the firmware leaves the SD card for the OS | — | `tests/guest/suite/sd.c` | WS0.4 |
-| P22 | *deferred:* QEMU's generic counter runs 2.9% fast (a whole number of ns per tick); the suite allows 4% | — | `tests/guest/suite/systimer.c` | WS1.7 |
 | P23 | *deferred:* split `overlay/tests/qtest/raspi5b-test.c` (129 tests, every device) into a test per device beside a small board test. Its helpers (GIC pending checks, mailbox requests, PCIe and SD set-up) are shared across devices, so the split needs a common header or source and per-test meson entries in `patches/0035-*`; left out of the cleanup that retired the upstream work | — | — | WS9.1 |
 | P24 | *deferred:* `make check-minimal` configures the `raspi5b`-only QEMU but no longer builds or boots it, so a device the machine uses but its Kconfig fails to `select` shows only at run time, in a build without the other boards. A cheap check that derives the symbols of the types `bcm2712.c` creates from the build's own meson rules would close it | — | — | WS0.6 |
 | P26 | *deferred:* a parameter with several `__overrides__` targets is skipped whole when one target fails, and an overlay one of whose fragments cannot be merged is skipped whole: `dtmerge` stops at the first error and writes nothing, where the firmware changes the tree in place and keeps the targets it set and the fragments it merged before the failing one. Matching it needs `dtmerge` to keep going past a non-fatal error (a patch to `dtmerge.c`, with rpi5-boot reading the errors from its output), not a parser of the overrides here | `scripts/rpi5-boot` (`compose_tree`) | — | WS3.5 |
 | P27 | *deferred:* `dtmerge` makes the `i2c_arm`/`i2c_vc` synonyms (when the tree has no `i2c` alias) at the start of every run, and rpi5-boot runs it once for the tree and once per overlay or parameter, where the firmware makes them once, before the first overlay: an overlay that changes the `i2c0` or `i2c1` alias, label or parameter of such a tree has the synonyms follow it. A Pi 5's own tree has an `i2c` alias, so it never gets them. Matching it needs every line applied in one `dtmerge` run (with P26's patch), not a copy of the synonyms here | `scripts/rpi5-boot` (`compose_tree`) | `test_rpi5_boot.ParityTest` (the synonyms) | WS3.5 |
 | P28 | the firmware loads a kernel at `kernel_address` exactly, without adding an arm64 `Image`'s `text_offset` (the Raspberry Pi documentation calls it "the memory address to which the kernel image should be loaded"), while at its default address an `Image` lands at `text_offset` above it; measure with an `Image` whose `text_offset` is not 0 under both | `overlay/hw/arm/raspi5b.c` (`raspi5b_load_kernel`) | qtest `/raspi5b/bios/kernel-address`, `/raspi5b/builtin-armstub` | WS0.4 |
+| P29 | *deferred:* `WFE` with the event stream on wakes at once instead of at the next event, as QEMU v11.2.0 adds the counter's offset, not the count, to the ticks left. The architecture lets `WFE` wake early, so guests are right but the host spins; `EVNTI` 0 also shifts by a negative amount (`gt_recalc_one_evt()` in `target/arm/tcg/op_helper.c`) | — | — | WS1.7 |
