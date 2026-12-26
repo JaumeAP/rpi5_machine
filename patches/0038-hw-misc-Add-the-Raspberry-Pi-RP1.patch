@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/misc: Add the Raspberry Pi RP1
+
+The RP1 of a Raspberry Pi 5 is a PCI Express endpoint with the 40-pin
+header, the Ethernet MAC and the USB host controllers behind it. Build
+its model and its test, trace its interrupts and registers, and select
+it for the raspi5b machine, which has one on PCIe2.
+---
+ hw/arm/Kconfig          | 1 +
+ hw/misc/Kconfig         | 5 +++++
+ hw/misc/meson.build     | 1 +
+ hw/misc/trace-events    | 5 +++++
+ tests/qtest/meson.build | 2 +-
+ 5 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index b3ea696a..4cc8d83a 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -379,6 +379,7 @@ config RASPI5
+     select BCM2712
+     select DDC
+     select LED
++    select RP1
+ 
+ config BCM2712
+     bool
+diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
+index dfc57a9b..b95c5c68 100644
+--- a/hw/misc/Kconfig
++++ b/hw/misc/Kconfig
+@@ -346,3 +346,8 @@ config BCM2838_THERMAL
+ 
+ config BRCMSTB_RESET
+     bool
++
++config RP1
++    bool
++    depends on PCI_EXPRESS && MSI_NONBROKEN
++    select UNIMP
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index 1d3ca178..14bb65bd 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -102,6 +102,7 @@ system_ss.add(when: 'CONFIG_BCM2835_THERMAL', if_true: files('bcm2835_thermal.c'
+ system_ss.add(when: 'CONFIG_BCM2838_RNG200', if_true: files('bcm2838_rng200.c'))
+ system_ss.add(when: 'CONFIG_BCM2838_THERMAL', if_true: files('bcm2838_thermal.c'))
+ system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
++system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c'))
+ system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
+ system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
+ system_ss.add(when: 'CONFIG_XLNX_ZYNQ_DDRC', if_true: files('xlnx-zynq-ddrc.c'))
+diff --git a/hw/misc/trace-events b/hw/misc/trace-events
+index 48ce7c52..0292d735 100644
+--- a/hw/misc/trace-events
++++ b/hw/misc/trace-events
+@@ -426,6 +426,11 @@ brcmstb_reset_write(uint64_t offset, uint64_t value) "[0x%02" PRIx64 "] <- 0x%08
+ brcmstb_rescal_read(uint64_t offset, uint32_t value) "[0x%02" PRIx64 "] -> 0x%08" PRIx32
+ brcmstb_rescal_write(uint64_t offset, uint64_t value) "[0x%02" PRIx64 "] <- 0x%08" PRIx64
+ 
++# rp1.c
++rp1_msix(unsigned vector) "vector %u"
++rp1_pcie_cfg_read(uint64_t reg, uint32_t value) "[0x%03" PRIx64 "] -> 0x%08" PRIx32
++rp1_pcie_cfg_write(uint64_t reg, unsigned op, uint64_t value) "[0x%03" PRIx64 "] op %u <- 0x%08" PRIx64
++
+ # virt_ctrl.c
+ virt_ctrl_read(void *dev, unsigned int addr, unsigned int size, uint64_t value) "ctrl: %p reg: 0x%02x size: %d value: 0x%"PRIx64
+ virt_ctrl_write(void *dev, unsigned int addr, unsigned int size, uint64_t value) "ctrl: %p reg: 0x%02x size: %d value: 0x%"PRIx64
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 5e262a1c..314df372 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -291,7 +291,7 @@ qtests_aarch64 = \
+   (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
+   (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
+     ['bcm2838-genet-test'] : []) + \
+-  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test'] : []) +  \
++  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test'] : []) +  \
+   (config_all_accel.has_key('CONFIG_TCG') and                                            \
+    config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_ASPEED_SOC') ? qtests_aspeed64 : []) + \

@@ -65,7 +65,8 @@ struct BrcmstbPCIeRootPortClass {
  * leaves it for the OS when told to keep the link: PERST# released,
  * outbound window 0 mapping the aperture's last 4 GiB to PCI 0, inbound
  * RC_BAR2 mapping PCI 0x10_0000_0000 to "dma-memory" from 0, 64 GiB,
- * and the root port forwarding memory accesses to its secondary bus.
+ * the root port forwarding memory accesses to its secondary bus, and the
+ * memory BARs of the device there packed from PCI 0 up.
  */
 struct BrcmstbPCIeHostState {
     /*< private >*/

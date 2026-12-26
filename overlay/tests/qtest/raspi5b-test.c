@@ -5399,6 +5399,10 @@ static void test_builtin_armstub(void)
 #define PCIE_DMA_BASE           0x1000000000ULL
 /* Where pcie2-preinit puts PCI 0: RP1's BAR1 on a Pi 5 */
 #define PCIE2_PREINIT_CPU       0x1f00000000ULL
+#define RP1_CHIP_ID             0x20001927
+#define RP1_MSIX_CFG_0          (PCIE2_PREINIT_CPU + 0x108008)
+#define RP1_MSIX_TABLE          (PCIE2_PREINIT_CPU + 0x410000)
+#define RP1_CAP_MSIX            0xb0
 #define PCIE_MSI_TARGET         0x0fffffffcULL
 
 static uint32_t pcie_readl(QTestState *qts, int n, uint32_t reg)
@@ -5630,11 +5634,12 @@ static void test_pcie_link(void)
     g_assert_cmphex(pcie_readl(qts, 1, PCIE_STATUS), ==,
                     PCIE_STATUS_PORT | PCIE_STATUS_UP);
 
-    /* Nothing on PCIe0's or PCIe2's bus */
+    /* Nothing on PCIe0's bus, and the RP1 on PCIe2's */
+    g_assert_false(pcie_link_is_up(qts, 2));
     pcie_writel(qts, 0, PCIE_CTRL, PCIE_CTRL_PERSTB);
     pcie_writel(qts, 2, PCIE_CTRL, PCIE_CTRL_PERSTB);
     g_assert_false(pcie_link_is_up(qts, 0));
-    g_assert_false(pcie_link_is_up(qts, 2));
+    g_assert_true(pcie_link_is_up(qts, 2));
 
     /* The SerDes powered down */
     pcie_writel(qts, 1, PCIE_HARD_DEBUG, PCIE_HARD_DEBUG_IDDQ);
@@ -5855,42 +5860,22 @@ static void test_pcie0(void)
     qtest_quit(qts);
 }
 
-/* edu's DMA, with its BAR0 where pcie2-preinit puts PCI 0 */
-static void edu2_dma(QTestState *qts, uint64_t src, uint64_t dst,
-                     uint32_t cmd)
-{
-    qtest_writeq(qts, PCIE2_PREINIT_CPU + EDU_DMA_SRC, src);
-    qtest_writeq(qts, PCIE2_PREINIT_CPU + EDU_DMA_DST, dst);
-    qtest_writeq(qts, PCIE2_PREINIT_CPU + EDU_DMA_COUNT, 16);
-    qtest_writeq(qts, PCIE2_PREINIT_CPU + EDU_DMA_CMD, EDU_DMA_RUN | cmd);
-    qtest_clock_step(qts, 200 * SCALE_MS);
-    g_assert_cmphex(qtest_readq(qts, PCIE2_PREINIT_CPU + EDU_DMA_CMD) &
-                    EDU_DMA_RUN, ==, 0);
-}
-
 /*
  * pcie2-preinit: PCIe2 as the firmware leaves it with pciex4_reset=0, the
- * link up and the windows set, so that once the device's BAR is at PCI 0,
- * as the firmware puts RP1's, the CPU reaches it at 0x1f_0000_0000 and
- * it reaches RAM, without touching the root complex
+ * link up, the windows set and the RP1 enumerated, so that the CPU reaches
+ * the RP1's peripherals at 0x1f_0000_0000 and the RP1 reaches RAM without
+ * touching the root complex
  */
 static void test_pcie_preinit(void)
 {
-    static const uint8_t pattern[16] = "pcie2 preinit";
-    uint8_t buf[16];
-    QTestState *qts;
+    QTestState *qts = qtest_init("-machine raspi5b");
 
-    if (!pcie_has_edu()) {
-        return;
-    }
-    qts = qtest_init("-machine raspi5b -device edu,bus=pcie2.0");
     g_assert_cmphex(pcie_readl(qts, 2, PCIE_CTRL), ==, 0);
     g_assert_false(pcie_link_is_up(qts, 2));
     g_assert_cmphex(pcie_readl(qts, 2, PCIE_BASE_LIMIT(0)), ==, 0);
     qtest_quit(qts);
 
-    qts = qtest_init("-machine raspi5b,pcie2-preinit=on -m 1G "
-                     "-device edu,bus=pcie2.0,dma_mask=0xffffffffff");
+    qts = qtest_init("-machine raspi5b,pcie2-preinit=on -m 1G");
     for (int reset = 0; reset < 2; reset++) {
         g_assert_cmphex(pcie_readl(qts, 2, PCIE_CTRL), ==, PCIE_CTRL_PERSTB);
         g_assert_true(pcie_link_is_up(qts, 2));
@@ -5909,22 +5894,22 @@ static void test_pcie_preinit(void)
         g_assert_cmphex(pcie_readl(qts, 2, CFG_COMMAND) & 0xffff, ==,
                         CFG_CMD_MEM | CFG_CMD_MASTER);
 
-        /* What the firmware does for RP1: BAR at PCI 0, decoding on */
-        pcie_ext_writel(qts, 2, 1, 0, CFG_BAR0, 0);
-        pcie_ext_writel(qts, 2, 1, 0, CFG_COMMAND,
-                        CFG_CMD_MEM | CFG_CMD_MASTER);
-        g_assert_cmphex(qtest_readl(qts, PCIE2_PREINIT_CPU + EDU_ID), ==,
-                        EDU_ID_VALUE);
+        g_assert_cmphex(pcie_ext_readl(qts, 2, 1, 0, CFG_COMMAND) & 0xffff,
+                        ==, CFG_CMD_MEM | CFG_CMD_MASTER);
+        g_assert_cmphex(qtest_readl(qts, PCIE2_PREINIT_CPU), ==, RP1_CHIP_ID);
 
-        /* RAM at PCI 0x10_0000_0000, through RC_BAR2, both ways */
-        qtest_memwrite(qts, 0x100000, pattern, sizeof(pattern));
-        memset(buf, 0, sizeof(buf));
-        qtest_memwrite(qts, 0x200000, buf, sizeof(buf));
-        edu2_dma(qts, PCIE_DMA_BASE + 0x100000, EDU_DMA_BUF, 0);
-        edu2_dma(qts, EDU_DMA_BUF, PCIE_DMA_BASE + 0x200000,
-                 EDU_DMA_TO_PCI);
-        qtest_memread(qts, 0x200000, buf, sizeof(buf));
-        g_assert_cmpmem(buf, sizeof(buf), pattern, sizeof(pattern));
+        /*
+         * RAM at PCI 0x10_0000_0000, through RC_BAR2: MSI-X vector 0
+         * writes there, enabled and then tested in the RP1's PCIE_CFG
+         */
+        qtest_writel(qts, 0x100000, 0);
+        qtest_writel(qts, RP1_MSIX_TABLE, (uint32_t)PCIE_DMA_BASE + 0x100000);
+        qtest_writel(qts, RP1_MSIX_TABLE + 4, PCIE_DMA_BASE >> 32);
+        qtest_writel(qts, RP1_MSIX_TABLE + 8, 0x5a5a5a5a);
+        qtest_writel(qts, RP1_MSIX_TABLE + 12, 0);
+        pcie_ext_writel(qts, 2, 1, 0, RP1_CAP_MSIX, BIT(31));
+        qtest_writel(qts, RP1_MSIX_CFG_0, 3);
+        g_assert_cmphex(qtest_readl(qts, 0x100000), ==, 0x5a5a5a5a);
 
         /* A reset starts it the same way */
         qtest_system_reset(qts);

@@ -7,7 +7,8 @@ The ``raspi5b`` machine models the Raspberry Pi 5 Model B, built around the
 Broadcom BCM2712 SoC: four Cortex-A76 cores, a GIC-400 interrupt controller
 and a 40-bit physical address map with peripherals above ``0x10_0000_0000``.
 Most board I/O (Ethernet, USB, GPIO, the 40-pin header) lives on the RP1
-south bridge behind PCIe, which is not modelled yet.
+south bridge behind PCIe, whose PCI function is modelled and whose
+peripherals are not yet.
 
 The machine is under active development. Bare-metal code, the Pi's boot
 firmware (TF-A, U-Boot, the EDK2 port) and Linux run on it, the latter
@@ -108,9 +109,8 @@ Implemented devices
   capabilities are those ``lspci`` shows on a Pi 5: PCIe1's link is x1
   at up to 5 GT/s with ASPM L0s and L1, the external connector;
   PCIe2's is x4 at 5 GT/s with ASPM L1 and L1 PM substates, and holds
-  RP1 on a Pi 5, which is not modelled, so its bus is empty; PCIe0's is
-  taken to be PCIe1's. A device goes on a root port's bus,
-  ``pcie0.0``, ``pcie1.0`` or ``pcie2.0``, with ``-device ...,bus=``,
+  the RP1; PCIe0's is taken to be PCIe1's. A device goes on a free root
+  port's bus, ``pcie0.0`` or ``pcie1.0``, with ``-device ...,bus=``,
   and the link trains at once when the driver lets it; an empty port
   reports its link down, as a Pi 5 does with nothing in the connector,
   and Linux gives up on it. Each maps a 16 GiB aperture of the AXI bus
@@ -123,6 +123,14 @@ Implemented devices
   vectors 8 to 15 SPIs 255 to 262, each an edge unless configured as a
   level. PCIe0 has no MIP: its devices' MSIs go to the root complex's
   own MSI target, as they can on the others
+* The RP1's PCI function, ``1de4:0001`` revision 2 on ``pcie2.0``, with
+  the configuration space ``lspci`` shows on a Pi 5: BAR1 is the 4 MiB
+  peripheral window, BAR2 the 64 KiB shared SRAM and BAR0 the MSI-X
+  tables. In the window, the system information block gives the chip ID
+  Linux checks, and the PCIe configuration block turns the peripherals'
+  61 interrupt lines into MSI-X messages, as edges or as levels that wait
+  for an acknowledgement. The peripherals themselves are placeholders
+  named ``rp1.*`` under ``-d unimp``
 * 1, 2, 4, 8 or 16 GiB of RAM at physical address 0 (``-m``; default 2 GiB)
 
 Every other block of the BCM2712 memory map is an ``unimplemented-device``
@@ -132,7 +140,7 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1 south bridge
+* The RP1's peripherals: UARTs, GPIO, Ethernet, USB and the others
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * The power LED, which RP1 drives
 * Power domains (only V3D's is driven by Linux on this SoC)
@@ -254,9 +262,10 @@ OS unless ``config.txt`` has ``pciex4_reset=0`` (or ``enable_rp1_uart=1``),
 when it leaves the link trained for code that uses RP1 without setting
 up PCIe. ``-machine raspi5b,pcie2-preinit=on`` starts PCIe2 that way:
 PERST# released, CPU ``0x1f_0000_0000`` onwards mapped to PCI address
-0, where the firmware puts RP1's peripherals, RAM at PCI
-``0x10_0000_0000`` and the root port forwarding to bus 1. Linux resets
-the root complex and starts over either way.
+0, RAM at PCI ``0x10_0000_0000``, the root port forwarding to bus 1, and
+the RP1 enabled with its peripherals at ``0x1f_0000_0000``, its shared
+SRAM at ``0x1f_0040_0000`` and its MSI-X tables at ``0x1f_0041_0000``.
+Linux resets the root complex and starts over either way.
 
 Firmware property interface
 ---------------------------

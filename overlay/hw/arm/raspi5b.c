@@ -39,6 +39,8 @@
 #include "hw/core/registerfields.h"
 #include "hw/display/i2c-ddc.h"
 #include "hw/misc/led.h"
+#include "hw/misc/rp1.h"
+#include "hw/pci/pci_bridge.h"
 #include "hw/sd/sd.h"
 #include "migration/vmstate.h"
 #include "standard-headers/linux/input.h"
@@ -59,6 +61,7 @@ struct Raspi5bMachineState {
 
     /*< public >*/
     BCM2712State soc;
+    RP1State rp1;
     struct arm_boot_info binfo;
     uint32_t board_rev;
     uint64_t serial;
@@ -295,6 +298,15 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
      * channel of the DMA controller above
      */
     "brcm,bcm2708-fb",
+    /* The RP1's peripherals */
+    "raspberrypi,rp1-mbox",
+    "raspberrypi,rp1-clocks",
+    "raspberrypi,rp1-adc",
+    "raspberrypi,rp1-gpio",
+    "raspberrypi,rp1-gem",
+    "raspberrypi,rp1-pio",
+    "snps,axi-dma-1.01a",
+    "snps,dwc3",
     /*
      * Behind modelled devices: the Bluetooth radio on UARTA, the Wi-Fi
      * radio on SDIO2
@@ -1409,6 +1421,11 @@ static void raspi5b_machine_init(MachineState *machine)
     raspi5b_carry_reset(s);
     raspi5b_wire_gpio(s);
     raspi5b_sd_card(s);
+    /* The RP1, PCIe2's only device */
+    object_initialize_child(OBJECT(machine), "rp1", &s->rp1, TYPE_RP1);
+    qdev_realize(DEVICE(&s->rp1),
+                 BUS(pci_bridge_get_sec_bus(PCI_BRIDGE(&s->soc.pcie[2].root))),
+                 &error_fatal);
     /* A monitor on HDMI0 */
     i2c_slave_create_simple(s->soc.ddc[0].bus, TYPE_I2CDDC,
                             RASPI5B_DDC_EDID_ADDR);

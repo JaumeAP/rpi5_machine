@@ -9,7 +9,8 @@
 BUILD_DIR   ?= build
 QEMU_SRC    := $(CURDIR)/qemu
 QEMU_BIN    := $(BUILD_DIR)/qemu-system-aarch64
-QTEST_BIN   := $(BUILD_DIR)/tests/qtest/raspi5b-test
+QTESTS      := raspi5b-test rp1-test
+QTEST_BINS  := $(QTESTS:%=$(BUILD_DIR)/tests/qtest/%)
 DTMERGE     := $(BUILD_DIR)/dtmerge
 GUEST_DIR   := tests/guest
 GUEST_BUILD := $(CURDIR)/$(GUEST_DIR)/build
@@ -20,7 +21,7 @@ CONFIGURE_FLAGS ?= --target-list=aarch64-softmmu --disable-docs --disable-user
 EXTRA_CONFIGURE_FLAGS ?=
 
 .DEFAULT_GOAL := build
-.PHONY: FORCE help setup apply unapply status configure build guest check \
+.PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
         lint run-hello \
         clean distclean
@@ -33,7 +34,7 @@ help:
 	@echo 'configure    configure QEMU in $$(BUILD_DIR) (default: build/)'
 	@echo 'build        build qemu-system-aarch64 and dtmerge (default target)'
 	@echo 'guest        build the bare-metal test guests (clang + lld)'
-	@echo 'check        run the raspi5b qtest and the smoke tests'
+	@echo 'check        run the qtests and the smoke tests'
 	@echo 'check-minimal configure QEMU with raspi5b as its only board'
 	@echo 'check-dt     validate the built-in device tree (needs dtschema, network)'
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
@@ -111,8 +112,8 @@ $(DTMERGE): $(RPI_UTILS_SRCS) $(RPI_UTILS_STAMP)
 
 # After 'build', never beside it: two ninja processes must not share a
 # build directory (make -j would otherwise run both at once)
-$(QTEST_BIN): build
-	$(NINJA) -C $(BUILD_DIR) tests/qtest/raspi5b-test
+qtests: build
+	$(NINJA) -C $(BUILD_DIR) $(QTESTS:%=tests/qtest/%)
 
 guest:
 	$(MAKE) -C $(GUEST_DIR) OUT=$(GUEST_BUILD)
@@ -143,8 +144,9 @@ check-minimal:
 		$(MINIMAL_BUILD_DIR)/aarch64-softmmu-config-devices.mak || \
 		{ echo 'check-minimal: CONFIG_RASPI is enabled' >&2; exit 1; }
 
-check-qtest: build $(QTEST_BIN)
-	QTEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) $(QTEST_BIN) --tap
+check-qtest: qtests
+	set -e; for t in $(QTEST_BINS); do \
+		QTEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) $$t --tap; done
 
 check-smoke: build guest
 	QEMU=$(abspath $(QEMU_BIN)) GUEST=$(GUEST_BUILD)/hello.elf \

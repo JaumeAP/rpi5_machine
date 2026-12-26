@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 left for M5):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1):
 
 | Area | State |
 | --- | --- |
@@ -1805,8 +1805,7 @@ values, the root port's window included. Tests: a qtest puts `edu` on
 RAM through `RC_BAR2`, across a reset, without touching the root
 complex; the stock kernel, with an NVMe drive on `pcie2.0` and the
 firmware's tree, logs the same PCIe2 probe with the property on and off
-(by hand). RP1's half, its BAR1 and command register set as the firmware
-sets them and `SYSINFO` read at `0x1f_0000_0000`, needs RP1 (WS7.1, M5).
+(by hand). RP1's half came with RP1 (WS7.1's record).
 
 #### WS6.3 External PCIe1 slot (S)
 **Depends:** WS6.1, WS6.2.
@@ -1846,7 +1845,7 @@ trains once PERST# is released, and the device answers on bus 1.
 RP1 is modelled as a PCI endpoint whose BAR1 contains a private system
 bus. Most of its blocks are licensed IP with existing QEMU models; the
 RP1 peripherals datasheet documents the rest. `docs/hardware/rp1.md`
-(WS7.2) becomes the reference as the model grows.
+is the reference, and grows with the model.
 
 #### WS7.1 RP1 PCI function (M)
 **Depends:** WS6.2, WS6.4.
@@ -1875,6 +1874,25 @@ Linux `rp1` driver (upstream `drivers/misc/rp1/rp1_pci.c`, downstream
 **Done when:** qtest raises each vector both ways; Linux's `rp1` driver
 probes and creates its IRQ domain.
 
+*WS7.1 delivered (in M5):* `overlay/hw/misc/rp1.c`, on PCIe2's bus in
+every `raspi5b`. Its configuration space is the one `lspci` shows on a
+Pi 5: three 32-bit BARs (MSI-X tables, peripherals, shared SRAM), no
+subsystem IDs, and PM, PCI Express, MSI-X and AER where the chip has
+them. `PLATFORM` reads "ASIC" (bit 1), as Linux's driver names it.
+`MSIX_CFG` follows the datasheet's section 6.2, both alias schemes
+included. The peripherals sit on a system bus the function owns, so
+PERST# and the bridge's reset reach them with it, and every block of the
+datasheet's map without a model is a named placeholder. The tests use
+PCIe2 rather than the plan's `pcie1.0`: the RP1 is soldered to its bus
+and cannot be created by a user. With the RP1 in place WS6.4 is whole:
+with `pcie2-preinit=on` the root complex also places its device's memory
+BARs from PCI 0, largest first, and enables the device, so `SYSINFO` is
+at `0x1f_0000_0000` and the SRAM at `0x1f_0040_0000` from reset (the
+order gives the addresses Linux gives them; the firmware's own are
+inferred, P08). The Raspberry Pi kernel probes it (`chip_id 0x20001927`)
+on the firmware's tree, whose nodes for unmodelled blocks the board
+disables until each has a model.
+
 #### WS7.2 RP1 internal fabric (M)
 **Depends:** WS7.1.
 The container everything in WS7.3–7.11 plugs into.
@@ -1884,9 +1902,8 @@ The container everything in WS7.3–7.11 plugs into.
   datasheet offsets; unmodelled blocks are T0 placeholders inside it, so
   `-d unimp` names them (`rp1.pwm0`, ...).
 * Interrupt router: sub-device `qemu_irq` outputs → the 61 RP1 interrupt
-  lines (numbering from `rp1-common.dtsi`: I²C0–6 = 7–13, GPIO banks =
-  0–2, ETH = 6, UART0–5 = 25–30, SPI = 14–22, DWC3 = 31/36, CSI = 47/48,
-  ...; take the full list from the datasheet) → `MSIX_CFG` logic (WS7.1).
+  lines (numbering from Linux's `include/dt-bindings/mfd/rp1.h`, listed in
+  [hardware/rp1.md](hardware/rp1.md)) → `MSIX_CFG` logic (WS7.1).
 * DMA: sub-devices that master the bus (GEM, DWC3, SDIO, DMA) get a
   `dma-mr` that is RP1's outbound view: RP1 address `0x10_0000_0000` +
   x → PCI `0x10_0000_0000` + x → (through the RC's inbound window) DRAM
@@ -2238,7 +2255,7 @@ pin them check the model against itself, not against silicon.
 | P05 | the PMU interrupts, SPI 16 + core, from the firmware's tree | `bcm2712.c` (CPU wiring) | — | WS1.4 |
 | P06 | the BSC I²C controllers' reset values and unnamed bits | `overlay/hw/i2c/brcmstb_i2c.c` | qtest `bsc_check_reset` | WS0.4 |
 | P07 | the PCIe root complexes' reset values, PHY MDIO registers and `MISC_REVISION` | `overlay/hw/pci-host/brcmstb_pcie.c` | qtest PCIe tests | WS0.4 |
-| P08 | what the firmware programs into PCIe2 with `pciex4_reset=0` (windows, root port) | `brcmstb_pcie.c` (`BRCMSTB_PCIE_PREINIT_*`) | qtest `pcie2-preinit` test | WS0.4 |
+| P08 | what the firmware programs into PCIe2 with `pciex4_reset=0` (windows, root port, the RP1's BARs) | `brcmstb_pcie.c` (`BRCMSTB_PCIE_PREINIT_*`) | qtest `pcie2-preinit` test, `rp1-test.c` | WS0.4 |
 | P09 | the firmware's clocks (`GET_CLOCKS`) and their rates | `overlay/hw/misc/bcm2712_property.c` | `tests/guest/suite/mbox.c` | WS0.4 |
 | P10 | the real-time clock's battery charger range, read with no battery fitted | `bcm2712_property.c` (`RTC_CHARGE_*`) | `tests/guest/suite/mbox.c` | WS0.4 |
 | P11 | what the firmware does with a charger voltage out of range (clamped here) | `bcm2712_property.c` | — | WS0.4 |
@@ -2258,3 +2275,4 @@ pin them check the model against itself, not against silicon.
 | P27 | *deferred:* `dtmerge` makes the `i2c_arm`/`i2c_vc` synonyms (when the tree has no `i2c` alias) at the start of every run, and rpi5-boot runs it once for the tree and once per overlay or parameter, where the firmware makes them once, before the first overlay: an overlay that changes the `i2c0` or `i2c1` alias, label or parameter of such a tree has the synonyms follow it. A Pi 5's own tree has an `i2c` alias, so it never gets them. Matching it needs every line applied in one `dtmerge` run (with P26's patch), not a copy of the synonyms here | `scripts/rpi5-boot` (`compose_tree`) | `test_rpi5_boot.ParityTest` (the synonyms) | WS3.5 |
 | P28 | the firmware loads a kernel at `kernel_address` exactly, without adding an arm64 `Image`'s `text_offset` (the Raspberry Pi documentation calls it "the memory address to which the kernel image should be loaded"), while at its default address an `Image` lands at `text_offset` above it; measure with an `Image` whose `text_offset` is not 0 under both | `overlay/hw/arm/raspi5b.c` (`raspi5b_load_kernel`) | qtest `/raspi5b/bios/kernel-address`, `/raspi5b/builtin-armstub` | WS0.4 |
 | P29 | *deferred:* `WFE` with the event stream on wakes at once instead of at the next event, as QEMU v11.2.0 adds the counter's offset, not the count, to the ticks left. The architecture lets `WFE` wake early, so guests are right but the host spins; `EVNTI` 0 also shifts by a negative amount (`gt_recalc_one_evt()` in `target/arm/tcg/op_helper.c`) | — | — | WS1.7 |
+| P30 | the RP1's PCIe configuration block: that the set and clear aliases at `+0x2000`/`+0x3000` work beside Linux's `+0x800`/`+0xc00`, an XOR alias at `+0x400`, and that `INTSTATL/H` show the sources without `TEST` | `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
