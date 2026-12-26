@@ -20,10 +20,10 @@ uses it only with cards that queue commands, which QEMU's cards do not.
  3 files changed, 9 insertions(+)
 
 diff --git a/hw/sd/Kconfig b/hw/sd/Kconfig
-index 01d16f7..2c63eef 100644
+index ca6b1496..017e513d 100644
 --- a/hw/sd/Kconfig
 +++ b/hw/sd/Kconfig
-@@ -27,3 +27,7 @@ config CADENCE_SDHCI
+@@ -31,3 +31,7 @@ config AXIADO_SDHCI
  config BCM2835_SDHOST
      bool
      select SD
@@ -32,7 +32,7 @@ index 01d16f7..2c63eef 100644
 +    bool
 +    select SDHCI
 diff --git a/hw/sd/meson.build b/hw/sd/meson.build
-index 7ad5f52..b7b1bbc 100644
+index 28f86765..abb7e4f8 100644
 --- a/hw/sd/meson.build
 +++ b/hw/sd/meson.build
 @@ -6,6 +6,7 @@ system_ss.add(when: 'CONFIG_SSI_SD', if_true: files('ssi-sd.c'))
@@ -44,7 +44,7 @@ index 7ad5f52..b7b1bbc 100644
  system_ss.add(when: 'CONFIG_ALLWINNER_H3', if_true: files('allwinner-sdhost.c'))
  system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files('npcm7xx_sdhci.c'))
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index 14d4d0e..bacd16b 100644
+index 14d4d0ed..bacd16bd 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
 @@ -73,6 +73,10 @@ pl181_fifo_pop(uint32_t data) "FIFO pop 0x%08" PRIx32

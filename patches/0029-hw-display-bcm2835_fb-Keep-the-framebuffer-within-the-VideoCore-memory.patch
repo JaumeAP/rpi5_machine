@@ -35,13 +35,13 @@ pixel: for them this changes only a size out of range given with
 -global, clipped from the start now rather than at the guest's first
 request.
 ---
- hw/display/bcm2835_fb.c         | 26 +++++++++++-
+ hw/display/bcm2835_fb.c         | 28 +++++++++++--
  hw/misc/bcm2835_property.c      | 74 +++++++++++++++++++++++++++++----
  include/hw/display/bcm2835_fb.h |  4 +-
- 3 files changed, 94 insertions(+), 10 deletions(-)
+ 3 files changed, 95 insertions(+), 11 deletions(-)
 
 diff --git a/hw/display/bcm2835_fb.c b/hw/display/bcm2835_fb.c
-index 7e88f94..3e13346 100644
+index 9e9cf383..37411487 100644
 --- a/hw/display/bcm2835_fb.c
 +++ b/hw/display/bcm2835_fb.c
 @@ -214,8 +214,10 @@ static bool fb_update_display(void *opaque)
@@ -86,7 +86,16 @@ index 7e88f94..3e13346 100644
  
      pitch = bcm2835_fb_get_pitch(&newconf);
      size = bcm2835_fb_get_size(&newconf);
-@@ -419,6 +435,11 @@ static void bcm2835_fb_realize(DeviceState *dev, Error **errp)
+@@ -356,7 +372,7 @@ static int bcm2835_fb_post_load(void *opaque, int version_id)
+ {
+     BCM2835FBState *s = opaque;
+ 
+-    bcm2835_fb_validate_config(&s->config);
++    bcm2835_fb_validate_config(s, &s->config);
+     s->invalidate = true;
+     qemu_console_resize(s->con, s->config.xres, s->config.yres);
+     return 0;
+@@ -430,6 +446,11 @@ static void bcm2835_fb_realize(DeviceState *dev, Error **errp)
          error_setg(errp, "%s: required vcram-base property not set", __func__);
          return;
      }
@@ -98,7 +107,7 @@ index 7e88f94..3e13346 100644
  
      obj = object_property_get_link(OBJECT(dev), "dma-mr", &error_abort);
  
-@@ -428,6 +449,7 @@ static void bcm2835_fb_realize(DeviceState *dev, Error **errp)
+@@ -439,6 +460,7 @@ static void bcm2835_fb_realize(DeviceState *dev, Error **errp)
      s->initial_config.xoffset = 0;
      s->initial_config.yoffset = 0;
      s->initial_config.base = s->vcram_base + BCM2835_FB_OFFSET;
@@ -107,7 +116,7 @@ index 7e88f94..3e13346 100644
      s->dma_mr = MEMORY_REGION(obj);
      address_space_init(&s->dma_as, s->dma_mr, TYPE_BCM2835_FB "-memory");
 diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
-index 70f2ff3..a1bbb18 100644
+index 70f2ff3e..a1bbb18e 100644
 --- a/hw/misc/bcm2835_property.c
 +++ b/hw/misc/bcm2835_property.c
 @@ -235,7 +235,7 @@ static size_t bcm2835_property_answer_tag(BCM2835PropertyState *s,
@@ -248,7 +257,7 @@ index 70f2ff3..a1bbb18 100644
      /* @(addr + 4) : Buffer response code */
      for (pos = (hwaddr)s->addr + 8; ; pos += 12 + bufsize) {
 diff --git a/include/hw/display/bcm2835_fb.h b/include/hw/display/bcm2835_fb.h
-index f7ef076..a44549f 100644
+index f7ef076f..a44549f9 100644
 --- a/include/hw/display/bcm2835_fb.h
 +++ b/include/hw/display/bcm2835_fb.h
 @@ -81,10 +81,12 @@ static inline uint32_t bcm2835_fb_get_size(BCM2835FBConfig *config)

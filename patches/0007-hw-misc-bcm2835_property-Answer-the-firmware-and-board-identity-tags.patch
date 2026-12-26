@@ -26,7 +26,7 @@ the now defined values.
  2 files changed, 55 insertions(+), 12 deletions(-)
 
 diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
-index fd9dfc5..362c1a7 100644
+index fd9dfc5d..362c1a79 100644
 --- a/hw/misc/bcm2835_property.c
 +++ b/hw/misc/bcm2835_property.c
 @@ -21,8 +21,36 @@
@@ -134,7 +134,7 @@ index fd9dfc5..362c1a7 100644
  
  static void bcm2835_property_class_init(ObjectClass *klass, const void *data)
 diff --git a/include/hw/misc/bcm2835_property.h b/include/hw/misc/bcm2835_property.h
-index 53d2a92..2ca6ddf 100644
+index 53d2a92d..2ca6ddf7 100644
 --- a/include/hw/misc/bcm2835_property.h
 +++ b/include/hw/misc/bcm2835_property.h
 @@ -31,6 +31,8 @@ struct BCM2835PropertyState {

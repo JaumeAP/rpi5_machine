@@ -20,10 +20,10 @@ too; the N1 and the V1 keep using it.
  1 file changed, 105 insertions(+), 98 deletions(-)
 
 diff --git a/target/arm/tcg/cpu64.c b/target/arm/tcg/cpu64.c
-index 8a3ebf6..11ea7a5 100644
+index e46cdd31..14a5f06a 100644
 --- a/target/arm/tcg/cpu64.c
 +++ b/target/arm/tcg/cpu64.c
-@@ -333,6 +333,105 @@ static void aarch64_a72_initfn(Object *obj)
+@@ -337,6 +337,105 @@ static void aarch64_a72_initfn(Object *obj)
      define_cortex_a72_a57_a53_cp_reginfo(cpu);
  }
  
@@ -129,7 +129,7 @@ index 8a3ebf6..11ea7a5 100644
  static void aarch64_a76_initfn(Object *obj)
  {
      ARMCPU *cpu = ARM_CPU(obj);
-@@ -405,6 +504,8 @@ static void aarch64_a76_initfn(Object *obj)
+@@ -410,6 +509,8 @@ static void aarch64_a76_initfn(Object *obj)
  
      /* From D5.1 AArch64 PMU register summary */
      cpu->isar.reset_pmcr_el0 = 0x410b3000;
@@ -138,7 +138,7 @@ index 8a3ebf6..11ea7a5 100644
  }
  
  static void aarch64_a78ae_initfn(Object *obj)
-@@ -534,100 +635,6 @@ static void aarch64_a64fx_initfn(Object *obj)
+@@ -542,100 +643,6 @@ static void aarch64_a64fx_initfn(Object *obj)
      /* TODO:  Add A64FX specific HPC extension registers */
  }
  
@@ -239,7 +239,7 @@ index 8a3ebf6..11ea7a5 100644
  static const ARMCPRegInfo neoverse_v1_cp_reginfo[] = {
      { .name = "CPUECTLR2_EL1", .state = ARM_CP_STATE_AA64,
        .opc0 = 3, .opc1 = 0, .crn = 15, .crm = 1, .opc2 = 5,
-@@ -647,10 +654,10 @@ static const ARMCPRegInfo neoverse_v1_cp_reginfo[] = {
+@@ -655,10 +662,10 @@ static const ARMCPRegInfo neoverse_v1_cp_reginfo[] = {
  static void define_neoverse_v1_cp_reginfo(ARMCPU *cpu)
  {
      /*
@@ -253,7 +253,7 @@ index 8a3ebf6..11ea7a5 100644
      define_arm_cp_regs(cpu, neoverse_v1_cp_reginfo);
  }
  
-@@ -727,7 +734,7 @@ static void aarch64_neoverse_n1_initfn(Object *obj)
+@@ -736,7 +743,7 @@ static void aarch64_neoverse_n1_initfn(Object *obj)
      /* From D5.1 AArch64 PMU register summary */
      cpu->isar.reset_pmcr_el0 = 0x410c3000;
  

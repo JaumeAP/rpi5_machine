@@ -18,7 +18,7 @@ bits alone.
  1 file changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/hw/misc/bcm2835_powermgt.c b/hw/misc/bcm2835_powermgt.c
-index 87458d8..022d0c7 100644
+index bce21039..22ebcbfa 100644
 --- a/hw/misc/bcm2835_powermgt.c
 +++ b/hw/misc/bcm2835_powermgt.c
 @@ -25,6 +25,8 @@
@@ -38,24 +38,23 @@ index 87458d8..022d0c7 100644
      if ((s->rsts & V_RSTS_PARTITION_MASK) == V_RSTS_POWEROFF) {
          qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
      } else {
-@@ -205,14 +208,26 @@ static void bcm2835_powermgt_init(Object *obj)
-                   bcm2835_powermgt_wdog_expired, s);
+@@ -191,13 +194,25 @@ static void bcm2835_powermgt_finalize(Object *obj)
+     timer_free(s->wdog_timer);
  }
  
+-static void bcm2835_powermgt_reset(DeviceState *dev)
 +static void bcm2835_powermgt_realize(DeviceState *dev, Error **errp)
-+{
-+    BCM2835PowerMgtState *s = BCM2835_POWERMGT(dev);
-+
-+    /* https://elinux.org/BCM2835_registers#PM */
-+    s->rsts = V_RSTS_HADPOR;
-+}
-+
- static void bcm2835_powermgt_reset(DeviceState *dev)
  {
      BCM2835PowerMgtState *s = BCM2835_POWERMGT(dev);
  
-     timer_del(&s->watchdog);
--    /* https://elinux.org/BCM2835_registers#PM */
+     /* https://elinux.org/BCM2835_registers#PM */
++    s->rsts = V_RSTS_HADPOR;
++}
++
++static void bcm2835_powermgt_reset(DeviceState *dev)
++{
++    BCM2835PowerMgtState *s = BCM2835_POWERMGT(dev);
++
 +    /*
 +     * https://elinux.org/BCM2835_registers#PM
 +     *
@@ -65,9 +64,9 @@ index 87458d8..022d0c7 100644
      s->rstc = 0x00000102;
 -    s->rsts = 0x00001000;
      s->wdog = 0x00000000;
+     timer_del(s->wdog_timer);
  }
- 
-@@ -220,6 +235,7 @@ static void bcm2835_powermgt_class_init(ObjectClass *klass, const void *data)
+@@ -206,6 +221,7 @@ static void bcm2835_powermgt_class_init(ObjectClass *klass, const void *data)
  {
      DeviceClass *dc = DEVICE_CLASS(klass);
  

@@ -43,10 +43,10 @@ firmware, and any other command as the firmware answers one it lacks.
  4 files changed, 17 insertions(+)
 
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index dcb9772..00327b7 100644
+index a4dd54c6..65adfd0a 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -265,6 +265,11 @@ config BCM2711_AVS_MONITOR
+@@ -310,6 +310,11 @@ config BCM2711_AVS_MONITOR
  config BCM2711_RNG200
      bool
  
@@ -59,10 +59,10 @@ index dcb9772..00327b7 100644
      bool
  
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 13e0748..0505f5f 100644
+index f5428861..87b22152 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -88,6 +88,7 @@ system_ss.add(when: 'CONFIG_OMAP', if_true: files(
+@@ -91,6 +91,7 @@ system_ss.add(when: 'CONFIG_OMAP', if_true: files(
  ))
  system_ss.add(when: 'CONFIG_BCM2711_AVS_MONITOR', if_true: files('bcm2711_avs_monitor.c'))
  system_ss.add(when: 'CONFIG_BCM2711_RNG200', if_true: files('bcm2711_rng200.c'))
@@ -71,10 +71,10 @@ index 13e0748..0505f5f 100644
  system_ss.add(when: 'CONFIG_BCM2835_MBOX', if_true: files('bcm2835_mbox.c'))
  system_ss.add(when: 'CONFIG_BCM2835_MPHI', if_true: files('bcm2835_mphi.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index c28b9fb..132c076 100644
+index 64b13458..777781e8 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -347,6 +347,15 @@ bcm2711_avs_monitor_temperature(int32_t temperature) "%" PRId32 " millidegrees C
+@@ -355,6 +355,15 @@ bcm2711_avs_monitor_temperature(int32_t temperature) "%" PRId32 " millidegrees C
  bcm2711_rng200_read(uint64_t offset, uint32_t value) "offset 0x%02" PRIx64 " value 0x%08" PRIx32
  bcm2711_rng200_write(uint64_t offset, uint64_t value) "offset 0x%02" PRIx64 " value 0x%08" PRIx64
  
@@ -91,7 +91,7 @@ index c28b9fb..132c076 100644
  bcm2835_mbox_property(uint32_t tag, uint32_t bufsize, size_t resplen) "mbox property tag:0x%08x in_sz:%u out_sz:%zu"
  
 diff --git a/include/hw/arm/raspberrypi-fw-defs.h b/include/hw/arm/raspberrypi-fw-defs.h
-index bee0dd6..bcb3354 100644
+index bee0dd63..bcb3354f 100644
 --- a/include/hw/arm/raspberrypi-fw-defs.h
 +++ b/include/hw/arm/raspberrypi-fw-defs.h
 @@ -80,6 +80,8 @@ enum rpi_firmware_property_tag {

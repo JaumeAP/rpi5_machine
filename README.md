@@ -56,7 +56,7 @@ OS Lite boots from an SD card to its login prompt) are done.
 | The firmware's device-tree changes, made anew for each boot: model and serial number, the command line it builds, `/chosen` with the boot's reset status, partition, count and tryboot, the power supply and seeds, the CMA pool and the bootloader configuration | done |
 | Bare-metal test suite (59 tests: interrupts, timers and SGIs on every core, PSCI, resets, mailbox, the firmware's clocks, real-time clock and framebuffer, a tryboot, RNG, the SoC's temperature, UART, L2 interrupt controllers, GPIO interrupts, the SD card's master boot record, Secure/Non-secure GIC groups, a guest's stage-2 aborts, VMIDs, timers, traps and virtual interrupts, the Virtualization Host Extensions, the A76's MPIDR and IMPDEF registers) on 1–4 cores, EL2 and EL3 | done |
 | Linux: stock Raspberry Pi OS kernel mounts its root file system from an SD card, on the built-in device tree or `bcm2712-rpi-5-b.dtb`, started directly or by U-Boot from the card | smoke-tested |
-| SD card images booted as a Pi 5's firmware boots them (`scripts/rpi5-boot`): `config.txt` with its filters, the kernel, device tree, overlays and parameters (applied with the firmware's own code, `dtmerge`), initramfs and command line it names, the card read again at each reboot with what the reboot left (tryboot, the boot count, the partition asked for) | done: Raspberry Pi OS Lite (2026-09-15, trixie) boots to its login prompt, and `reboot` and `poweroff` work (by hand); smoke-tested in CI with Raspberry Pi OS's kernel, overlays and boot files |
+| SD card images booted as a Pi 5's firmware boots them (`scripts/rpi5-boot`): `config.txt` with its filters, the kernel, device tree, overlays and parameters (applied with the firmware's own code, `dtmerge`), initramfs and command line it names, the card read again at each reboot with what the reboot left (tryboot, the boot count, the partition asked for) | done: Raspberry Pi OS Lite (2026-09-15 and 2026-12-24, trixie) boots to its login prompt, and `reboot` and `poweroff` work (by hand); smoke-tested in CI with Raspberry Pi OS's kernel, overlays and boot files |
 | VideoCore mailbox and firmware property channel: BCM283x tag set, board and firmware identity, and the Pi 5's own answers: its clocks (cpufreq), power domains, reboot flags (tryboot), real-time clock (`hwclock`) and the SoC's temperature (`GET_TEMPERATURE`), and `vcgencmd`'s text commands for them (`measure_temp`, `measure_clock`, `get_config`, `get_throttled`, `version`); the framebuffer, the machine's display, within the VideoCore's 4 MiB | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
@@ -65,7 +65,7 @@ OS Lite boots from an SD card to its login prompt) are done.
 ## Repository layout
 
 ```
-qemu/          upstream QEMU, pinned as a git submodule (v11.1.1)
+qemu/          upstream QEMU, pinned as a git submodule (v11.2.0)
 rpi-utils/     the Raspberry Pi utilities, pinned as a git submodule, for
                dtmerge, the firmware's overlay code
 overlay/       new files, laid out exactly as in the QEMU tree
@@ -83,7 +83,6 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/sd/bcm2712_sdhci.c         BCM2712 SD host controller
   hw/misc/bcm2712_property.c    Raspberry Pi 5 firmware property interface
 patches/       changes to existing QEMU files (git format-patch series)
-  rpi-utils/   the fix dtmerge is built with (docs/PLAN.md, P25)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware
                tests boot; rpi5-boot: boots an SD card image as a Pi 5's
@@ -195,8 +194,8 @@ the rest. It runs this checkout's `build/qemu-system-aarch64`, or the QEMU
 that `QEMU` or `--qemu` names, and prepares the device tree (overlays,
 parameters, and what the firmware does to every tree) with this
 checkout's `build/dtmerge`, or the one `DTMERGE` or `--dtmerge` names
-(which needs the fix in `patches/rpi-utils/`: it reads what is on the
-card).
+(which must be no older than the pinned one, whose security fixes
+matter here: it reads what is on the card).
 
 ## Documentation
 

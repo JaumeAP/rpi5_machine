@@ -28,7 +28,7 @@ the firmware definitions, named as in the kernel's header.
  2 files changed, 65 insertions(+), 13 deletions(-)
 
 diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
-index 216a746..fd9dfc5 100644
+index 216a746c..fd9dfc5d 100644
 --- a/hw/misc/bcm2835_property.c
 +++ b/hw/misc/bcm2835_property.c
 @@ -26,6 +26,9 @@
@@ -148,7 +148,7 @@ index 216a746..fd9dfc5 100644
          bcm2835_property_mbox_push(s, value);
          qemu_set_irq(s->mbox_irq, 1);
 diff --git a/include/hw/arm/raspberrypi-fw-defs.h b/include/hw/arm/raspberrypi-fw-defs.h
-index 60b8e5b..bee0dd6 100644
+index 60b8e5b4..bee0dd63 100644
 --- a/include/hw/arm/raspberrypi-fw-defs.h
 +++ b/include/hw/arm/raspberrypi-fw-defs.h
 @@ -142,6 +142,13 @@ enum rpi_firmware_property_tag {

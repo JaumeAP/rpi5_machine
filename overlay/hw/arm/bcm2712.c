@@ -1400,6 +1400,7 @@ char *bcm2712_fdt_node_path(void *fdt, BCM2712Device dev)
 void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
 {
     static const char uart_compat[] = "arm,pl011\0arm,primecell";
+    static const char pm_compat[] = "brcm,bcm2712-pm\0brcm,bcm2835-pm-wdt";
     static const char uart_clock_names[] = "uartclk\0apb_pclk";
     static const char firmware_compat[] =
         "raspberrypi,bcm2835-firmware\0simple-mfd";
@@ -1454,8 +1455,9 @@ void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
                                "brcm,bcm2711-rng200",
                                sizeof("brcm,bcm2711-rng200"));
 
-    pm = bcm2712_fdt_soc_node(fdt, "watchdog", BCM2712_PM, "brcm,bcm2712-pm",
-                              sizeof("brcm,bcm2712-pm"));
+    /* As bcm2712.dtsi has it; the firmware's tree lists only the first */
+    pm = bcm2712_fdt_soc_node(fdt, "watchdog", BCM2712_PM, pm_compat,
+                              sizeof(pm_compat));
     qemu_fdt_setprop_string(fdt, pm, "reg-names", "pm");
     qemu_fdt_setprop_cell(fdt, pm, "#power-domain-cells", 1);
     qemu_fdt_setprop_cell(fdt, pm, "#reset-cells", 1);

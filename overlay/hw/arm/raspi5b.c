@@ -24,13 +24,14 @@
 #include "qemu/guest-random.h"
 #include "qemu/host-utils.h"
 #include "qemu/range.h"
+#include "qemu/target-info.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 #include "hw/arm/bcm2712.h"
 #include "hw/arm/boot.h"
-#include "hw/arm/machines-qom.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
@@ -1682,56 +1683,57 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
         "When off (the default, as the firmware resets it), PCIe2 starts "
         "in reset");
 
-    object_class_property_add(oc, "dtb-address", "uint64",
-                              raspi5b_get_dtb_addr, raspi5b_set_dtb_addr,
-                              NULL, NULL);
+    object_class_property_add(oc, "dtb-address", "uint64", &uint64_type_info,
+                              raspi5b_get_dtb_addr, raspi5b_set_dtb_addr, NULL,
+                              NULL);
     object_class_property_set_description(oc, "dtb-address",
         "Where the firmware places the device tree, like "
         "device_tree_address= in its config.txt; by default, above the "
         "kernel and initrd");
 
-    object_class_property_add(oc, "dtb-end", "uint64",
-                              raspi5b_get_dtb_end, raspi5b_set_dtb_end,
-                              NULL, NULL);
+    object_class_property_add(oc, "dtb-end", "uint64", &uint64_type_info,
+                              raspi5b_get_dtb_end, raspi5b_set_dtb_end, NULL,
+                              NULL);
     object_class_property_set_description(oc, "dtb-end",
         "Where the device tree the firmware writes must end by, like "
         "device_tree_end= in its config.txt; a larger tree stops the boot");
 
-    object_class_property_add(oc, "kernel-address", "uint64",
-                              raspi5b_get_kernel_addr,
-                              raspi5b_set_kernel_addr, NULL, NULL);
+    object_class_property_add(oc, "kernel-address", "uint64", &uint64_type_info,
+                              raspi5b_get_kernel_addr, raspi5b_set_kernel_addr,
+                              NULL, NULL);
     object_class_property_set_description(oc, "kernel-address",
         "Where the firmware loads a kernel that is not an ELF, like "
         "kernel_address= in its config.txt; by default 0x200000 plus an "
         "arm64 Image's text_offset");
 
-    object_class_property_add(oc, "serial", "uint64", raspi5b_get_serial,
-                              raspi5b_set_serial, NULL, NULL);
+    object_class_property_add(oc, "serial", "uint64", &uint64_type_info,
+                              raspi5b_get_serial, raspi5b_set_serial, NULL,
+                              NULL);
     object_class_property_set_description(oc, "serial",
         "The board serial number the firmware reports (GET_BOARD_SERIAL)");
 
-    object_class_property_add(oc, "boot-partition", "uint32",
+    object_class_property_add(oc, "boot-partition", "uint32", &uint32_type_info,
                               raspi5b_get_boot_partition,
                               raspi5b_set_boot_partition, NULL, NULL);
     object_class_property_set_description(oc, "boot-partition",
         "The partition of the SD card the boot files come from, which the "
         "firmware reports; by default, the one the reset status asks for");
 
-    object_class_property_add(oc, "reset-status", "uint32",
+    object_class_property_add(oc, "reset-status", "uint32", &uint32_type_info,
                               raspi5b_get_reset_status,
                               raspi5b_set_reset_status, NULL, NULL);
     object_class_property_set_description(oc, "reset-status",
         "PM_RSTS for the first boot, with the partition the OS asked for "
         "(by default, a power-on's); a running machine reads it as it is");
 
-    object_class_property_add(oc, "reboot-flags", "uint32",
+    object_class_property_add(oc, "reboot-flags", "uint32", &uint32_type_info,
                               raspi5b_get_reboot_flags,
                               raspi5b_set_reboot_flags, NULL, NULL);
     object_class_property_set_description(oc, "reboot-flags",
         "The firmware's reboot flags for the first boot (1: tryboot); a "
         "running machine reads those the OS has set for the next");
 
-    object_class_property_add(oc, "boot-count", "uint8",
+    object_class_property_add(oc, "boot-count", "uint8", &uint8_type_info,
                               raspi5b_get_boot_count, raspi5b_set_boot_count,
                               NULL, NULL);
     object_class_property_set_description(oc, "boot-count",
@@ -1746,7 +1748,7 @@ static const TypeInfo raspi5b_machine_types[] = {
         .instance_size  = sizeof(Raspi5bMachineState),
         .class_init     = raspi5b_machine_class_init,
         .instance_init  = raspi5b_machine_instance_init,
-        .interfaces     = aarch64_machine_interfaces,
+        .is_available   = target_aarch64,
     },
 };
 

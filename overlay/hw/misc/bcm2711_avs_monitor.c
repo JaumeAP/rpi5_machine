@@ -24,6 +24,7 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
@@ -227,7 +228,7 @@ static void bcm2711_avs_monitor_class_init(ObjectClass *klass,
     dc->vmsd = &vmstate_bcm2711_avs_monitor;
     dc->desc = "Broadcom AVS monitor";
     device_class_set_props(dc, bcm2711_avs_monitor_properties);
-    object_class_property_add(klass, "temperature", "int",
+    object_class_property_add(klass, "temperature", "int", &int_type_info,
                               bcm2711_avs_monitor_get_temp,
                               bcm2711_avs_monitor_set_temp, NULL, NULL);
     object_class_property_set_description(klass, "temperature",

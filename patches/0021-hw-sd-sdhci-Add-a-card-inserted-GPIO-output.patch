@@ -17,10 +17,10 @@ acknowledge the removal of the one before, and is driven again on reset.
  2 files changed, 3 insertions(+)
 
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 02f0918..82923b9 100644
+index f33e2cec..358cc1e8 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
-@@ -248,6 +248,7 @@ static void sdhci_set_inserted(DeviceState *dev, bool level)
+@@ -265,6 +265,7 @@ static void sdhci_set_inserted(DeviceState *dev, bool level)
      SDHCIState *s = (SDHCIState *)dev;
  
      trace_sdhci_set_inserted(level ? "insert" : "eject");
@@ -28,7 +28,7 @@ index 02f0918..82923b9 100644
      if ((s->norintsts & SDHC_NIS_REMOVE) && level) {
          /* Give target some time to notice card ejection */
          timer_mod(s->insert_timer,
-@@ -1423,6 +1424,7 @@ static void sdhci_init_readonly_registers(SDHCIState *s, Error **errp)
+@@ -1530,6 +1531,7 @@ static void sdhci_init_readonly_registers(SDHCIState *s, Error **errp)
  void sdhci_initfn(SDHCIState *s)
  {
      qbus_init(&s->sdbus, sizeof(s->sdbus), TYPE_SDHCI_BUS, DEVICE(s), "sd-bus");
@@ -37,7 +37,7 @@ index 02f0918..82923b9 100644
      s->insert_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                     sdhci_raise_insertion_irq, s);
 diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
-index c485277..0a807d3 100644
+index c4852777..0a807d34 100644
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
 @@ -49,6 +49,7 @@ struct SDHCIState {

@@ -18,7 +18,7 @@ implemented.
  1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/hw/timer/bcm2835_systmr.c b/hw/timer/bcm2835_systmr.c
-index 06a919b..17a0e7d 100644
+index 06a919b1..17a0e7d0 100644
 --- a/hw/timer/bcm2835_systmr.c
 +++ b/hw/timer/bcm2835_systmr.c
 @@ -8,8 +8,8 @@

@@ -73,12 +73,8 @@ build: configure $(DTMERGE)
 	$(NINJA) -C $(BUILD_DIR) qemu-system-aarch64
 
 # The firmware's dtoverlay code as raspberrypi/utils builds it into
-# dtmerge, which scripts/rpi5-boot applies config.txt's overlays with. It
-# reads the overlays of the cards rpi5-boot boots, so it is built with
-# patches/rpi-utils/, applied to a copy: Deferred (PLAN.md P25).
+# dtmerge, which scripts/rpi5-boot applies config.txt's overlays with
 RPI_UTILS_SRCS := rpi-utils/dtmerge/dtmerge.c rpi-utils/dtmerge/dtoverlay.c
-DTMERGE_PATCH  := patches/rpi-utils/0001-dtoverlay-Refuse-an-override-s-offset-outside-a-property.patch
-DTOVERLAY_SRC  := $(BUILD_DIR)/dtmerge-src/dtoverlay.c
 
 RPI_UTILS_STAMP := $(BUILD_DIR)/.rpi-utils-commit
 
@@ -109,12 +105,7 @@ $(RPI_UTILS_STAMP): FORCE
 # The sources are as new as the stamp says: made by its recipe
 $(RPI_UTILS_SRCS): $(RPI_UTILS_STAMP) ;
 
-$(DTOVERLAY_SRC): rpi-utils/dtmerge/dtoverlay.c $(DTMERGE_PATCH) \
-		$(RPI_UTILS_STAMP)
-	@mkdir -p $(@D)
-	patch -s -o $@ rpi-utils/dtmerge/dtoverlay.c $(DTMERGE_PATCH)
-
-$(DTMERGE): rpi-utils/dtmerge/dtmerge.c $(DTOVERLAY_SRC) $(RPI_UTILS_STAMP)
+$(DTMERGE): $(RPI_UTILS_SRCS) $(RPI_UTILS_STAMP)
 	@mkdir -p $(@D)
 	$(CC) -O2 -Irpi-utils/dtmerge -o $@ $(filter %.c,$^) -lfdt
 
@@ -165,7 +156,7 @@ check-smoke: build guest
 # dt-mk-schema (pip install dtschema). Making the schema clears and clones
 # linux/ in $(DT_SCHEMA_DIR), and distclean removes the directory, so it
 # must be new, empty, or marked as made here by an earlier run.
-LINUX_DT_TAG  ?= v6.18
+LINUX_DT_TAG  ?= v7.4
 DT_SCHEMA_DIR ?= build-dt-schema
 DT_SCHEMA     := $(DT_SCHEMA_DIR)/linux-$(LINUX_DT_TAG).json
 DT_SCHEMA_MARKER := $(DT_SCHEMA_DIR)/.check-dt

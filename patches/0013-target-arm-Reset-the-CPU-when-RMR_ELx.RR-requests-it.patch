@@ -21,10 +21,10 @@ as before.
  1 file changed, 38 insertions(+), 12 deletions(-)
 
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 40cb37c..bb8ee23 100644
+index f413b15e..040b2b6a 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
-@@ -3014,6 +3014,35 @@ static uint64_t midr_read(CPUARMState *env, const ARMCPRegInfo *ri)
+@@ -3177,6 +3177,35 @@ static uint64_t midr_read(CPUARMState *env, const ARMCPRegInfo *ri)
      return raw_read(env, ri);
  }
  
@@ -60,7 +60,7 @@ index 40cb37c..bb8ee23 100644
  static uint64_t mpidr_read_val(CPUARMState *env)
  {
      ARMCPU *cpu = env_archcpu(env);
-@@ -6891,12 +6920,7 @@ void register_cp_regs_for_features(ARMCPU *cpu)
+@@ -7114,12 +7143,7 @@ void register_cp_regs_for_features(ARMCPU *cpu)
          };
          modify_arm_cp_regs(v8_idregs, v8_user_idregs);
  #endif
@@ -74,7 +74,7 @@ index 40cb37c..bb8ee23 100644
          if (!arm_feature(env, ARM_FEATURE_EL3) &&
              !arm_feature(env, ARM_FEATURE_EL2)) {
              ARMCPRegInfo el1_reset_regs[] = {
-@@ -6906,8 +6930,8 @@ void register_cp_regs_for_features(ARMCPU *cpu)
+@@ -7129,8 +7153,8 @@ void register_cp_regs_for_features(ARMCPU *cpu)
                    .fieldoffset = offsetof(CPUARMState, cp15.rvbar) },
                  { .name = "RMR_EL1", .state = ARM_CP_STATE_BOTH,
                    .opc0 = 3, .opc1 = 0, .crn = 12, .crm = 0, .opc2 = 2,
@@ -85,7 +85,7 @@ index 40cb37c..bb8ee23 100644
              };
              define_arm_cp_regs(cpu, el1_reset_regs);
          }
-@@ -7014,7 +7038,8 @@ void register_cp_regs_for_features(ARMCPU *cpu)
+@@ -7237,7 +7261,8 @@ void register_cp_regs_for_features(ARMCPU *cpu)
                    .fieldoffset = offsetof(CPUARMState, cp15.rvbar) },
                  { .name = "RMR_EL2", .state = ARM_CP_STATE_AA64,
                    .opc0 = 3, .opc1 = 4, .crn = 12, .crm = 0, .opc2 = 2,
@@ -95,7 +95,7 @@ index 40cb37c..bb8ee23 100644
              };
              define_arm_cp_regs(cpu, el2_reset_regs);
          }
-@@ -7030,11 +7055,12 @@ void register_cp_regs_for_features(ARMCPU *cpu)
+@@ -7253,11 +7278,12 @@ void register_cp_regs_for_features(ARMCPU *cpu)
                .fieldoffset = offsetof(CPUARMState, cp15.rvbar), },
              { .name = "RMR_EL3", .state = ARM_CP_STATE_AA64,
                .opc0 = 3, .opc1 = 6, .crn = 12, .crm = 0, .opc2 = 2,
@@ -110,4 +110,4 @@ index 40cb37c..bb8ee23 100644
 +              .writefn = rmr_write, .raw_writefn = arm_cp_write_ignore },
              { .name = "SCTLR_EL3", .state = ARM_CP_STATE_AA64,
                .opc0 = 3, .opc1 = 6, .crn = 1, .crm = 0, .opc2 = 0,
-               .access = PL3_RW,
+               .access = PL3_RW, .fgt = FGT_SCTLR_EL3,

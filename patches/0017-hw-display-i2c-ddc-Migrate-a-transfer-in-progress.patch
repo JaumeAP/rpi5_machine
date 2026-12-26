@@ -22,7 +22,7 @@ bus between them.
  1 file changed, 34 insertions(+)
 
 diff --git a/hw/display/i2c-ddc.c b/hw/display/i2c-ddc.c
-index 1fddc58..76435a8 100644
+index 1fddc580..76435a85 100644
 --- a/hw/display/i2c-ddc.c
 +++ b/hw/display/i2c-ddc.c
 @@ -85,6 +85,36 @@ static void i2c_ddc_init(Object *obj)

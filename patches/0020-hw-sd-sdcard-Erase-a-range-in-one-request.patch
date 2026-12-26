@@ -26,10 +26,10 @@ and ERASED_MEM_CONT in an eMMC's EXT_CSD are 0.
  2 files changed, 36 insertions(+), 5 deletions(-)
 
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
-index 780e9f6..7fc067b 100644
+index 442a7491..f80c0364 100644
 --- a/hw/sd/sd.c
 +++ b/hw/sd/sd.c
-@@ -1131,6 +1131,20 @@ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+@@ -1147,6 +1147,20 @@ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
      }
  }
  
@@ -50,7 +50,7 @@ index 780e9f6..7fc067b 100644
  static bool rpmb_calc_hmac(SDState *sd, const RPMBDataFrame *frame,
                             unsigned int num_blocks, uint8_t *mac)
  {
-@@ -1322,7 +1336,7 @@ static void sd_erase(SDState *sd)
+@@ -1338,7 +1352,7 @@ static void sd_erase(SDState *sd)
      uint64_t erase_end = sd->erase_end;
      bool sdsc = true;
      uint64_t wpnum;
@@ -59,7 +59,7 @@ index 780e9f6..7fc067b 100644
      int erase_len = 1 << HWBLOCK_SHIFT;
  
      trace_sdcard_erase(sd->erase_start, sd->erase_end);
-@@ -1348,23 +1362,39 @@ static void sd_erase(SDState *sd)
+@@ -1364,23 +1378,39 @@ static void sd_erase(SDState *sd)
          return;
      }
  
@@ -104,7 +104,7 @@ index 780e9f6..7fc067b 100644
  }
  
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index c6811f3..14d4d0e 100644
+index c6811f3a..14d4d0ed 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
 @@ -54,6 +54,7 @@ sdcard_unlock(void) ""
