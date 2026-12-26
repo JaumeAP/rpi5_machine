@@ -76,10 +76,10 @@ PCIE_CMDLINE = "console=ttyAMA10,115200 root=/dev/nvme0n1 rootwait init=/init"
 PCIE_ROOT_SIZE = 16 << 20
 PCIE_ROOT_MOUNTED = ("VFS: Mounted root (ext4 filesystem) readonly on "
                      "device 259:0.")
-PCIE_PING = b"raspi5b pcie ping"
-PCIE_PONG = b"raspi5b pcie pong"
-PCIE_ETH_TYPE = b"\x88\xb5"
-PCIE_TEST_MAC = bytes.fromhex("525400000001")
+
+# The frames the Ethernet tests exchange (tests/guest/linux/net.h)
+ETH_TYPE = b"\x88\xb5"
+ETH_TEST_MAC = bytes.fromhex("525400000001")
 
 # The RP1 test: an initramfs with only an /init (tests/guest/linux/rp1.c),
 # on the firmware's tree with UART0 enabled, as dtparam=uart0 does, which is
@@ -88,6 +88,7 @@ PCIE_TEST_MAC = bytes.fromhex("525400000001")
 RP1_INIT = GUEST.with_name("rp1.elf")
 RP1_NODE = "/axi/pcie@1000120000/rp1"
 # The kernel limits how much a program logs, unless told not to
+RP1_MAC = "52:54:00:52:50:31"
 RP1_CMDLINE = "console=ttyAMA0,115200 printk.devkmsg=on"
 RP1_CLOCKS = {
     "pll_sys_core": 1000000000,
@@ -409,12 +410,14 @@ class SdBootTest(unittest.TestCase):
                       f"{SD_ROOT_SIZE // 512:#x})", mapped)
 
 
-class PcieEcho:
-    """The other end of the igb controller's link: a UDP socket that
+class EthEcho:
+    """The other end of an Ethernet controller's link: a UDP socket that
     QEMU's dgram network backend sends the guest's frames to, which
-    answers each ping frame with a pong"""
+    answers each ping frame of the guest program @name with a pong"""
 
-    def __init__(self, test):
+    def __init__(self, test, name):
+        self.ping = f"raspi5b {name} ping".encode()
+        self.pong = f"raspi5b {name} pong".encode()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         test.addCleanup(self.sock.close)
         self.sock.bind(("127.0.0.1", 0))
@@ -442,11 +445,11 @@ class PcieEcho:
                 frame, addr = self.sock.recvfrom(2048)
             except socket.timeout:
                 continue
-            if frame[12:14] != PCIE_ETH_TYPE or \
-               not frame[14:].startswith(PCIE_PING):
+            if frame[12:14] != ETH_TYPE or \
+               not frame[14:].startswith(self.ping):
                 continue
             self.pings += 1
-            reply = frame[6:12] + PCIE_TEST_MAC + PCIE_ETH_TYPE + PCIE_PONG
+            reply = frame[6:12] + ETH_TEST_MAC + ETH_TYPE + self.pong
             self.sock.sendto(reply.ljust(60, b"\0"), addr)
 
 
@@ -477,7 +480,7 @@ class PcieTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         self.make_root(tmp / "root.img")
-        echo = PcieEcho(self)
+        echo = EthEcho(self, "pcie")
         args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
                 "-append", PCIE_CMDLINE,
                 "-device", "x3130-upstream,id=up,bus=pcie1.0",
@@ -499,7 +502,7 @@ class PcieTest(unittest.TestCase):
         self.assertIn("pcie: running from the root file system", out)
         self.assertIn("igb 0001:04:00.0: Intel(R) Gigabit Ethernet Network "
                       "Connection", out)
-        self.assertRegex(out, r"eth0: igb: eth0 NIC Link is Up 1000 Mbps")
+        self.assertRegex(out, r"igb: eth\d NIC Link is Up 1000 Mbps")
         self.assertIn("pcie: received raspi5b pcie pong", out)
         self.assertGreater(echo.pings, 0)
         for line in out.splitlines():
@@ -513,8 +516,8 @@ class PcieTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("fdtput"), "needs fdtput")
 class Rp1Test(unittest.TestCase):
     """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
-    tree asks for, GPIO output and interrupts on the 40-pin header, and
-    UART0 as the console and as a terminal"""
+    tree asks for, GPIO output and interrupts on the 40-pin header, frames
+    both ways over Ethernet, and UART0 as the console and as a terminal"""
 
     def test_devices(self):
         tmp = Path(tempfile.mkdtemp())
@@ -528,9 +531,12 @@ class Rp1Test(unittest.TestCase):
         initramfs.write_bytes(newc({
             "dev": None, "debug": None,
             "init": (0o100755, RP1_INIT.read_bytes())}))
+        echo = EthEcho(self, "rp1")
         args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
                 "-dtb", str(dtb), "-initrd", str(initramfs),
-                "-append", RP1_CMDLINE]
+                "-append", RP1_CMDLINE,
+                "-netdev", echo.netdev(),
+                "-net", f"nic,netdev=net0,macaddr={RP1_MAC}"]
         reached, out = converse(
             args, [("rp1: waiting for a line", "raspi5b rp1 ping\n", None),
                    ("rp1: powering off", None, None)],
@@ -542,7 +548,14 @@ class Rp1Test(unittest.TestCase):
             self.assertRegex(out, rf"rp1: {clock} {rate}\b")
         self.assertIn("rp1: GPIO output works", out)
         self.assertIn("rp1: GPIO interrupts work", out)
-        self.assertIn("raspi5b rp1 pong", out)
+        self.assertRegex(out, r"macb 1f00100000.ethernet eth0: Cadence GEM "
+                              rf"rev 0x00070109 at 0x1f00100000 .*\({RP1_MAC}\)")
+        self.assertRegex(out, r"PHY \[1f00100000.ethernet-ffffffff:01\] "
+                              r"driver \[Broadcom BCM54213PE\]")
+        self.assertIn("eth0: Link is Up - 1Gbps/Full", out)
+        self.assertIn("rp1: received raspi5b rp1 pong", out)
+        self.assertGreater(echo.pings, 0)
+        self.assertEqual(out.count("raspi5b rp1 pong"), 2, out)
         for line in out.splitlines():
             self.assertNotRegex(line, r"WARNING|Oops|BUG:|Call trace")
 

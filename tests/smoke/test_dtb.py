@@ -137,7 +137,7 @@ PREFIX_NODES = """
 
 # The board's Ethernet address: QEMU's second default one, as the first
 # goes to the default NIC configuration
-MAC = "52:54:00:12:34:57"
+MAC = "52:54:00:12:34:56"
 
 # What the firmware adds to the command line
 FIRMWARE_ARGS = (f"smsc95xx.macaddr={MAC} "

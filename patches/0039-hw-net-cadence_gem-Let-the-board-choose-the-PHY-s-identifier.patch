@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/net/cadence_gem: Let the board choose the PHY's identifier
+
+The controller comes with a Marvell PHY whose identifier is fixed, but the
+PHY is the board's choice: a Raspberry Pi 5 has a Broadcom BCM54213PE.
+Guests bind a driver by the identifier, which then sets the PHY up through
+registers that differ between vendors.
+
+Add a "phy-id" property for it. A PHY other than the Marvell one has the
+registers IEEE 802.3 defines, which carry the link's state, and the rest
+read as zero. That includes the window to the MMDs in registers 13 and 14:
+storing what is written there makes a read return the MMD register's own
+number, which Linux takes for the Energy Efficient Ethernet modes that the
+PHY supports.
+---
+ hw/net/cadence_gem.c         | 50 +++++++++++++++++++++++++++++-------
+ include/hw/net/cadence_gem.h |  2 ++
+ 2 files changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
+index 7456f0e1..4c1aa3a8 100644
+--- a/hw/net/cadence_gem.c
++++ b/hw/net/cadence_gem.c
+@@ -378,6 +378,8 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
+ #define PHY_REG_EXT_PHYSPCFC_ST   27
+ #define PHY_REG_CABLE_DIAG   28
+ 
++#define GEM_PHY_ID_MARVELL        0x01410CC2
++
+ #define PHY_REG_CONTROL_RST       0x8000
+ #define PHY_REG_CONTROL_LOOP      0x4000
+ #define PHY_REG_CONTROL_ANEG      0x1000
+@@ -645,10 +647,17 @@ static void phy_update_link(CadenceGEMState *s)
+     if (qemu_get_queue(s->nic)->link_down) {
+         s->phy_regs[PHY_REG_STATUS] &= ~(PHY_REG_STATUS_ANEGCMPL |
+                                          PHY_REG_STATUS_LINK);
+-        s->phy_regs[PHY_REG_INT_ST] |= PHY_REG_INT_ST_LINKC;
+     } else {
+         s->phy_regs[PHY_REG_STATUS] |= (PHY_REG_STATUS_ANEGCMPL |
+                                          PHY_REG_STATUS_LINK);
++    }
++
++    if (s->phy_id != GEM_PHY_ID_MARVELL) {
++        return;
++    }
++    if (qemu_get_queue(s->nic)->link_down) {
++        s->phy_regs[PHY_REG_INT_ST] |= PHY_REG_INT_ST_LINKC;
++    } else {
+         s->phy_regs[PHY_REG_INT_ST] |= (PHY_REG_INT_ST_LINKC |
+                                         PHY_REG_INT_ST_ANEGCMPL |
+                                         PHY_REG_INT_ST_ENERGY);
+@@ -1446,13 +1455,23 @@ static void gem_transmit(CadenceGEMState *s)
+     }
+ }
+ 
++static void gem_phy_reset_marvell(CadenceGEMState *s)
++{
++    s->phy_regs[PHY_REG_PHYSPCFC_CTL] = 0x0078;
++    s->phy_regs[PHY_REG_PHYSPCFC_ST] = 0x7C00;
++    s->phy_regs[PHY_REG_EXT_PHYSPCFC_CTL] = 0x0C60;
++    s->phy_regs[PHY_REG_LED] = 0x4100;
++    s->phy_regs[PHY_REG_EXT_PHYSPCFC_CTL2] = 0x000A;
++    s->phy_regs[PHY_REG_EXT_PHYSPCFC_ST] = 0x848B;
++}
++
+ static void gem_phy_reset(CadenceGEMState *s)
+ {
+     memset(&s->phy_regs[0], 0, sizeof(s->phy_regs));
+     s->phy_regs[PHY_REG_CONTROL] = 0x1140;
+     s->phy_regs[PHY_REG_STATUS] = 0x7969;
+-    s->phy_regs[PHY_REG_PHYID1] = 0x0141;
+-    s->phy_regs[PHY_REG_PHYID2] = 0x0CC2;
++    s->phy_regs[PHY_REG_PHYID1] = s->phy_id >> 16;
++    s->phy_regs[PHY_REG_PHYID2] = s->phy_id;
+     s->phy_regs[PHY_REG_ANEGADV] = 0x01E1;
+     s->phy_regs[PHY_REG_LINKPABIL] = 0xCDE1;
+     s->phy_regs[PHY_REG_ANEGEXP] = 0x000F;
+@@ -1461,12 +1480,9 @@ static void gem_phy_reset(CadenceGEMState *s)
+     s->phy_regs[PHY_REG_100BTCTRL] = 0x0300;
+     s->phy_regs[PHY_REG_1000BTSTAT] = 0x7C00;
+     s->phy_regs[PHY_REG_EXTSTAT] = 0x3000;
+-    s->phy_regs[PHY_REG_PHYSPCFC_CTL] = 0x0078;
+-    s->phy_regs[PHY_REG_PHYSPCFC_ST] = 0x7C00;
+-    s->phy_regs[PHY_REG_EXT_PHYSPCFC_CTL] = 0x0C60;
+-    s->phy_regs[PHY_REG_LED] = 0x4100;
+-    s->phy_regs[PHY_REG_EXT_PHYSPCFC_CTL2] = 0x000A;
+-    s->phy_regs[PHY_REG_EXT_PHYSPCFC_ST] = 0x848B;
++    if (s->phy_id == GEM_PHY_ID_MARVELL) {
++        gem_phy_reset_marvell(s);
++    }
+ 
+     phy_update_link(s);
+ }
+@@ -1521,6 +1537,17 @@ static void gem_reset(DeviceState *d)
+     gem_update_int_status(s);
+ }
+ 
++/*
++ * Of a PHY other than Marvell's, only the registers IEEE 802.3 defines are
++ * modelled. The rest read as zero, among them the window to the MMDs, which
++ * is how a PHY without MMDs answers.
++ */
++static bool gem_phy_has_reg(CadenceGEMState *s, unsigned reg_num)
++{
++    return s->phy_id == GEM_PHY_ID_MARVELL ||
++           reg_num <= PHY_REG_1000BTSTAT || reg_num == PHY_REG_EXTSTAT;
++}
++
+ static uint16_t gem_phy_read(CadenceGEMState *s, unsigned reg_num)
+ {
+     DB_PRINT("reg: %d value: 0x%04x\n", reg_num, s->phy_regs[reg_num]);
+@@ -1531,6 +1558,10 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
+ {
+     DB_PRINT("reg: %d value: 0x%04x\n", reg_num, val);
+ 
++    if (!gem_phy_has_reg(s, reg_num)) {
++        return;
++    }
++
+     switch (reg_num) {
+     case PHY_REG_CONTROL:
+         if (val & PHY_REG_CONTROL_RST) {
+@@ -1857,6 +1888,7 @@ static const Property gem_properties[] = {
+     DEFINE_PROP_UINT32("revision", CadenceGEMState, revision,
+                        GEM_MODID_VALUE),
+     DEFINE_PROP_UINT8("phy-addr", CadenceGEMState, phy_addr, BOARD_PHY_ADDRESS),
++    DEFINE_PROP_UINT32("phy-id", CadenceGEMState, phy_id, GEM_PHY_ID_MARVELL),
+     DEFINE_PROP_UINT8("num-priority-queues", CadenceGEMState,
+                       num_priority_queues, 1),
+     DEFINE_PROP_UINT8("num-type1-screeners", CadenceGEMState,
+diff --git a/include/hw/net/cadence_gem.h b/include/hw/net/cadence_gem.h
+index f5f1fa47..585d17c4 100644
+--- a/include/hw/net/cadence_gem.h
++++ b/include/hw/net/cadence_gem.h
+@@ -77,6 +77,8 @@ struct CadenceGEMState {
+ 
+     /* PHY address */
+     uint8_t phy_addr;
++    /* PHY identifier: registers 2 and 3 */
++    uint32_t phy_id;
+     /* PHY registers backing store */
+     uint16_t phy_regs[32];
+ 

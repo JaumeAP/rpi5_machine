@@ -9,7 +9,8 @@
  * Ethernet MAC and the USB host controllers. It is a PCI Express endpoint:
  * BAR1 is its peripheral window, BAR2 its shared SRAM and BAR0 the MSI-X
  * tables. This file is the PCI function, the interrupt logic between the
- * peripherals' lines and MSI-X, and the map the peripherals plug into.
+ * peripherals' lines and MSI-X, the map the peripherals plug into, and the
+ * RP1's own bus, which those that master it see memory through.
  *
  * Sources: the RP1 peripherals datasheet (build 2023-11-07); the drivers
  * drivers/mfd/rp1.c and drivers/misc/rp1/rp1_pci.c and the binding header
@@ -84,11 +85,26 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_IO_BANK_BASE        0x0d0000
 #define RP1_SYS_RIO_BASE        0x0e0000
 #define RP1_PADS_BASE           0x0f0000
+#define RP1_ETH_BASE            0x100000
 #define RP1_PCIE_CFG_BASE       0x108000
+
+/* The RP1's 40-bit bus: datasheet, section 2.3 */
+#define RP1_BUS_SIZE            (1 * TiB)
+#define RP1_BUS_PCIE_SIZE       (512 * GiB)     /* outbound, unchanged */
+#define RP1_BUS_SRAM_BASE       0xc020000000ULL
+
+/*
+ * The Ethernet MAC's "Cadence GEM rev", as Linux logs it on a Raspberry
+ * Pi 5, and its PHY: a BCM54213PE at the MDIO address the device tree gives
+ */
+#define RP1_GEM_REVISION        0x00070109
+#define RP1_GEM_PHY_ADDR        1
+#define RP1_GEM_PHY_ID          0x600d84a2
 
 /* include/dt-bindings/mfd/rp1.h */
 enum {
     RP1_INT_IO_BANK0 = 0,
+    RP1_INT_ETH = 6,
     RP1_INT_UART0 = 25,
     RP1_INT_UART1 = 42,
 };
@@ -137,7 +153,6 @@ static const struct {
     { "rp1.busfabric-axishim", 0x0c4000, RP1_BLOCK_SIZE },
     { "rp1.adc",               0x0c8000, RP1_BLOCK_SIZE },
     { "rp1.pads-eth",          0x0fc000, RP1_BLOCK_SIZE },
-    { "rp1.eth",               0x100000, RP1_BLOCK_SIZE },
     { "rp1.eth-cfg",           0x104000, RP1_BLOCK_SIZE },
     { "rp1.mipi0",             0x110000, 6 * RP1_BLOCK_SIZE },
     { "rp1.mipi1",             0x128000, 6 * RP1_BLOCK_SIZE },
@@ -365,6 +380,23 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev,
             i == 0 ? RP1_INT_UART0 : RP1_INT_UART1 + i - 1));
     }
+
+    /*
+     * One queue: the device tree gives the MAC one interrupt, and Linux
+     * wants one for each queue. The board has given it its -nic.
+     * Unverified (PLAN.md P33): its design configuration registers.
+     */
+    sbd = SYS_BUS_DEVICE(&s->gem);
+    qdev_prop_set_uint32(DEVICE(sbd), "revision", RP1_GEM_REVISION);
+    qdev_prop_set_uint8(DEVICE(sbd), "phy-addr", RP1_GEM_PHY_ADDR);
+    qdev_prop_set_uint32(DEVICE(sbd), "phy-id", RP1_GEM_PHY_ID);
+    object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dma),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_ETH_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_ETH));
     return true;
 }
 
@@ -453,8 +485,21 @@ static void rp1_realize(PCIDevice *pdev, Error **errp)
         msix_vector_use(pdev, n);
     }
     if (!memory_region_init_ram(&s->sram, obj, "rp1.sram", RP1_SRAM_SIZE,
-                                errp) ||
-        !rp1_realize_peripherals(s, errp) || !rp1_realize_unimp(s, errp)) {
+                                errp)) {
+        goto err_msix;
+    }
+
+    /* PCI memory, which the function reaches while its Bus Master bit is 1 */
+    memory_region_init(&s->dma, obj, "rp1.dma", RP1_BUS_SIZE);
+    memory_region_init_alias(&s->dma_pcie, obj, "rp1.dma-pcie",
+                             &pdev->bus_master_container_region, 0,
+                             RP1_BUS_PCIE_SIZE);
+    memory_region_add_subregion(&s->dma, 0, &s->dma_pcie);
+    memory_region_init_alias(&s->dma_sram, obj, "rp1.dma-sram", &s->sram, 0,
+                             RP1_SRAM_SIZE);
+    memory_region_add_subregion(&s->dma, RP1_BUS_SRAM_BASE, &s->dma_sram);
+
+    if (!rp1_realize_peripherals(s, errp) || !rp1_realize_unimp(s, errp)) {
         goto err_msix;
     }
 
@@ -493,6 +538,7 @@ static void rp1_init(Object *obj)
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
     }
+    object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
 }
 
 /* The peripherals drive their lines again in their own hold phases */

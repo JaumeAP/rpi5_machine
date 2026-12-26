@@ -11,11 +11,11 @@ it for the raspi5b machine, which has one on PCIe2.
  hw/arm/Kconfig          | 1 +
  hw/gpio/meson.build     | 1 +
  hw/gpio/trace-events    | 5 +++++
- hw/misc/Kconfig         | 6 ++++++
+ hw/misc/Kconfig         | 7 +++++++
  hw/misc/meson.build     | 1 +
  hw/misc/trace-events    | 9 +++++++++
  tests/qtest/meson.build | 2 +-
- 7 files changed, 24 insertions(+), 1 deletion(-)
+ 7 files changed, 25 insertions(+), 1 deletion(-)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index b3ea696a..4cc8d83a 100644
@@ -52,10 +52,10 @@ index 71564ffd..82cf5972 100644
 +rp1_gpio_write(const char *block, uint64_t offset, uint64_t value) "%s: [0x%05" PRIx64 "] <- 0x%08" PRIx64
 +rp1_gpio_pin(unsigned pin, bool level) "GPIO%u level %d"
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index dfc57a9b..7103e10a 100644
+index dfc57a9b..e6e68a1d 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -346,3 +346,9 @@ config BCM2838_THERMAL
+@@ -346,3 +346,10 @@ config BCM2838_THERMAL
  
  config BRCMSTB_RESET
      bool
@@ -63,6 +63,7 @@ index dfc57a9b..7103e10a 100644
 +config RP1
 +    bool
 +    depends on PCI_EXPRESS && MSI_NONBROKEN
++    select CADENCE
 +    select PL011
 +    select UNIMP
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build

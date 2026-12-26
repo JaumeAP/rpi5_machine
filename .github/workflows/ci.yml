@@ -35,7 +35,7 @@ jobs:
             ccache clang lld ninja-build python3-venv shellcheck \
             device-tree-compiler gcc-aarch64-linux-gnu mtools \
             bison flex libssl-dev libgnutls28-dev \
-            libglib2.0-dev libpixman-1-dev libfdt-dev
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev
 
       - name: Restore compiler cache
         uses: actions/cache@v6

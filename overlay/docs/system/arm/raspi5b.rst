@@ -138,6 +138,8 @@ Implemented devices
 * The RP1's six PL011 UARTs, as the third to eighth serial ports: UART0,
   on the header's GPIO 14 and 15, is the third. The firmware's tree has
   them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
+* The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
+  see `Ethernet`_
 * 1, 2, 4, 8 or 16 GiB of RAM at physical address 0 (``-m``; default 2 GiB)
 
 Every other block of the BCM2712 memory map is an ``unimplemented-device``
@@ -147,7 +149,7 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: Ethernet, USB, I2C, SPI and more
+* The RP1's other peripherals: USB, I2C, SPI and more
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -290,6 +292,22 @@ Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
 ``pinctrl``) reach the pins. A UART's data goes to its serial port and
 not to its pins, whatever function they have. The board's power LED is on
 GPIO 44 and, as the ACT LED, shows its changes as trace events.
+
+Ethernet
+--------
+
+The board's Ethernet port is the RP1's, and takes the first network
+interface configured with ``-nic`` or ``-net nic``, else QEMU's default,
+user networking. For example, with the guest's SSH port on port 2222 of the
+host::
+
+    -nic user,hostfwd=tcp::2222-:22
+
+Its address, which ``mac=`` sets, is also the one the firmware reports and
+puts in the device tree and on the command line. The MAC has no IEEE 1588
+time stamp unit, which Linux reports, and of the PHY only the registers
+IEEE 802.3 defines are modelled: the link is always 1 Gb/s, full duplex,
+without Energy Efficient Ethernet.
 
 Firmware property interface
 ---------------------------

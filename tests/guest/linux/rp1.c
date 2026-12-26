@@ -9,12 +9,13 @@
  * It uses the RP1's devices as programs do, through the kernel's drivers:
  * it reports the rates the common clock framework gives the clocks, drives
  * a header pin and waits for edges on another through the GPIO character
- * device, and answers a line typed at UART0. It reports each step through
- * the kernel log, which reaches the console, and powers off.
+ * device, exchanges Ethernet frames with the test (net.h) and answers a line
+ * typed at UART0. It reports each step through the kernel log, which reaches
+ * the console, and powers off.
  */
 
 #define PROGRAM "rp1"
-#include "init.h"
+#include "net.h"
 
 /* include/uapi/linux/gpio.h */
 struct gpiochip_info {
@@ -228,6 +229,7 @@ void init_main(void)
     open_log();
     report_clocks();
     check_gpio();
+    net_ping("macb");
     check_uart();
     say("powering off", "");
     power(REBOOT_POWER_OFF);

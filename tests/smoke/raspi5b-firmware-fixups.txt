@@ -29,8 +29,7 @@
 + /soc@107c000000/nvmem/nvmem_priv:status = "disabled"
 ~ /axi/pcie@1000120000/rp1/mailbox@8000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/adc@c8000:status = "disabled" (was "okay")
-~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 57] (was [00 00 00 00 00 00])
-~ /axi/pcie@1000120000/rp1/ethernet@100000:status = "disabled" (was "okay")
+~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 56] (was [00 00 00 00 00 00])
 ~ /axi/pcie@1000120000/rp1/pio@178000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/dma@188000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/usb@200000:status = "disabled" (was "okay")
@@ -52,7 +51,7 @@
 + /chosen:rng-seed = RANDOM
 + /chosen:kaslr-seed = RANDOM
 + /chosen:rpi-serial64 = "0123456789abcdef"
-~ /chosen:bootargs = "reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32  smsc95xx.macaddr=52:54:00:12:34:57 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200 root=/dev/mmcblk0p2 rootwait" (was "reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32")
+~ /chosen:bootargs = "reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32  smsc95xx.macaddr=52:54:00:12:34:56 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200 root=/dev/mmcblk0p2 rootwait" (was "reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32")
 + /chosen/power
 + /chosen/power:power_reset = <0x0>
 + /chosen/power:usb_over_current_detected = <0x0>

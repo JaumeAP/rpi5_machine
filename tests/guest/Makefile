@@ -54,7 +54,7 @@ LINUX_GUESTS := firstboot pcie rp1
 $(LINUX_GUESTS:%=$(OUT)/%.elf): $(OUT)/%.elf: $(OUT)/linux/%.o
 	$(LD) $(LINUX_LDFLAGS) -o $@ $<
 
-$(OUT)/linux/%.o: linux/%.c linux/init.h
+$(OUT)/linux/%.o: linux/%.c $(wildcard linux/*.h)
 	@mkdir -p $(@D)
 	$(CC) $(LINUX_CFLAGS) -c -o $@ $<
 

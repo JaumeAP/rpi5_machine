@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1, WS7.3–WS7.5):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.5 and WS7.8):
 
 | Area | State |
 | --- | --- |
@@ -479,9 +479,8 @@ model lacks until `SET_CLOCK_STATE` (2.3b). Deviation: the tag table
 below is deferred to 2.3b, which adds a couple of dozen tags; 2.3a
 added five cases, and a refactor of every existing handler would have
 dwarfed them in the upstream patch. The firmware revision stays the
-model's fixed value, and the MAC address QEMU's default, until the RP1
-Ethernet (WS7) owns a NIC to take it from, so there is no `mac` machine
-property yet.
+model's fixed value. The MAC address is that of the RP1's Ethernet, which
+`-nic` sets (WS7.8), so there is no `mac` machine property.
 
 *WS2.3b delivered:* three upstream-first patches prepare
 `bcm2835-property`: 0025 answers `NOTIFY_REBOOT`, which Linux sends
@@ -1921,6 +1920,14 @@ The container everything in WS7.3–7.11 plugs into.
 bare metal at `0x1f_0000_0000` and from Linux through the `rp1` driver's
 BAR mapping.
 
+*WS7.2 delivered (in M5):* in `overlay/hw/misc/rp1.c` with WS7.1, and with
+WS7.8, the first bus master, the region `rp1.dma`: PCI memory, through the
+function's Bus Master Enable, and the SRAM. `/rp1/eth/frames` moves frames
+through both. Deviations: the translated outbound window and the peripherals
+as the DMA controller sees them are left to WS7.10, the only block that
+could use them; the bare-metal check is the qtests', which make the same
+accesses at the same addresses, after `pcie2-preinit=on`.
+
 #### WS7.3 UART0–5 (S)
 **Depends:** WS7.2.
 PL011s at `0x30000 + n × 0x4000`. `arm,pl011-axi` differs from the
@@ -2037,10 +2044,19 @@ Reuse `cadence_gem` at `0x100000` (`raspberrypi,rp1-gem`, `cdns,macb`),
 interrupt 6, with the RP1 GEM configuration (revision `0x00020118`-style
 `DCFG` values from hardware, 64-bit DMA descriptors, 2 queues; verify
 against `MACB` `DCFG1..10` dumps), the PHY at MDIO address 1 (`phy-addr`)
-and `-nic` support; MAC from the machine's `mac` property.
+and `-nic` support.
 **Done when:** Linux gets a DHCP lease over user networking and passes an
 `iperf3` sanity run; the bare-metal suite sends a frame observed on a
 `-nic socket` peer.
+
+*WS7.8 delivered (in M5):* `TYPE_CADENCE_GEM` with one queue, as the device
+tree's one interrupt implies, the revision a Pi 5 logs and, by a new
+`phy-id` property (patch 0039), the board's PHY. Patch 0040 fixes the
+model's migration, which lost the receive descriptor it had read ahead and
+so wrote the next frame to address 0. `/rp1/eth/*` test the registers,
+frames both ways and migration; `Rp1Test` exchanges frames with Linux, and
+by hand (user networking) Linux gets its DHCP lease. Deviations: the
+bare-metal frame is the qtest's, no `iperf3` run, and no time stamp unit.
 
 #### WS7.9 USB (M)
 **Depends:** WS7.2.
@@ -2304,3 +2320,4 @@ pin them check the model against itself, not against silicon.
 | P30 | the RP1's PCIe configuration block: that the set and clear aliases at `+0x2000`/`+0x3000` work beside Linux's `+0x800`/`+0xc00`, an XOR alias at `+0x400`, and that `INTSTATL/H` show the sources without `TEST` | `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P31 | the RP1's clocks as its own boot code leaves them: `clk_sys` 200 MHz from `pll_sys`, `clk_uart` 50 MHz from the crystal, the other PLLs and clocks off | `overlay/hw/misc/rp1_clocks.c` (reset) | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, partial store and forward or time stamp unit (the datasheet says there is one) | `overlay/hw/misc/rp1.c` | — | WS0.4 |

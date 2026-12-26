@@ -61,8 +61,8 @@ an NVMe root file system) are done; M5 (RP1) is under way.
 | VideoCore mailbox and firmware property channel: BCM283x tag set, board and firmware identity, and the Pi 5's own answers: its clocks (cpufreq), power domains, reboot flags (tryboot), real-time clock (`hwclock`) and the SoC's temperature (`GET_TEMPERATURE`), and `vcgencmd`'s text commands for them (`measure_temp`, `measure_clock`, `get_config`, `get_throttled`, `version`); the framebuffer, the machine's display, within the VideoCore's 4 MiB | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
-| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor) and its six UARTs, from the third serial port on; tested with the Raspberry Pi kernel's drivers, UART0 as the console | in progress (M5) |
-| RP1's other peripherals (Ethernet, USB, I²C, SPI), … | see [docs/PLAN.md](docs/PLAN.md) |
+| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; and its Ethernet, for `-nic`; tested with the Raspberry Pi kernel's drivers, UART0 as the console | in progress (M5) |
+| RP1's other peripherals (USB, I²C, SPI), … | see [docs/PLAN.md](docs/PLAN.md) |
 
 ## Repository layout
 
@@ -111,13 +111,14 @@ Requirements: the usual QEMU build dependencies (a C compiler, Python 3 with
 `dtc`/`fdtget`/`fdtput` and the libfdt library for `scripts/rpi5-boot` and
 the device-tree tests,
 and mtools, which `scripts/rpi5-boot` reads SD card images with; `make
-lint` needs shellcheck and ruff.
+lint` needs shellcheck and ruff. libslirp is optional: with it the machine's
+Ethernet reaches the host's network without setup (`-nic user`, the default).
 On Debian/Ubuntu:
 
 ```
 $ sudo apt install build-essential python3-venv ninja-build \
       libglib2.0-dev libpixman-1-dev libfdt-dev clang lld device-tree-compiler \
-      mtools
+      mtools libslirp-dev
 ```
 
 | Command | Effect |
@@ -127,7 +128,7 @@ $ sudo apt install build-essential python3-venv ninja-build \
 | `make check` | run the `raspi5b` and `rp1` qtests, the bare-metal smoke tests and the `rpi5-boot` tests |
 | `make check-minimal` | configure a QEMU whose only board is `raspi5b` (in `build-minimal/`) and check that Kconfig resolves it without the other Raspberry Pi boards |
 | `make check-dt` | validate the built-in device tree against the Linux bindings, fetched into `build-dt-schema/` the first time (needs `pip install dtschema` and network access) |
-| `make check-firmware` | boot real firmware with `-bios`: TF-A and U-Boot, built at pinned releases into `build-firmware/` the first time, with the EDK2 port and a Raspberry Pi OS kernel fetched there, and boot them from an SD card too; boot the kernel with `rpi5-boot` through a Raspberry Pi OS-style first boot; boot the kernel from an NVMe drive behind a PCIe switch, with an `igb` network card beside it (needs `gcc-aarch64-linux-gnu`, U-Boot's host-tool dependencies `bison flex libssl-dev libgnutls28-dev`, `mkfs.ext4`, and network access) |
+| `make check-firmware` | boot real firmware with `-bios`: TF-A and U-Boot, built at pinned releases into `build-firmware/` the first time, with the EDK2 port and a Raspberry Pi OS kernel fetched there, and boot them from an SD card too; boot the kernel with `rpi5-boot` through a Raspberry Pi OS-style first boot; boot the kernel from an NVMe drive behind a PCIe switch, with an `igb` network card beside it, and on the RP1 (needs `gcc-aarch64-linux-gnu`, U-Boot's host-tool dependencies `bison flex libssl-dev libgnutls28-dev`, `mkfs.ext4`, and network access) |
 | `make lint` | shellcheck the shell scripts and ruff the Python ones |
 | `make status` | show overlay/patch state and any unmanaged edits in `qemu/` |
 | `make unapply` | return `qemu/` to the pristine pinned commit |

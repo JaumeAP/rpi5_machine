@@ -10,6 +10,7 @@ the Ethernet MAC and the USB ports, and sits behind PCIe2.
 | --- | --- |
 | [RP1 peripherals datasheet](https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf) (build 2023-11-07) | the address map (section 2), the registers it documents, PCIe interrupt logic (section 6) |
 | `raspberrypi/linux`, branch `rpi-6.18.y`: `include/dt-bindings/mfd/rp1.h`, `drivers/mfd/rp1.c`, `arch/arm64/boot/dts/broadcom/rp1.dtsi` and the peripherals' drivers | interrupt numbers, the blocks the datasheet leaves out, `SYSINFO` |
+| kernel logs of a Pi 5 on the [netdev list](https://lists.openwall.net/netdev/2025/10/31/112) | the Ethernet MAC's revision |
 | `lspci -vvv` of a Pi 5 in `raspberrypi/linux` issue 7046 | configuration space |
 
 ## PCI function
@@ -112,6 +113,24 @@ an enable, a force and a status register for them.
 
 Six PL011s (r1p5) at `0x03_0000 + n × 0x4000`, clocked by `clk_uart`,
 without the atomic aliases.
+
+## Ethernet
+
+A Cadence GEM_GXL 1p09 at `0x10_0000`, without the atomic aliases, whose
+module ID reads `0x0007_0109`. The datasheet gives its configuration:
+RGMII, 64-bit DMA addresses over a 128-bit bus, four address filters,
+full store and forward, an IEEE 1588 time stamp unit. It has one
+queue: the device tree gives it one interrupt, and Linux's `macb` driver
+asks for one for each queue that `DCFG6` shows. The other `DCFG` registers
+are QEMU's (PLAN.md P33); of what they tell Linux, that there is no time
+stamp unit is known to differ.
+
+The PHY is a Broadcom BCM54213PE (identifier `0x600d_84a2`), at MDIO
+address 1. RP1's GPIO 32 resets it, active low.
+
+`eth_cfg` at `0x10_4000` (RGMII status, clock control, the time stamp
+unit's count) is documented in section 7.1. No Linux driver uses it, and it
+has no model.
 
 The offsets of the peripherals in BAR1 are in [bcm2712.md](bcm2712.md) and,
 complete, in the `rp1_unimp[]` table of `overlay/hw/misc/rp1.c`.

@@ -13,6 +13,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/gpio/rp1_gpio.h"
 #include "hw/misc/rp1_clocks.h"
+#include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
 #include "qom/object.h"
 #include "qemu/units.h"
@@ -54,10 +55,14 @@ struct RP1State {
     MemoryRegion sram;              /* BAR2 */
     MemoryRegion sysinfo;
     MemoryRegion pcie_cfg;
+    MemoryRegion dma;               /* what the bus-mastering blocks see */
+    MemoryRegion dma_pcie;
+    MemoryRegion dma_sram;
 
     RP1ClocksState clocks;
     RP1GpioState gpio;
     PL011State uart[RP1_NUM_UARTS];
+    CadenceGEMState gem;
 
     uint32_t control;               /* PCIE_CFG CONTROL */
     uint32_t msix_cfg[RP1_NUM_MSIX_CFG];

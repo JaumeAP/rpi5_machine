@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
@@ -106,6 +107,46 @@
 #define UART_IMSC               0x38
 #define UART_ICR                0x44
 #define UART_RXIM               BIT(4)
+
+/* The Ethernet MAC, and the frames the tests exchange with it */
+#define GEM                     (RP1_PERIPH + 0x100000)
+#define GEM_IRQ                 6
+#define GEM_NWCTRL              0x000
+#define NWCTRL_RX               BIT(2)
+#define NWCTRL_TX               BIT(3)
+#define NWCTRL_MDIO             BIT(4)
+#define NWCTRL_TX_START         BIT(9)
+#define GEM_NWCFG               0x004
+#define NWCFG_FCS_REMOVE        BIT(17)
+#define GEM_DMACFG              0x010
+#define DMACFG_RX_BUF(size)     ((size) / 64 << 16)
+#define DMACFG_ADDR_64          BIT(30)
+#define GEM_RXQBASE             0x018
+#define GEM_TXQBASE             0x01c
+#define GEM_ISR                 0x024
+#define GEM_IER                 0x028
+#define GEM_INT_RX              BIT(1)
+#define GEM_INT_TX              BIT(7)
+#define GEM_PHYMNTNC            0x034
+#define GEM_SPADDR1LO           0x088
+#define GEM_SPADDR1HI           0x08c
+#define GEM_MODID               0x0fc
+#define GEM_TBQPH               0x4c8
+#define GEM_RBQPH               0x4d4
+#define TX_DESC_USED            BIT(31)
+#define TX_DESC_WRAP            BIT(30)
+#define TX_DESC_LAST            BIT(15)
+#define RX_DESC_WRAP            BIT(1)
+#define RX_DESC_USED            BIT(0)
+#define RX_DESC_WHOLE_FRAME     (BIT(15) | BIT(14))
+#define PHY_ADDR                1
+#define ETH_TX_RING             0x200000
+#define ETH_TX_BUF              0x201000
+#define ETH_RX_RING             0x202000
+#define ETH_RX_BUF              0x203000
+#define ETH_LEN                 64
+/* The RP1's SRAM, as its bus masters see it */
+#define BUS_SRAM                0xc020000000ULL
 
 static uint32_t cfg_readl(QTestState *qts, uint32_t reg)
 {
@@ -695,13 +736,242 @@ static void wait_for_migration(QTestState *qts)
     }
 }
 
-/* A vector waiting for its IACK still waits after a migration */
-static void test_migrate(void)
+static uint32_t gem_readl(QTestState *qts, uint32_t reg)
+{
+    return qtest_readl(qts, GEM + reg);
+}
+
+static void gem_writel(QTestState *qts, uint32_t reg, uint32_t val)
+{
+    qtest_writel(qts, GEM + reg, val);
+}
+
+static uint16_t phy_read(QTestState *qts, int addr, int reg)
+{
+    gem_writel(qts, GEM_PHYMNTNC, 0x60020000 | addr << 23 | reg << 18);
+    return gem_readl(qts, GEM_PHYMNTNC);
+}
+
+static void phy_write(QTestState *qts, int addr, int reg, uint16_t val)
+{
+    gem_writel(qts, GEM_PHYMNTNC, 0x50020000 | addr << 23 | reg << 18 | val);
+}
+
+/* The machine with its Ethernet connected to @peer, a stream of frames */
+static QTestState *eth_init(int *peer, const char *args)
+{
+    QTestState *qts;
+    int fds[2];
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+    qts = qtest_initf("%s -nic socket,fd=%d,mac=52:54:00:52:50:31 %s", MACHINE,
+                      fds[1], args);
+    close(fds[1]);
+    *peer = fds[0];
+    return qts;
+}
+
+static void eth_frame(uint8_t *frame, uint8_t seed)
+{
+    memset(frame, 0xff, 6);
+    for (int i = 6; i < ETH_LEN; i++) {
+        frame[i] = seed + i;
+    }
+    /* An EtherType, not a length */
+    frame[12] = 0x88;
+    frame[13] = 0xb5;
+}
+
+/* Send the RP1 a frame, which goes over the stream after its length */
+static void peer_send(int peer, uint8_t seed)
+{
+    uint8_t packet[4 + ETH_LEN];
+
+    stl_be_p(packet, ETH_LEN);
+    eth_frame(packet + 4, seed);
+    g_assert_cmpint(send(peer, packet, sizeof(packet), 0), ==, sizeof(packet));
+}
+
+/* The RP1's next frame, past those QEMU announces a migrated NIC with */
+static void peer_expect(int peer, uint8_t seed)
+{
+    uint8_t packet[1600], frame[ETH_LEN];
+    uint32_t len;
+
+    do {
+        g_assert_cmpint(recv(peer, &len, 4, MSG_WAITALL), ==, 4);
+        len = be32_to_cpu(len);
+        g_assert_cmpuint(len, <=, sizeof(packet));
+        g_assert_cmpint(recv(peer, packet, len, MSG_WAITALL), ==, len);
+    } while (lduw_be_p(packet + 12) == 0x8035 /* RARP */);
+    eth_frame(frame, seed);
+    g_assert_cmpmem(packet, len, frame, sizeof(frame));
+}
+
+/* A descriptor with 64-bit addresses, in RAM as the CPU sees it */
+static void eth_desc(QTestState *qts, uint64_t desc, uint64_t buf,
+                     uint32_t word0, uint32_t word1)
+{
+    qtest_writel(qts, desc, (uint32_t)buf | word0);
+    qtest_writel(qts, desc + 4, word1);
+    qtest_writel(qts, desc + 8, buf >> 32);
+    qtest_writel(qts, desc + 12, 0);
+}
+
+/*
+ * Rings of one transmit and two receive descriptors in RAM, with the first
+ * receive buffer in RAM and the second in the RP1's SRAM
+ */
+static void eth_setup(QTestState *qts)
+{
+    eth_desc(qts, ETH_TX_RING, 0, 0, TX_DESC_USED | TX_DESC_WRAP);
+    eth_desc(qts, ETH_RX_RING, PCI_RAM + ETH_RX_BUF, 0, 0);
+    eth_desc(qts, ETH_RX_RING + 16, BUS_SRAM + 0x1000, RX_DESC_WRAP, 0);
+
+    gem_writel(qts, GEM_NWCFG, NWCFG_FCS_REMOVE);
+    gem_writel(qts, GEM_DMACFG, DMACFG_ADDR_64 | DMACFG_RX_BUF(1536));
+    gem_writel(qts, GEM_TXQBASE, ETH_TX_RING);
+    gem_writel(qts, GEM_TBQPH, PCI_RAM >> 32);
+    gem_writel(qts, GEM_RXQBASE, ETH_RX_RING);
+    gem_writel(qts, GEM_RBQPH, PCI_RAM >> 32);
+    gem_writel(qts, GEM_IER, GEM_INT_RX | GEM_INT_TX);
+    gem_writel(qts, GEM_NWCTRL, NWCTRL_RX | NWCTRL_TX);
+}
+
+static void eth_transmit(QTestState *qts, uint8_t seed)
+{
+    uint8_t frame[ETH_LEN];
+
+    eth_frame(frame, seed);
+    qtest_memwrite(qts, ETH_TX_BUF, frame, sizeof(frame));
+    eth_desc(qts, ETH_TX_RING, PCI_RAM + ETH_TX_BUF, 0,
+             TX_DESC_WRAP | TX_DESC_LAST | ETH_LEN);
+    gem_writel(qts, GEM_NWCTRL, NWCTRL_RX | NWCTRL_TX | NWCTRL_TX_START);
+}
+
+/* Wait for a frame in the receive descriptor at @desc and the buffer @buf */
+static void eth_expect(QTestState *qts, uint64_t desc, uint64_t buf,
+                       uint8_t seed)
+{
+    uint8_t frame[ETH_LEN], got[ETH_LEN];
+
+    for (int i = 0; !(qtest_readl(qts, desc) & RX_DESC_USED); i++) {
+        g_assert_cmpint(i, <, 5000);
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, desc + 4) & 0xffff, ==,
+                    RX_DESC_WHOLE_FRAME | ETH_LEN);
+    eth_frame(frame, seed);
+    qtest_memread(qts, buf, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
+}
+
+/* The MAC's identity and address, and the PHY on its MDIO bus */
+static void test_eth_phy(void)
+{
+    QTestState *qts;
+    int peer;
+
+    qts = eth_init(&peer, "");
+    g_assert_cmphex(gem_readl(qts, GEM_MODID), ==, 0x00070109);
+    g_assert_cmphex(gem_readl(qts, GEM_SPADDR1LO), ==, 0x52005452);
+    g_assert_cmphex(gem_readl(qts, GEM_SPADDR1HI), ==, 0x3150);
+
+    gem_writel(qts, GEM_NWCTRL, NWCTRL_MDIO);
+    g_assert_cmphex(phy_read(qts, PHY_ADDR, 2), ==, 0x600d);
+    g_assert_cmphex(phy_read(qts, PHY_ADDR, 3), ==, 0x84a2);
+    g_assert_cmphex(phy_read(qts, 0, 2), ==, 0xffff);
+    /* The link is up, and gigabit */
+    g_assert_cmphex(phy_read(qts, PHY_ADDR, 1) & 0x24, ==, 0x24);
+    g_assert_cmphex(phy_read(qts, PHY_ADDR, 10) & 0x3800, ==, 0x3800);
+    /* No MMDs, so no register 3.20, the Energy Efficient Ethernet abilities */
+    phy_write(qts, PHY_ADDR, 13, 3);
+    phy_write(qts, PHY_ADDR, 14, 20);
+    phy_write(qts, PHY_ADDR, 13, 0x4003);
+    g_assert_cmphex(phy_read(qts, PHY_ADDR, 14), ==, 0);
+    qtest_quit(qts);
+    close(peer);
+}
+
+/* Frames both ways, through RAM and SRAM as the RP1's bus has them */
+static void test_eth_frames(void)
+{
+    QTestState *qts;
+    int peer;
+
+    qts = eth_init(&peer, "");
+    msix_setup(qts, GEM_IRQ);
+    pcie_cfg_writel(qts, MSIX_CFG(GEM_IRQ), MSIX_CFG_ENABLE);
+    eth_setup(qts);
+
+    eth_transmit(qts, 1);
+    peer_expect(peer, 1);
+    g_assert_true(qtest_readl(qts, ETH_TX_RING + 4) & TX_DESC_USED);
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, BIT(GEM_IRQ));
+    g_assert_true(msix_fired(qts, GEM_IRQ));
+    g_assert_cmphex(gem_readl(qts, GEM_ISR), ==, GEM_INT_TX);
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+
+    peer_send(peer, 2);
+    eth_expect(qts, ETH_RX_RING, ETH_RX_BUF, 2);
+    g_assert_true(msix_fired(qts, GEM_IRQ));
+    g_assert_cmphex(gem_readl(qts, GEM_ISR), ==, GEM_INT_RX);
+    peer_send(peer, 3);
+    eth_expect(qts, ETH_RX_RING + 16, RP1_SRAM + 0x1000, 3);
+
+    /* Without the function's Bus Master bit, the MAC cannot reach RAM */
+    cfg_writel(qts, 0x04, 0x2);
+    eth_transmit(qts, 4);
+    g_assert_false(qtest_readl(qts, ETH_TX_RING + 4) & TX_DESC_USED);
+    cfg_writel(qts, 0x04, 0x6);
+    eth_transmit(qts, 5);
+    peer_expect(peer, 5);
+    qtest_quit(qts);
+    close(peer);
+}
+
+static void migrate(QTestState *src, QTestState *dst)
 {
     g_autofree char *file = g_strdup_printf("%s/rp1-%d.mig", g_get_tmp_dir(),
                                             getpid());
     g_autofree char *out = g_strdup_printf("exec:cat > %s", file);
     g_autofree char *in = g_strdup_printf("exec:cat %s", file);
+
+    qtest_qmp_assert_success(src, "{ 'execute': 'migrate',"
+                             "  'arguments': { 'uri': %s } }", out);
+    wait_for_migration(src);
+    qtest_qmp_assert_success(dst, "{ 'execute': 'migrate-incoming',"
+                             "  'arguments': { 'uri': %s } }", in);
+    wait_for_migration(dst);
+    unlink(file);
+}
+
+/* The MAC goes on with the descriptor it had read before a migration */
+static void test_eth_migrate(void)
+{
+    QTestState *src, *dst;
+    int src_peer, dst_peer;
+
+    src = eth_init(&src_peer, "");
+    dst = eth_init(&dst_peer, "-incoming defer");
+    eth_setup(src);
+    peer_send(src_peer, 1);
+    eth_expect(src, ETH_RX_RING, ETH_RX_BUF, 1);
+    migrate(src, dst);
+    qtest_quit(src);
+    close(src_peer);
+
+    peer_send(dst_peer, 2);
+    eth_expect(dst, ETH_RX_RING + 16, RP1_SRAM + 0x1000, 2);
+    eth_transmit(dst, 3);
+    peer_expect(dst_peer, 3);
+    qtest_quit(dst);
+    close(dst_peer);
+}
+
+/* A vector waiting for its IACK still waits after a migration */
+static void test_migrate(void)
+{
     QTestState *src = qtest_init(MACHINE), *dst;
     const int n = 6;
 
@@ -713,15 +983,10 @@ static void test_migrate(void)
     pcie_cfg_writel(src, MSIX_CFG(n), MSIX_CFG_ENABLE | MSIX_CFG_IACK_EN);
     set_line(src, n, 1);
     g_assert_true(msix_fired(src, n));
-    qtest_qmp_assert_success(src, "{ 'execute': 'migrate',"
-                             "  'arguments': { 'uri': %s } }", out);
-    wait_for_migration(src);
+    dst = qtest_initf("%s -incoming defer", MACHINE);
+    migrate(src, dst);
     qtest_quit(src);
 
-    dst = qtest_initf("%s -incoming defer", MACHINE);
-    qtest_qmp_assert_success(dst, "{ 'execute': 'migrate-incoming',"
-                             "  'arguments': { 'uri': %s } }", in);
-    wait_for_migration(dst);
     g_assert_cmphex(qtest_readl(dst, RP1_SRAM + 0x100), ==, 0xfeedface);
     g_assert_cmphex(qtest_readl(dst, CLOCKS + CLK_PWM0 + 4), ==, 50);
     /* The pin saw a rising and a falling edge, and is still held low */
@@ -735,7 +1000,6 @@ static void test_migrate(void)
     pcie_cfg_writel(dst, LINUX_SET + MSIX_CFG(n), MSIX_CFG_IACK);
     g_assert_true(msix_fired(dst, n));
     qtest_quit(dst);
-    unlink(file);
 }
 
 int main(int argc, char **argv)
@@ -755,6 +1019,9 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/gpio/input", test_gpio_input);
     qtest_add_func("/rp1/gpio/irq", test_gpio_irq);
     qtest_add_func("/rp1/uarts", test_uarts);
+    qtest_add_func("/rp1/eth/phy", test_eth_phy);
+    qtest_add_func("/rp1/eth/frames", test_eth_frames);
+    qtest_add_func("/rp1/eth/migrate", test_eth_migrate);
     qtest_add_func("/rp1/migrate", test_migrate);
 
     return g_test_run();

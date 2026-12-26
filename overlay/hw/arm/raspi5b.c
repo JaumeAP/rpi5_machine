@@ -40,6 +40,7 @@
 #include "hw/display/i2c-ddc.h"
 #include "hw/misc/led.h"
 #include "hw/misc/rp1.h"
+#include "net/net.h"
 #include "hw/pci/pci_bridge.h"
 #include "hw/sd/sd.h"
 #include "migration/vmstate.h"
@@ -306,7 +307,6 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     /* The RP1's peripherals */
     "raspberrypi,rp1-mbox",
     "raspberrypi,rp1-adc",
-    "raspberrypi,rp1-gem",
     "raspberrypi,rp1-pio",
     "snps,axi-dma-1.01a",
     "snps,dwc3",
@@ -1425,11 +1425,14 @@ static void raspi5b_machine_init(MachineState *machine)
     qdev_prop_set_uint64(soc, "board-serial", s->serial);
     /* The command line tag answers with -append: cmdline.txt's part */
     qdev_prop_set_string(soc, "command-line", machine->kernel_cmdline);
+    /* The RP1, PCIe2's only device, whose MAC has the board's address */
+    object_initialize_child(OBJECT(machine), "rp1", &s->rp1, TYPE_RP1);
+    qemu_configure_nic_device(DEVICE(&s->rp1.gem), true, NULL);
+    qemu_macaddr_default_if_unset(&s->rp1.gem.conf.macaddr);
+    s->soc.property.parent_obj.macaddr = s->rp1.gem.conf.macaddr;
     qdev_realize(soc, NULL, &error_fatal);
     raspi5b_carry_reset(s);
     raspi5b_sd_card(s);
-    /* The RP1, PCIe2's only device */
-    object_initialize_child(OBJECT(machine), "rp1", &s->rp1, TYPE_RP1);
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         qdev_prop_set_chr(DEVICE(&s->rp1.uart[i]), "chardev",
                           serial_hd(RASPI5B_RP1_UART_SERIAL + i));

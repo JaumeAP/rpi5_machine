@@ -34,7 +34,7 @@
     rng-seed = RANDOM
     kaslr-seed = RANDOM
     rpi-serial64 = "0123456789abcdef"
-    bootargs = "smsc95xx.macaddr=52:54:00:12:34:57 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200"
+    bootargs = "smsc95xx.macaddr=52:54:00:12:34:56 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200"
     stdout-path = "serial10:115200n8"
 /chosen/power
     power_reset = <0x0>
