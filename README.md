@@ -83,7 +83,6 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/sd/bcm2712_sdhci.c         BCM2712 SD host controller
   hw/misc/bcm2712_property.c    Raspberry Pi 5 firmware property interface
 patches/       changes to existing QEMU files (git format-patch series)
-  rpi-utils/   the fix dtmerge is built with (docs/PLAN.md, P25)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware
                tests boot; rpi5-boot: boots an SD card image as a Pi 5's
@@ -195,8 +194,8 @@ the rest. It runs this checkout's `build/qemu-system-aarch64`, or the QEMU
 that `QEMU` or `--qemu` names, and prepares the device tree (overlays,
 parameters, and what the firmware does to every tree) with this
 checkout's `build/dtmerge`, or the one `DTMERGE` or `--dtmerge` names
-(which needs the fix in `patches/rpi-utils/`: it reads what is on the
-card).
+(which must be no older than the pinned one, whose security fixes
+matter here: it reads what is on the card).
 
 ## Documentation
 

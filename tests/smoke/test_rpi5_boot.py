@@ -585,10 +585,9 @@ class OverlayTest(unittest.TestCase):
             "'overlays/nosuch.dtbo'",
             "failed to set speed=fast: invalid override value 'fast' - "
             "ignored"])
-        # A negative offset would write before the property: the patched
-        # dtmerge refuses it (docs/PLAN.md, P25)
+        # A negative offset would write before the property
         self.assertEqual(logs[2], "failed to set neg=0x55: override neg: "
-                         "bad offset in 'clock-frequency:-4'")
+                         "bad offset")
         self.assertTrue(logs[-1].startswith(
             "failed to load overlay 'broken': "), logs[-1])
         self.assertEqual(tree[self.UART10]["current-speed"], cells(115200))
