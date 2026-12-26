@@ -156,7 +156,7 @@ check-smoke: build guest
 # dt-mk-schema (pip install dtschema). Making the schema clears and clones
 # linux/ in $(DT_SCHEMA_DIR), and distclean removes the directory, so it
 # must be new, empty, or marked as made here by an earlier run.
-LINUX_DT_TAG  ?= v6.18
+LINUX_DT_TAG  ?= v7.4
 DT_SCHEMA_DIR ?= build-dt-schema
 DT_SCHEMA     := $(DT_SCHEMA_DIR)/linux-$(LINUX_DT_TAG).json
 DT_SCHEMA_MARKER := $(DT_SCHEMA_DIR)/.check-dt

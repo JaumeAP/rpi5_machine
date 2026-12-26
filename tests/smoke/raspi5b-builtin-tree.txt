@@ -273,7 +273,7 @@
     #power-domain-cells = <0x1>
     reg-names = "pm"
     reg = <0x7d200000 0x308>
-    compatible = "brcm,bcm2712-pm"
+    compatible = "brcm,bcm2712-pm", "brcm,bcm2835-pm-wdt"
 /soc@107c000000/rng@7d208000
     reg = <0x7d208000 0x28>
     compatible = "brcm,bcm2711-rng200"
