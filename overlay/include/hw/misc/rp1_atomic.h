@@ -14,6 +14,7 @@
 #ifndef HW_MISC_RP1_ATOMIC_H
 #define HW_MISC_RP1_ATOMIC_H
 
+#include "exec/hwaddr.h"
 #include "qemu/bitops.h"
 
 typedef enum RP1Atomic {

@@ -28,9 +28,7 @@
 + /soc@107c000000/nvmem/nvmem_mac:status = "disabled"
 + /soc@107c000000/nvmem/nvmem_priv:status = "disabled"
 ~ /axi/pcie@1000120000/rp1/mailbox@8000:status = "disabled" (was "okay")
-+ /axi/pcie@1000120000/rp1/clocks@18000:status = "disabled"
 ~ /axi/pcie@1000120000/rp1/adc@c8000:status = "disabled" (was "okay")
-~ /axi/pcie@1000120000/rp1/gpio@d0000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 57] (was [00 00 00 00 00 00])
 ~ /axi/pcie@1000120000/rp1/ethernet@100000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/pio@178000:status = "disabled" (was "okay")

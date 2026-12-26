@@ -23,6 +23,7 @@ from pathlib import Path
 import fdt
 from test_dtb import FIRMWARE_ARGS
 from test_hello import GUEST, QEMU, TIMEOUT, boot
+from test_rpi5_boot import newc
 from test_suite import DT_MODES, DTS, SUITE, SuiteChecks, run_suite
 
 FIRMWARE = Path(os.environ.get("FIRMWARE", "/nonexistent"))
@@ -80,6 +81,26 @@ PCIE_PONG = b"raspi5b pcie pong"
 PCIE_ETH_TYPE = b"\x88\xb5"
 PCIE_TEST_MAC = bytes.fromhex("525400000001")
 
+# The RP1 test: an initramfs with only an /init (tests/guest/linux/rp1.c),
+# on the firmware's tree with UART0 enabled, as dtparam=uart0 does, which is
+# the console. The rates are those of the tree's assigned-clock-rates, and
+# for clk_uart and pll_sys the RP1's own.
+RP1_INIT = GUEST.with_name("rp1.elf")
+RP1_NODE = "/axi/pcie@1000120000/rp1"
+# The kernel limits how much a program logs, unless told not to
+RP1_CMDLINE = "console=ttyAMA0,115200 printk.devkmsg=on"
+RP1_CLOCKS = {
+    "pll_sys_core": 1000000000,
+    "pll_audio_core": 1536000001,         # its 24-bit fraction rounds
+    "pll_sys": 200000000,
+    "pll_sys_sec": 125000000,
+    "clk_sys": 200000000,
+    "clk_eth": 125000000,
+    "clk_eth_tsu": 50000000,
+    "clk_uart": 50000000,
+    "clk_sdio_timer": 1000000,
+}
+
 # What the machine changes in the firmware's tree, checked in
 FIXUPS = Path(__file__).with_name("raspi5b-firmware-fixups.txt")
 
@@ -122,17 +143,18 @@ def make_sd_card(path):
         shutil.copyfileobj(src, card)
 
 
-def converse(args, script, timeout=BOOT_TIMEOUT):
+def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
     """Run QEMU with its console on stdio, following @script, and return
     (whether the last step's text appeared, the console output).
 
     @script is a list of (expect, send, every) steps: once the output since
     the previous step shows @expect, @send is typed, and typed again every
     @every seconds, if given, until the next step's @expect shows. The last
-    step's @expect ends the run.
+    step's @expect ends the run. @serials are QEMU's -serial backends, one
+    of them the console's.
     """
     cmd = [str(QEMU), "-display", "none", "-monitor", "none",
-           "-serial", "stdio", *args]
+           *(arg for serial in serials for arg in ("-serial", serial)), *args]
     out, mark, step, reached = b"", 0, 0, False
     repeat, sent = None, 0.0
     deadline = time.monotonic() + timeout
@@ -480,6 +502,47 @@ class PcieTest(unittest.TestCase):
         self.assertRegex(out, r"eth0: igb: eth0 NIC Link is Up 1000 Mbps")
         self.assertIn("pcie: received raspi5b pcie pong", out)
         self.assertGreater(echo.pings, 0)
+        for line in out.splitlines():
+            self.assertNotRegex(line, r"WARNING|Oops|BUG:|Call trace")
+
+
+@unittest.skipUnless(os.environ.get("FIRMWARE"),
+                     "run through 'make check-firmware'")
+@unittest.skipUnless(QEMU.exists() and RP1_INIT.exists(),
+                     "build QEMU and the guests first (make build guest)")
+@unittest.skipUnless(shutil.which("fdtput"), "needs fdtput")
+class Rp1Test(unittest.TestCase):
+    """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
+    tree asks for, GPIO output and interrupts on the 40-pin header, and
+    UART0 as the console and as a terminal"""
+
+    def test_devices(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        dtb = tmp / "rp1.dtb"
+        shutil.copy(FIRMWARE_DTB, dtb)
+        subprocess.run(["fdtput", "-t", "s", str(dtb),
+                        f"{RP1_NODE}/serial@30000", "status", "okay"],
+                       check=True)
+        initramfs = tmp / "initramfs"
+        initramfs.write_bytes(newc({
+            "dev": None, "debug": None,
+            "init": (0o100755, RP1_INIT.read_bytes())}))
+        args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
+                "-dtb", str(dtb), "-initrd", str(initramfs),
+                "-append", RP1_CMDLINE]
+        reached, out = converse(
+            args, [("rp1: waiting for a line", "raspi5b rp1 ping\n", None),
+                   ("rp1: powering off", None, None)],
+            serials=("null", "null", "stdio"))
+        self.assertTrue(reached, out)
+        out = out.replace("\r\n", "\n")
+        self.assertIn("rp1 0002:01:00.0: chip_id 0x20001927", out)
+        for clock, rate in RP1_CLOCKS.items():
+            self.assertRegex(out, rf"rp1: {clock} {rate}\b")
+        self.assertIn("rp1: GPIO output works", out)
+        self.assertIn("rp1: GPIO interrupts work", out)
+        self.assertIn("raspi5b rp1 pong", out)
         for line in out.splitlines():
             self.assertNotRegex(line, r"WARNING|Oops|BUG:|Call trace")
 

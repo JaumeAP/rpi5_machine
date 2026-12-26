@@ -9,7 +9,10 @@
 #ifndef HW_MISC_RP1_H
 #define HW_MISC_RP1_H
 
+#include "hw/char/pl011.h"
 #include "hw/core/sysbus.h"
+#include "hw/gpio/rp1_gpio.h"
+#include "hw/misc/rp1_clocks.h"
 #include "hw/pci/pci_device.h"
 #include "qom/object.h"
 #include "qemu/units.h"
@@ -20,6 +23,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 /* Datasheet, chapter 6: vectors wired to a source, and MSIX_CFG registers */
 #define RP1_NUM_IRQS            61
 #define RP1_NUM_MSIX_CFG        64
+
+#define RP1_NUM_UARTS           6
 
 #define RP1_BAR_MSIX            0
 #define RP1_BAR_PERIPH          1
@@ -49,6 +54,10 @@ struct RP1State {
     MemoryRegion sram;              /* BAR2 */
     MemoryRegion sysinfo;
     MemoryRegion pcie_cfg;
+
+    RP1ClocksState clocks;
+    RP1GpioState gpio;
+    PL011State uart[RP1_NUM_UARTS];
 
     uint32_t control;               /* PCIE_CFG CONTROL */
     uint32_t msix_cfg[RP1_NUM_MSIX_CFG];

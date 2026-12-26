@@ -1,0 +1,234 @@
+/*
+ * rp1: the /init with which the RP1 test boots Raspberry Pi OS's kernel,
+ * from an initramfs.
+ *
+ * Copyright (c) 2026 A7om
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * It uses the RP1's devices as programs do, through the kernel's drivers:
+ * it reports the rates the common clock framework gives the clocks, drives
+ * a header pin and waits for edges on another through the GPIO character
+ * device, and answers a line typed at UART0. It reports each step through
+ * the kernel log, which reaches the console, and powers off.
+ */
+
+#define PROGRAM "rp1"
+#include "init.h"
+
+/* include/uapi/linux/gpio.h */
+struct gpiochip_info {
+    char name[32];
+    char label[32];
+    u32 lines;
+};
+
+struct gpio_v2_line_config {
+    u64 flags;
+    u32 num_attrs;
+    u32 padding[5];
+    u64 attrs[10][3];
+};
+
+struct gpio_v2_line_request {
+    u32 offsets[64];
+    char consumer[32];
+    struct gpio_v2_line_config config;
+    u32 num_lines;
+    u32 event_buffer_size;
+    u32 padding[5];
+    int fd;
+};
+
+struct gpio_v2_line_values {
+    u64 bits;
+    u64 mask;
+};
+
+struct gpio_v2_line_event {
+    u64 timestamp_ns;
+    u32 id;
+    u32 offset;
+    u32 seqno;
+    u32 line_seqno;
+    u32 padding[6];
+};
+
+#define IOC(dir, nr, type)  ((dir) << 30 | sizeof(type) << 16 | 0xb4 << 8 | (nr))
+#define GPIO_GET_CHIPINFO   IOC(2UL, 0x01, struct gpiochip_info)
+#define GPIO_GET_LINE       IOC(3UL, 0x07, struct gpio_v2_line_request)
+#define GPIO_SET_CONFIG     IOC(3UL, 0x0d, struct gpio_v2_line_config)
+#define GPIO_GET_VALUES     IOC(3UL, 0x0e, struct gpio_v2_line_values)
+#define GPIO_SET_VALUES     IOC(3UL, 0x0f, struct gpio_v2_line_values)
+#define GPIO_INPUT          (1 << 2)
+#define GPIO_OUTPUT         (1 << 3)
+#define GPIO_EDGE_RISING    (1 << 4)
+#define GPIO_EDGE_FALLING   (1 << 5)
+#define GPIO_PULL_UP        (1 << 8)
+#define GPIO_PULL_DOWN      (1 << 9)
+#define GPIO_EVENT_RISING   1
+#define GPIO_EVENT_FALLING  2
+
+#define GPIO_LABEL          "pinctrl-rp1"
+#define GPIO_LINES          54
+#define GPIO_OUT_PIN        17
+#define GPIO_IN_PIN         27
+
+#define UART                "/dev/ttyAMA0"
+#define PING                "raspi5b rp1 ping"
+
+struct pollfd {
+    int fd;
+    u16 events;
+    u16 revents;
+};
+#define POLLIN              1
+
+static const char *const clocks[] = {
+    "pll_sys_core", "pll_audio_core", "pll_sys", "pll_sys_sec", "clk_sys",
+    "clk_eth", "clk_eth_tsu", "clk_uart", "clk_sdio_timer",
+};
+
+/* What each clock's file in debugfs says, as "rp1: <clock> <rate>" */
+static void report_clocks(void)
+{
+    static char path[128], text[32], line[64];
+
+    mount("debugfs", "/debug", "debugfs");
+    for (unsigned i = 0; i < sizeof(clocks) / sizeof(clocks[0]); i++) {
+        const char *parts[] = { "/debug/clk/", clocks[i], "/clk_rate" };
+        u64 n = 0;
+
+        for (unsigned p = 0; p < 3; p++) {
+            memcpy(path + n, parts[p], length(parts[p]));
+            n += length(parts[p]);
+        }
+        path[n] = 0;
+        read_file(path, text, sizeof(text));
+        text[length(text) - 1] = 0;
+        n = length(clocks[i]);
+        memcpy(line, clocks[i], n);
+        line[n] = ' ';
+        line[n + 1] = 0;
+        say(line, text);
+    }
+}
+
+static int gpio_chip(void)
+{
+    static char path[] = "/dev/gpiochip0";
+    struct gpiochip_info info;
+
+    for (char c = '0'; c <= '9'; c++) {
+        int fd;
+
+        path[sizeof(path) - 2] = c;
+        fd = open_file(path, O_RDWR);
+        if (fd < 0) {
+            continue;
+        }
+        if (!syscall(SYS_ioctl, fd, GPIO_GET_CHIPINFO, &info, 0) &&
+            starts_with(info.label, GPIO_LABEL) && info.lines == GPIO_LINES) {
+            return fd;
+        }
+        syscall(SYS_close, fd, 0, 0, 0);
+    }
+    fail(GPIO_LABEL);
+    return -1;
+}
+
+static int gpio_line(int chip, u32 pin, u64 flags)
+{
+    static struct gpio_v2_line_request req;
+
+    memset(&req, 0, sizeof(req));
+    req.offsets[0] = pin;
+    memcpy(req.consumer, PROGRAM, sizeof(PROGRAM));
+    req.config.flags = flags;
+    req.num_lines = 1;
+    if (syscall(SYS_ioctl, chip, GPIO_GET_LINE, &req, 0)) {
+        fail("GPIO line request");
+    }
+    return req.fd;
+}
+
+static void gpio_expect(int line, u64 value)
+{
+    struct gpio_v2_line_values v = { 0, 1 };
+
+    if (syscall(SYS_ioctl, line, GPIO_GET_VALUES, &v, 0) || v.bits != value) {
+        fail("GPIO value");
+    }
+}
+
+/* Change the pin's pull, and wait for the edge that makes */
+static void gpio_edge(int line, u64 pull, u32 event)
+{
+    static struct gpio_v2_line_config config;
+    struct { s64 sec, nsec; } timeout = { 5, 0 };
+    struct pollfd pfd = { line, POLLIN, 0 };
+    struct gpio_v2_line_event ev;
+
+    config.flags = GPIO_INPUT | GPIO_EDGE_RISING | GPIO_EDGE_FALLING | pull;
+    if (syscall(SYS_ioctl, line, GPIO_SET_CONFIG, &config, 0)) {
+        fail("GPIO pull");
+    }
+    if (syscall(SYS_ppoll, &pfd, 1, &timeout, 0) != 1 ||
+        syscall(SYS_read, line, &ev, sizeof(ev), 0) != sizeof(ev) ||
+        ev.id != event || ev.offset != GPIO_IN_PIN) {
+        fail("GPIO edge");
+    }
+}
+
+static void check_gpio(void)
+{
+    int chip = gpio_chip(), out, in;
+
+    out = gpio_line(chip, GPIO_OUT_PIN, GPIO_OUTPUT);
+    for (u64 value = 0; value < 4; value++) {
+        struct gpio_v2_line_values v = { value & 1, 1 };
+
+        if (syscall(SYS_ioctl, out, GPIO_SET_VALUES, &v, 0)) {
+            fail("GPIO output");
+        }
+        gpio_expect(out, value & 1);
+    }
+    say("GPIO output works", "");
+
+    in = gpio_line(chip, GPIO_IN_PIN, GPIO_INPUT | GPIO_EDGE_RISING |
+                   GPIO_EDGE_FALLING | GPIO_PULL_DOWN);
+    gpio_expect(in, 0);
+    gpio_edge(in, GPIO_PULL_UP, GPIO_EVENT_RISING);
+    gpio_expect(in, 1);
+    gpio_edge(in, GPIO_PULL_DOWN, GPIO_EVENT_FALLING);
+    say("GPIO interrupts work", "");
+}
+
+/* Ask for a line at UART0, whose terminal is in its default, cooked mode */
+static void check_uart(void)
+{
+    static char line[128];
+    int fd = open_file(UART, O_RDWR);
+    s64 n;
+
+    if (fd < 0) {
+        fail(UART);
+    }
+    say("waiting for a line at " UART, "");
+    n = syscall(SYS_read, fd, line, sizeof(line) - 1, 0);
+    if (n != sizeof(PING) || !starts_with(line, PING)) {
+        fail("line from " UART);
+    }
+    syscall(SYS_write, fd, "raspi5b rp1 pong\n", 17, 0);
+    syscall(SYS_close, fd, 0, 0, 0);
+}
+
+void init_main(void)
+{
+    open_log();
+    report_clocks();
+    check_gpio();
+    check_uart();
+    say("powering off", "");
+    power(REBOOT_POWER_OFF);
+}

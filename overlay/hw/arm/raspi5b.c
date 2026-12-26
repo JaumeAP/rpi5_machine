@@ -49,6 +49,7 @@
 #include "system/device_tree.h"
 #include "system/reset.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "elf.h"
 #include <libfdt.h>
 
@@ -121,6 +122,10 @@ struct Raspi5bMachineState {
 #define RASPI5B_AON_GPIO_SD_VCC         4
 #define RASPI5B_AON_GPIO_SD_CDET_N      5
 #define RASPI5B_AON_GPIO_ACT_LED        9
+/* The power LED on RP1's GPIO 44, lit when the line is low */
+#define RASPI5B_RP1_GPIO_PWR_LED        44
+/* RP1's UART0, on GPIO 14 and 15 of the header; the others follow */
+#define RASPI5B_RP1_UART_SERIAL         2
 
 /*
  * system_powerdown presses the power button for a moment. Linux reports
@@ -300,9 +305,7 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "brcm,bcm2708-fb",
     /* The RP1's peripherals */
     "raspberrypi,rp1-mbox",
-    "raspberrypi,rp1-clocks",
     "raspberrypi,rp1-adc",
-    "raspberrypi,rp1-gpio",
     "raspberrypi,rp1-gem",
     "raspberrypi,rp1-pio",
     "snps,axi-dma-1.01a",
@@ -402,7 +405,7 @@ static const char raspi5b_gio_aon_line_names[] =
  * board uses, and the lines have the names the firmware's tree gives them.
  * The power button, with the state of its pin, and the activity LED, as
  * the firmware's tree has them but under node names their bindings
- * accept. The power LED hangs off RP1, which is not modelled.
+ * accept. The power LED hangs off RP1, which this tree does not have yet.
  */
 static void raspi5b_fdt_gpio_users(void *fdt)
 {
@@ -1295,16 +1298,17 @@ static void raspi5b_powerdown_req(Notifier *n, void *opaque)
 }
 
 /*
- * Connect the power button, the activity LED and the SD card slot's card
- * detect switch to their GPIO lines, and hold the first two at the level
- * of their pull-ups: the button released, the LED dark. SDIO1 drives the
- * switch's line from its reset on, low while a card is in the slot.
+ * Connect the power button, the LEDs and the SD card slot's card detect
+ * switch to their GPIO lines, the power LED's on RP1. Hold the button and
+ * the activity LED at the level of their pull-ups: released, dark. SDIO1
+ * drives the switch's line from its reset on, low while a card is in the
+ * slot.
  */
 static void raspi5b_wire_gpio(Raspi5bMachineState *s)
 {
     DeviceState *gio = DEVICE(&s->soc.gio);
     DeviceState *gio_aon = DEVICE(&s->soc.gio_aon);
-    LEDState *act_led;
+    LEDState *act_led, *pwr_led;
 
     s->pwr_button = qdev_get_gpio_in(gio, RASPI5B_GIO_PWR_BUTTON);
     qemu_set_irq(s->pwr_button, 1);
@@ -1318,6 +1322,10 @@ static void raspi5b_wire_gpio(Raspi5bMachineState *s)
     qdev_connect_gpio_out(gio_aon, RASPI5B_AON_GPIO_ACT_LED,
                           qdev_get_gpio_in(DEVICE(act_led), 0));
     qemu_set_irq(qdev_get_gpio_in(gio_aon, RASPI5B_AON_GPIO_ACT_LED), 1);
+    pwr_led = led_create_simple(OBJECT(s), GPIO_POLARITY_ACTIVE_LOW,
+                                LED_COLOR_RED, "PWR");
+    qdev_connect_gpio_out(DEVICE(&s->rp1.gpio), RASPI5B_RP1_GPIO_PWR_LED,
+                          qdev_get_gpio_in(DEVICE(pwr_led), 0));
 
     qdev_connect_gpio_out_named(DEVICE(&s->soc.sdio[0]), "card-inserted", 0,
         qemu_irq_invert(qdev_get_gpio_in(gio_aon,
@@ -1419,13 +1427,17 @@ static void raspi5b_machine_init(MachineState *machine)
     qdev_prop_set_string(soc, "command-line", machine->kernel_cmdline);
     qdev_realize(soc, NULL, &error_fatal);
     raspi5b_carry_reset(s);
-    raspi5b_wire_gpio(s);
     raspi5b_sd_card(s);
     /* The RP1, PCIe2's only device */
     object_initialize_child(OBJECT(machine), "rp1", &s->rp1, TYPE_RP1);
+    for (int i = 0; i < RP1_NUM_UARTS; i++) {
+        qdev_prop_set_chr(DEVICE(&s->rp1.uart[i]), "chardev",
+                          serial_hd(RASPI5B_RP1_UART_SERIAL + i));
+    }
     qdev_realize(DEVICE(&s->rp1),
                  BUS(pci_bridge_get_sec_bus(PCI_BRIDGE(&s->soc.pcie[2].root))),
                  &error_fatal);
+    raspi5b_wire_gpio(s);
     /* A monitor on HDMI0 */
     i2c_slave_create_simple(s->soc.ddc[0].bus, TYPE_I2CDDC,
                             RASPI5B_DDC_EDID_ADDR);

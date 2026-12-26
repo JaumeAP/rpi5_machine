@@ -84,5 +84,34 @@ use it; only the DMA controller reaches the peripherals.
 | `0xc0_2000_0000`, 64 KiB | shared SRAM |
 | `0xc0_4000_0000`, 4 MiB | the peripherals, as in BAR1 |
 
+## Clocks
+
+`0x01_8000` to `0x02_bfff`: `clocks_main`, `clocks_video`, `pll_sys`,
+`pll_audio` and `pll_video`, 16 KiB each. The datasheet names Linux's
+`clk-rp1.c` as the reference. A 50 MHz crystal feeds the PLLs, whose
+registers are those of an RP2040's PLL with separate primary and secondary
+outputs. A clock generator has `CTRL`, `DIV_INT`, `DIV_FRAC` and `SEL`.
+The model starts with `clk_sys` at 200 MHz from `pll_sys` and `clk_uart`
+at 50 MHz from the crystal (inferred, PLAN.md P31).
+
+## GPIO
+
+Three blocks of three banks, 16 KiB each: `IO_BANK` at `0x0d_0000`
+(function select, overrides, interrupts), `SYS_RIO` at `0x0e_0000`
+(output, output enable, input) and `PADS` at `0x0f_0000`. Bank 0 is GPIO
+0–27, bank 1 28–33, bank 2 34–53; the datasheet documents bank 0 only.
+Function 5 is `SYS_RIO`. The pulls after a reset are taken to be those of
+a BCM2711's header: up on 0–8, down on the rest (PLAN.md P32).
+
+A pin's edge events latch in its `STATUS` until `CTRL.IRQRESET`; its level
+events follow the pin. Those `CTRL` enables make the pin's interrupt, and
+the bank's three destinations (RP1's two processors, the host) each have
+an enable, a force and a status register for them.
+
+## UARTs
+
+Six PL011s (r1p5) at `0x03_0000 + n × 0x4000`, clocked by `clk_uart`,
+without the atomic aliases.
+
 The offsets of the peripherals in BAR1 are in [bcm2712.md](bcm2712.md) and,
 complete, in the `rp1_unimp[]` table of `overlay/hw/misc/rp1.c`.

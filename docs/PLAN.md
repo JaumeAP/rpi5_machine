@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1, WS7.3–WS7.5):
 
 | Area | State |
 | --- | --- |
@@ -1930,6 +1930,14 @@ Connected to `serial_hd(2..7)`; interrupts 25–30.
 **Done when:** bare-metal (`0x1f_0003_0000`) and Linux (`ttyAMA0`)
 loopback tests on UART0 (GPIO 14/15).
 
+*WS7.3 delivered (in M5):* six `TYPE_PL011`s, serial ports 2 to 7 (UART0
+is the third `-serial`), interrupts 25 and 42 to 46. A qtest sends and
+receives on each at its address, and checks its MSI-X vector; under Linux
+UART0 is the console and answers as a terminal (`Rp1Test`). Deviation: the
+data goes to the serial port and not through the pins, so there is no
+loopback on GPIO 14/15. QEMU's PL011 has a 16-byte receive FIFO and its
+own identification registers, as UART10's; Linux takes both from the tree.
+
 #### WS7.4 GPIO, pads and pin muxing (M)
 **Depends:** WS7.2.
 `raspberrypi,rp1-gpio` from Linux `pinctrl-rp1.c` and the RP1 datasheet;
@@ -1971,6 +1979,18 @@ interrupts and the atomic aliases; `gpioset`/`gpioget`/`gpiomon` work in
 Linux; a bare-metal test toggles GPIO 14 and reads it back on GPIO 15
 with the two shorted in the header object.
 
+*WS7.4 delivered (in M5):* `overlay/hw/gpio/rp1_gpio.c`, all 54 pins with
+the datasheet's registers, for the three interrupt destinations. Pads
+count: an output needs the pad's output enabled, an input its buffer, and
+a pin nothing drives is at its pull. In place of a header object, each pin
+is a property of `/machine/rp1/gpio` ("low", "high" or "open") and a qdev
+GPIO, so the monitor or a device can drive it. Deviation from step 3: no
+function but `SYS_RIO` drives pins, because QEMU's UART, I²C and SPI
+models have no pins to route: they connect by chardev and bus. The board's
+power LED is on GPIO 44. qtests cover each point of the unit; under Linux
+`Rp1Test` drives a header pin and gets both edges of another through the
+GPIO character device (the calls `gpioset` and `gpiomon` make).
+
 #### WS7.5 Clocks and resets (S)
 **Depends:** WS7.2.
 `raspberrypi,rp1-clocks` at `0x18000` (Linux `clk-rp1.c`): `PLL_SYS` at
@@ -1982,6 +2002,12 @@ enables the PLL; dividers and enables read back as written; the model
 computes rates so a future timing-aware consumer (UART baud, I²S) can
 query them.
 **Done when:** Linux `clk_summary` shows the DT's `assigned-clock-rates`.
+
+*WS7.5 delivered (in M5):* `overlay/hw/misc/rp1_clocks.c`, the five blocks
+`clk-rp1.c` uses, starting as RP1's own boot code is taken to leave them
+(P31). `Rp1Test` checks the assigned rates in Linux's debugfs. Deviations:
+it does not compute rates, which nothing would read, and the frequency
+counter's result is unmodelled, as Linux does not use it.
 
 #### WS7.6 I²C0–6 (S)
 **Depends:** WS7.2, WS7.4 for pin routing.
@@ -2276,3 +2302,5 @@ pin them check the model against itself, not against silicon.
 | P28 | the firmware loads a kernel at `kernel_address` exactly, without adding an arm64 `Image`'s `text_offset` (the Raspberry Pi documentation calls it "the memory address to which the kernel image should be loaded"), while at its default address an `Image` lands at `text_offset` above it; measure with an `Image` whose `text_offset` is not 0 under both | `overlay/hw/arm/raspi5b.c` (`raspi5b_load_kernel`) | qtest `/raspi5b/bios/kernel-address`, `/raspi5b/builtin-armstub` | WS0.4 |
 | P29 | *deferred:* `WFE` with the event stream on wakes at once instead of at the next event, as QEMU v11.2.0 adds the counter's offset, not the count, to the ticks left. The architecture lets `WFE` wake early, so guests are right but the host spins; `EVNTI` 0 also shifts by a negative amount (`gt_recalc_one_evt()` in `target/arm/tcg/op_helper.c`) | — | — | WS1.7 |
 | P30 | the RP1's PCIe configuration block: that the set and clear aliases at `+0x2000`/`+0x3000` work beside Linux's `+0x800`/`+0xc00`, an XOR alias at `+0x400`, and that `INTSTATL/H` show the sources without `TEST` | `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P31 | the RP1's clocks as its own boot code leaves them: `clk_sys` 200 MHz from `pll_sys`, `clk_uart` 50 MHz from the crystal, the other PLLs and clocks off | `overlay/hw/misc/rp1_clocks.c` (reset) | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |

@@ -10,6 +10,8 @@
  */
 
 #include "qemu/osdep.h"
+#include <sys/socket.h>
+#include <sys/un.h>
 #include "qemu/bitops.h"
 #include "qemu/units.h"
 #include "libqtest.h"
@@ -54,6 +56,56 @@
 #define MSIX_CAP                0xb0
 #define MSG_ADDR                0x100000    /* where vectors write, in RAM */
 #define MSG_DATA                0x52503100
+
+/* Clocks: a generator's CTRL, DIV_INT, DIV_FRAC and SEL; a PLL's registers */
+#define CLOCKS                  (RP1_PERIPH + 0x18000)
+#define CLK_SYS                 0x14
+#define CLK_UART                0x54
+#define CLK_PWM0                0x74
+#define VIDEO_CLK_DPI           0x4010
+#define PLL_SYS                 0x8000
+#define PLL_AUDIO               0xc000
+#define PLL_VIDEO               0x10000
+#define PLL_CS                  0x00
+#define PLL_PWR                 0x04
+#define PLL_FBDIV_INT           0x08
+#define PLL_PRIM                0x10
+#define PLL_SEC                 0x14
+#define PLL_TERN                0x18
+
+/* GPIO: of bank 0, except where a test uses another */
+#define IO_BANK                 (RP1_PERIPH + 0xd0000)
+#define SYS_RIO                 (RP1_PERIPH + 0xe0000)
+#define PADS                    (RP1_PERIPH + 0xf0000)
+#define GPIO_STATUS(n)          (IO_BANK + 8 * (n))
+#define GPIO_CTRL(n)            (IO_BANK + 8 * (n) + 4)
+#define GPIO_PCIE_INTE          (IO_BANK + 0x11c)
+#define GPIO_PCIE_INTF          (IO_BANK + 0x120)
+#define GPIO_PCIE_INTS          (IO_BANK + 0x124)
+#define RIO_OUT                 (SYS_RIO + 0x0)
+#define RIO_OE                  (SYS_RIO + 0x4)
+#define RIO_IN                  (SYS_RIO + 0x8)
+#define PAD(n)                  (PADS + 4 + 4 * (n))
+#define PAD_IE                  BIT(6)
+#define PAD_PULL_UP             BIT(3)
+#define PAD_PULL_DOWN           BIT(2)
+#define CTRL_RESET              0x9f
+#define CTRL_IRQRESET           BIT(28)
+#define FUNC_RIO                5
+#define EDGE_LOW                BIT(20)
+#define EDGE_HIGH               BIT(21)
+#define LEVEL_LOW               BIT(22)
+#define LEVEL_HIGH              BIT(23)
+#define GPIO_PATH               "/machine/rp1/gpio"
+
+/* A PL011 */
+#define UART(n)                 (RP1_PERIPH + 0x30000 + 0x4000 * (n))
+#define UART_DR                 0x00
+#define UART_LCRH               0x2c
+#define UART_CR                 0x30
+#define UART_IMSC               0x38
+#define UART_ICR                0x44
+#define UART_RXIM               BIT(4)
 
 static uint32_t cfg_readl(QTestState *qts, uint32_t reg)
 {
@@ -301,6 +353,330 @@ static void test_reset(void)
     qtest_quit(qts);
 }
 
+static uint32_t clk_readl(QTestState *qts, uint32_t reg)
+{
+    return qtest_readl(qts, CLOCKS + reg);
+}
+
+static void clk_writel(QTestState *qts, uint32_t reg, uint32_t val)
+{
+    qtest_writel(qts, CLOCKS + reg, val);
+}
+
+/*
+ * clk_sys at 200 MHz from the locked system PLL, as RP1's boot code leaves
+ * them, and what Linux does to a PLL and to clocks
+ */
+static void test_clocks(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    g_assert_cmphex(clk_readl(qts, PLL_SYS + PLL_CS), ==, BIT(31) | 1);
+    g_assert_cmphex(clk_readl(qts, PLL_SYS + PLL_FBDIV_INT), ==, 20);
+    g_assert_cmphex(clk_readl(qts, PLL_SYS + PLL_PRIM), ==, 0x51010);
+    g_assert_cmphex(clk_readl(qts, PLL_SYS + PLL_SEC), ==, BIT(31) | 0x800);
+    g_assert_cmphex(clk_readl(qts, CLK_SYS), ==, 0x802);
+    g_assert_cmphex(clk_readl(qts, CLK_SYS + 4), ==, 1);
+    g_assert_cmphex(clk_readl(qts, CLK_SYS + 12), ==, BIT(2));
+    g_assert_cmphex(clk_readl(qts, CLK_UART), ==, 0x840);
+
+    /* A PLL locks once it and its VCO have power */
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_CS), ==, 1);
+    clk_writel(qts, PLL_AUDIO + PLL_PWR, 0x3f);
+    clk_writel(qts, PLL_AUDIO + PLL_FBDIV_INT, 30);
+    clk_writel(qts, PLL_AUDIO + PLL_CS, UINT32_MAX);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_CS), ==, 0x13f);
+    clk_writel(qts, PLL_AUDIO + PLL_PWR, 0x20);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_CS), ==, 0x13f);
+    clk_writel(qts, PLL_AUDIO + PLL_PWR, 0);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_CS), ==, BIT(31) | 0x13f);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_FBDIV_INT), ==, 30);
+
+    /* The second output always says it exists; only one PLL has a third */
+    clk_writel(qts, PLL_VIDEO + PLL_SEC, 0x900);
+    g_assert_cmphex(clk_readl(qts, PLL_VIDEO + PLL_SEC), ==, BIT(31) | 0x900);
+    clk_writel(qts, PLL_AUDIO + PLL_TERN, 0xa00);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_TERN), ==, BIT(31) | 0xa00);
+    g_assert_cmphex(clk_readl(qts, PLL_VIDEO + PLL_TERN), ==, 0);
+
+    /* clk_sys's glitch-free mux; the others have only one source */
+    clk_writel(qts, CLK_SYS, 0x800);
+    g_assert_cmphex(clk_readl(qts, CLK_SYS + 12), ==, BIT(0));
+    clk_writel(qts, CLK_PWM0, 0x842);
+    clk_writel(qts, CLK_PWM0 + 8, 0x80000000);
+    clk_writel(qts, CLK_PWM0 + 12, 0);
+    g_assert_cmphex(clk_readl(qts, CLK_PWM0), ==, 0x842);
+    g_assert_cmphex(clk_readl(qts, CLK_PWM0 + 8), ==, 0x80000000);
+    g_assert_cmphex(clk_readl(qts, CLK_PWM0 + 12), ==, 1);
+
+    /* The atomic aliases, here of the video clocks' block */
+    clk_writel(qts, VIDEO_CLK_DPI + ATOMIC_SET, 0x860);
+    clk_writel(qts, VIDEO_CLK_DPI + ATOMIC_CLR, 0x20);
+    clk_writel(qts, VIDEO_CLK_DPI + ATOMIC_XOR, 0xc0);
+    g_assert_cmphex(clk_readl(qts, VIDEO_CLK_DPI), ==, 0x880);
+
+    qtest_system_reset(qts);
+    g_assert_cmphex(clk_readl(qts, VIDEO_CLK_DPI), ==, 0);
+    g_assert_cmphex(clk_readl(qts, VIDEO_CLK_DPI + 4), ==, 1);
+    g_assert_cmphex(clk_readl(qts, PLL_AUDIO + PLL_CS), ==, 1);
+    qtest_quit(qts);
+}
+
+static void gpio_drive(QTestState *qts, int pin, int level)
+{
+    qtest_set_irq_in(qts, GPIO_PATH, NULL, pin, level);
+}
+
+static void gpio_reset_edges(QTestState *qts, int pin)
+{
+    qtest_writel(qts, GPIO_CTRL(pin) + ATOMIC_SET, CTRL_IRQRESET);
+}
+
+static void test_gpio_reset_values(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+    static const struct {
+        uint32_t base;
+        int num;
+    } banks[] = { { 0, 28 }, { 0x4000, 6 }, { 0x8000, 20 } };
+
+    for (int b = 0; b < ARRAY_SIZE(banks); b++) {
+        for (int i = 0; i < banks[b].num; i++) {
+            uint32_t pull = b == 0 && i <= 8 ? PAD_PULL_UP : PAD_PULL_DOWN;
+
+            /* No input buffer, so the pin reads low */
+            g_assert_cmphex(qtest_readl(qts, GPIO_STATUS(i) + banks[b].base),
+                            ==, LEVEL_LOW | BIT(26));
+            g_assert_cmphex(qtest_readl(qts, GPIO_CTRL(i) + banks[b].base),
+                            ==, CTRL_RESET);
+            g_assert_cmphex(qtest_readl(qts, PAD(i) + banks[b].base), ==,
+                            0x92 | pull);
+        }
+        for (int reg = 0x100; reg <= 0x124; reg += 4) {
+            g_assert_cmphex(qtest_readl(qts, IO_BANK + banks[b].base + reg),
+                            ==, 0);
+        }
+        /* Only the bank's own bits stay */
+        qtest_writel(qts, RIO_OUT + banks[b].base, UINT32_MAX);
+        g_assert_cmphex(qtest_readl(qts, RIO_OUT + banks[b].base), ==,
+                        MAKE_64BIT_MASK(0, banks[b].num));
+    }
+    qtest_quit(qts);
+}
+
+/* A pin SYS_RIO drives, and the pad and override fields in its way */
+static void test_gpio_output(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+    const int pin = 17;
+    const uint32_t bit = BIT(pin);
+
+    qtest_irq_intercept_out(qts, GPIO_PATH);
+    qtest_writel(qts, RIO_OUT + ATOMIC_SET, bit);
+    qtest_writel(qts, RIO_OE + ATOMIC_SET, bit);
+    qtest_writel(qts, PAD(pin), PAD_IE | PAD_PULL_DOWN);
+    /* Not given to SYS_RIO, so at its pull */
+    g_assert_false(qtest_get_irq(qts, pin));
+    g_assert_cmphex(qtest_readl(qts, RIO_IN) & bit, ==, 0);
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO);
+    g_assert_true(qtest_get_irq(qts, pin));
+    g_assert_cmphex(qtest_readl(qts, RIO_IN) & bit, ==, bit);
+    g_assert_cmphex(qtest_readl(qts, GPIO_STATUS(pin)) & 0xf3f00, ==, 0xe3300);
+
+    qtest_writel(qts, RIO_OUT + ATOMIC_XOR, bit);
+    g_assert_false(qtest_get_irq(qts, pin));
+    /* OUTOVER: inverted, low, high; OEOVER: disabled, so at its pull */
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 1 << 12);
+    g_assert_true(qtest_get_irq(qts, pin));
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 2 << 12);
+    g_assert_false(qtest_get_irq(qts, pin));
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 3 << 12);
+    g_assert_true(qtest_get_irq(qts, pin));
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 3 << 12 | 2 << 14);
+    g_assert_false(qtest_get_irq(qts, pin));
+    /* The pad's output disable wins */
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 3 << 12 | 3 << 14);
+    g_assert_true(qtest_get_irq(qts, pin));
+    qtest_writel(qts, PAD(pin) + ATOMIC_SET, BIT(7));
+    g_assert_false(qtest_get_irq(qts, pin));
+
+    /* PERST# lets go of the pin */
+    qtest_writel(qts, PAD(pin) + ATOMIC_CLR, BIT(7));
+    g_assert_true(qtest_get_irq(qts, pin));
+    qtest_writel(qts, PCIE2 + PCIE_CTRL, 0);
+    g_assert_false(qtest_get_irq(qts, pin));
+    qtest_quit(qts);
+}
+
+/* A pin an outside device drives, or a pull */
+static void test_gpio_input(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+    const int pin = 27;
+    const uint32_t bit = BIT(pin);
+
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO);
+    qtest_writel(qts, PAD(pin), PAD_IE | PAD_PULL_UP);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+    gpio_drive(qts, pin, 0);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, 0);
+    gpio_drive(qts, pin, -1);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+
+    /* With both pulls the pad holds the last level */
+    qtest_writel(qts, PAD(pin), PAD_IE | PAD_PULL_UP | PAD_PULL_DOWN);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+    gpio_drive(qts, pin, 0);
+    gpio_drive(qts, pin, -1);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, 0);
+
+    /* The input buffer off, and INOVER */
+    gpio_drive(qts, pin, 1);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 1 << 16);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, 0);
+    qtest_writel(qts, PAD(pin) + ATOMIC_CLR, PAD_IE);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, 0);
+
+    /* The same from the monitor, and what drives a pin outlasts a reset */
+    qtest_writel(qts, PAD(pin), PAD_IE);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+                             " 'path': %s, 'property': 'gpio27',"
+                             " 'value': 'low' } }", GPIO_PATH);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, 0);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+                             " 'path': %s, 'property': 'gpio27',"
+                             " 'value': 'high' } }", GPIO_PATH);
+    qtest_system_reset(qts);
+    qtest_writel(qts, PAD(pin), PAD_IE);
+    g_assert_cmphex(qtest_readl(qts, RIO_IN), ==, bit);
+    qtest_quit(qts);
+}
+
+/* Events, their enables, and the way of an interrupt to the host */
+static void test_gpio_irq(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+    const int pin = 5;
+    const uint32_t bit = BIT(pin);
+
+    msix_setup(qts, 0);
+    pcie_cfg_writel(qts, MSIX_CFG(0), MSIX_CFG_ENABLE | MSIX_CFG_IACK_EN);
+    gpio_drive(qts, pin, 0);
+    qtest_writel(qts, PAD(pin), PAD_IE);
+    qtest_writel(qts, GPIO_PCIE_INTE + ATOMIC_SET, bit);
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | EDGE_HIGH);
+
+    /* A rising edge stays until IRQRESET */
+    gpio_drive(qts, pin, 1);
+    g_assert_true(msix_fired(qts, 0));
+    g_assert_cmphex(qtest_readl(qts, GPIO_PCIE_INTS), ==, bit);
+    gpio_drive(qts, pin, 0);
+    g_assert_cmphex(qtest_readl(qts, GPIO_PCIE_INTS), ==, bit);
+    g_assert_cmphex(qtest_readl(qts, GPIO_STATUS(pin)) & 0x3ff00000, ==,
+                    0x30000000 | 0x3 << 24 | BIT(26) | EDGE_LOW | EDGE_HIGH |
+                    LEVEL_LOW);
+    gpio_reset_edges(qts, pin);
+    g_assert_cmphex(qtest_readl(qts, GPIO_PCIE_INTS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, GPIO_CTRL(pin)), ==,
+                    FUNC_RIO | EDGE_HIGH);
+    pcie_cfg_writel(qts, LINUX_SET + MSIX_CFG(0), MSIX_CFG_IACK);
+    g_assert_false(msix_fired(qts, 0));
+
+    /* A level interrupts again after each IACK while it lasts */
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | LEVEL_LOW);
+    g_assert_true(msix_fired(qts, 0));
+    gpio_reset_edges(qts, pin);
+    pcie_cfg_writel(qts, LINUX_SET + MSIX_CFG(0), MSIX_CFG_IACK);
+    g_assert_true(msix_fired(qts, 0));
+    gpio_drive(qts, pin, 1);
+    pcie_cfg_writel(qts, LINUX_SET + MSIX_CFG(0), MSIX_CFG_IACK);
+    g_assert_false(msix_fired(qts, 0));
+
+    /* Not enabled for the host; IRQOVER high; forced */
+    qtest_writel(qts, GPIO_PCIE_INTE + ATOMIC_CLR, bit);
+    qtest_writel(qts, GPIO_CTRL(pin), FUNC_RIO | 3u << 30);
+    g_assert_cmphex(qtest_readl(qts, IO_BANK + 0x100), ==, bit);
+    g_assert_cmphex(qtest_readl(qts, GPIO_PCIE_INTS), ==, 0);
+    g_assert_false(msix_fired(qts, 0));
+    qtest_writel(qts, GPIO_PCIE_INTF, BIT(2));
+    g_assert_cmphex(qtest_readl(qts, GPIO_PCIE_INTS), ==, BIT(2));
+    g_assert_true(msix_fired(qts, 0));
+
+    /* The other banks have interrupts of their own */
+    for (int b = 1; b < 3; b++) {
+        msix_setup(qts, b);
+        pcie_cfg_writel(qts, MSIX_CFG(b), MSIX_CFG_ENABLE);
+        qtest_writel(qts, GPIO_PCIE_INTF + 0x4000 * b, 1);
+        g_assert_true(msix_fired(qts, b));
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * Each UART sends to and receives from its -serial, the third and later,
+ * and has the interrupt the device tree gives it
+ */
+static void test_uarts(void)
+{
+    static const int irqs[] = { 25, 42, 43, 44, 45, 46 };
+    g_autofree char *dir = g_dir_make_tmp("rp1-uart-XXXXXX", NULL);
+    g_autoptr(GString) args = g_string_new(MACHINE " -serial null"
+                                           " -serial null");
+    int listener[6], fd[6];
+    QTestState *qts;
+
+    g_assert_nonnull(dir);
+    for (int i = 0; i < 6; i++) {
+        struct sockaddr_un addr = { .sun_family = AF_UNIX };
+
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%d", dir, i);
+        listener[i] = socket(AF_UNIX, SOCK_STREAM, 0);
+        g_assert_cmpint(listener[i], >=, 0);
+        g_assert_no_errno(bind(listener[i], (struct sockaddr *)&addr,
+                               sizeof(addr)));
+        g_assert_no_errno(listen(listener[i], 1));
+        g_string_append_printf(args, " -serial unix:%s", addr.sun_path);
+    }
+    qts = qtest_init(args->str);
+
+    for (int i = 0; i < 6; i++) {
+        char c = 0;
+
+        fd[i] = accept(listener[i], NULL, NULL);
+        g_assert_cmpint(fd[i], >=, 0);
+        msix_setup(qts, irqs[i]);
+        pcie_cfg_writel(qts, MSIX_CFG(irqs[i]), MSIX_CFG_ENABLE);
+        qtest_writel(qts, UART(i) + UART_LCRH, 0x60);
+        qtest_writel(qts, UART(i) + UART_CR, 0x301);
+        qtest_writel(qts, UART(i) + UART_IMSC, UART_RXIM);
+
+        qtest_writel(qts, UART(i) + UART_DR, 'a' + i);
+        g_assert_cmpint(read(fd[i], &c, 1), ==, 1);
+        g_assert_cmpint(c, ==, 'a' + i);
+
+        c = 'A' + i;
+        g_assert_cmpint(write(fd[i], &c, 1), ==, 1);
+        while (!(qtest_readq(qts, PCIE_CFG + INTSTATL) & BIT_ULL(irqs[i]))) {
+            g_usleep(1000);
+        }
+        g_assert_true(msix_fired(qts, irqs[i]));
+        g_assert_cmphex(qtest_readl(qts, UART(i) + UART_DR), ==, 'A' + i);
+    }
+
+    qtest_quit(qts);
+    for (int i = 0; i < 6; i++) {
+        g_autofree char *path = g_strdup_printf("%s/%d", dir, i);
+
+        close(fd[i]);
+        close(listener[i]);
+        unlink(path);
+    }
+    rmdir(dir);
+}
+
 static void wait_for_migration(QTestState *qts)
 {
     for (;;) {
@@ -331,6 +707,9 @@ static void test_migrate(void)
 
     msix_setup(src, n);
     qtest_writel(src, RP1_SRAM + 0x100, 0xfeedface);
+    qtest_writel(src, CLOCKS + CLK_PWM0 + 4, 50);
+    qtest_writel(src, PAD(5), PAD_IE | PAD_PULL_UP);
+    gpio_drive(src, 5, 0);
     pcie_cfg_writel(src, MSIX_CFG(n), MSIX_CFG_ENABLE | MSIX_CFG_IACK_EN);
     set_line(src, n, 1);
     g_assert_true(msix_fired(src, n));
@@ -344,6 +723,13 @@ static void test_migrate(void)
                              "  'arguments': { 'uri': %s } }", in);
     wait_for_migration(dst);
     g_assert_cmphex(qtest_readl(dst, RP1_SRAM + 0x100), ==, 0xfeedface);
+    g_assert_cmphex(qtest_readl(dst, CLOCKS + CLK_PWM0 + 4), ==, 50);
+    /* The pin saw a rising and a falling edge, and is still held low */
+    g_assert_cmphex(qtest_readl(dst, GPIO_STATUS(5)) & 0x3f00000, ==,
+                    EDGE_HIGH | EDGE_LOW | LEVEL_LOW | 0x3000000);
+    g_assert_cmphex(qtest_readl(dst, RIO_IN), ==, 0);
+    gpio_drive(dst, 5, -1);
+    g_assert_cmphex(qtest_readl(dst, RIO_IN), ==, BIT(5));
     g_assert_cmphex(pcie_cfg_readl(dst, INTSTATL), ==, BIT(n));
     g_assert_false(msix_fired(dst, n));
     pcie_cfg_writel(dst, LINUX_SET + MSIX_CFG(n), MSIX_CFG_IACK);
@@ -363,6 +749,12 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/msix/level", test_msix_level);
     qtest_add_func("/rp1/msix/pending", test_msix_pending);
     qtest_add_func("/rp1/reset", test_reset);
+    qtest_add_func("/rp1/clocks", test_clocks);
+    qtest_add_func("/rp1/gpio/reset-values", test_gpio_reset_values);
+    qtest_add_func("/rp1/gpio/output", test_gpio_output);
+    qtest_add_func("/rp1/gpio/input", test_gpio_input);
+    qtest_add_func("/rp1/gpio/irq", test_gpio_irq);
+    qtest_add_func("/rp1/uarts", test_uarts);
     qtest_add_func("/rp1/migrate", test_migrate);
 
     return g_test_run();

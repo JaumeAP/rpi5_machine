@@ -79,7 +79,19 @@ REG32(INTSTATH,                 0x10c)
                                  R_MSIX_CFG_TC_MASK | R_MSIX_CFG_FUNC_MASK)
 
 #define RP1_SYSINFO_BASE        0x000000
+#define RP1_CLOCKS_BASE         0x018000
+#define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
+#define RP1_IO_BANK_BASE        0x0d0000
+#define RP1_SYS_RIO_BASE        0x0e0000
+#define RP1_PADS_BASE           0x0f0000
 #define RP1_PCIE_CFG_BASE       0x108000
+
+/* include/dt-bindings/mfd/rp1.h */
+enum {
+    RP1_INT_IO_BANK0 = 0,
+    RP1_INT_UART0 = 25,
+    RP1_INT_UART1 = 42,
+};
 
 /*
  * The blocks of BAR1 without a model, which log their accesses under
@@ -95,17 +107,6 @@ static const struct {
     { "rp1.otp",               0x00c000, RP1_BLOCK_SIZE },
     { "rp1.power",             0x010000, RP1_BLOCK_SIZE },
     { "rp1.resets",            0x014000, RP1_BLOCK_SIZE },
-    { "rp1.clocks-main",       0x018000, RP1_BLOCK_SIZE },
-    { "rp1.clocks-video",      0x01c000, RP1_BLOCK_SIZE },
-    { "rp1.pll-sys",           0x020000, RP1_BLOCK_SIZE },
-    { "rp1.pll-audio",         0x024000, RP1_BLOCK_SIZE },
-    { "rp1.pll-video",         0x028000, RP1_BLOCK_SIZE },
-    { "rp1.uart0",             0x030000, RP1_BLOCK_SIZE },
-    { "rp1.uart1",             0x034000, RP1_BLOCK_SIZE },
-    { "rp1.uart2",             0x038000, RP1_BLOCK_SIZE },
-    { "rp1.uart3",             0x03c000, RP1_BLOCK_SIZE },
-    { "rp1.uart4",             0x040000, RP1_BLOCK_SIZE },
-    { "rp1.uart5",             0x044000, RP1_BLOCK_SIZE },
     { "rp1.spi8",              0x04c000, RP1_BLOCK_SIZE },
     { "rp1.spi0",              0x050000, RP1_BLOCK_SIZE },
     { "rp1.spi1",              0x054000, RP1_BLOCK_SIZE },
@@ -135,15 +136,6 @@ static const struct {
     { "rp1.busfabric-monitor", 0x0c0000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-axishim", 0x0c4000, RP1_BLOCK_SIZE },
     { "rp1.adc",               0x0c8000, RP1_BLOCK_SIZE },
-    { "rp1.io-bank0",          0x0d0000, RP1_BLOCK_SIZE },
-    { "rp1.io-bank1",          0x0d4000, RP1_BLOCK_SIZE },
-    { "rp1.io-bank2",          0x0d8000, RP1_BLOCK_SIZE },
-    { "rp1.sys-rio0",          0x0e0000, RP1_BLOCK_SIZE },
-    { "rp1.sys-rio1",          0x0e4000, RP1_BLOCK_SIZE },
-    { "rp1.sys-rio2",          0x0e8000, RP1_BLOCK_SIZE },
-    { "rp1.pads-bank0",        0x0f0000, RP1_BLOCK_SIZE },
-    { "rp1.pads-bank1",        0x0f4000, RP1_BLOCK_SIZE },
-    { "rp1.pads-bank2",        0x0f8000, RP1_BLOCK_SIZE },
     { "rp1.pads-eth",          0x0fc000, RP1_BLOCK_SIZE },
     { "rp1.eth",               0x100000, RP1_BLOCK_SIZE },
     { "rp1.eth-cfg",           0x104000, RP1_BLOCK_SIZE },
@@ -335,6 +327,47 @@ static const MemoryRegionOps rp1_pcie_cfg_ops = {
     },
 };
 
+/* Map region @n of the peripheral @sbd at @base in BAR1 */
+static void rp1_map(RP1State *s, SysBusDevice *sbd, int n, hwaddr base)
+{
+    memory_region_add_subregion(&s->periph, base,
+                                sysbus_mmio_get_region(sbd, n));
+}
+
+static bool rp1_realize_peripherals(RP1State *s, Error **errp)
+{
+    DeviceState *dev = DEVICE(s);
+    SysBusDevice *sbd;
+
+    sbd = SYS_BUS_DEVICE(&s->clocks);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_CLOCKS_BASE);
+
+    sbd = SYS_BUS_DEVICE(&s->gpio);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_IO_BANK_BASE);
+    rp1_map(s, sbd, 1, RP1_SYS_RIO_BASE);
+    rp1_map(s, sbd, 2, RP1_PADS_BASE);
+    for (int i = 0; i < RP1_GPIO_NUM_BANKS; i++) {
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(dev, RP1_INT_IO_BANK0 + i));
+    }
+
+    for (int i = 0; i < RP1_NUM_UARTS; i++) {
+        sbd = SYS_BUS_DEVICE(&s->uart[i]);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_UART_BASE(i));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev,
+            i == 0 ? RP1_INT_UART0 : RP1_INT_UART1 + i - 1));
+    }
+    return true;
+}
+
 static bool rp1_realize_unimp(RP1State *s, Error **errp)
 {
     for (int i = 0; i < ARRAY_SIZE(rp1_unimp); i++) {
@@ -421,7 +454,7 @@ static void rp1_realize(PCIDevice *pdev, Error **errp)
     }
     if (!memory_region_init_ram(&s->sram, obj, "rp1.sram", RP1_SRAM_SIZE,
                                 errp) ||
-        !rp1_realize_unimp(s, errp)) {
+        !rp1_realize_peripherals(s, errp) || !rp1_realize_unimp(s, errp)) {
         goto err_msix;
     }
 
@@ -454,6 +487,12 @@ static void rp1_init(Object *obj)
     memory_region_init_io(&s->pcie_cfg, obj, &rp1_pcie_cfg_ops, s,
                           "rp1.pcie-cfg", RP1_BLOCK_SIZE);
     memory_region_add_subregion(&s->periph, RP1_PCIE_CFG_BASE, &s->pcie_cfg);
+
+    object_initialize_child(obj, "clocks", &s->clocks, TYPE_RP1_CLOCKS);
+    object_initialize_child(obj, "gpio", &s->gpio, TYPE_RP1_GPIO);
+    for (int i = 0; i < RP1_NUM_UARTS; i++) {
+        object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
+    }
 }
 
 /* The peripherals drive their lines again in their own hold phases */

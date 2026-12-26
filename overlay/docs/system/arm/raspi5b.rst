@@ -129,8 +129,15 @@ Implemented devices
   tables. In the window, the system information block gives the chip ID
   Linux checks, and the PCIe configuration block turns the peripherals'
   61 interrupt lines into MSI-X messages, as edges or as levels that wait
-  for an acknowledgement. The peripherals themselves are placeholders
+  for an acknowledgement. Peripherals without a model are placeholders
   named ``rp1.*`` under ``-d unimp``
+* The RP1's clocks: the three PLLs, which lock at once, and the clock
+  generators, as registers Linux's clock driver sets and reads back
+* The RP1's 54 GPIOs, 0 to 27 on the 40-pin header, with their pads'
+  pulls, overrides and edge and level interrupts; see `RP1 GPIO`_
+* The RP1's six PL011 UARTs, as the third to eighth serial ports: UART0,
+  on the header's GPIO 14 and 15, is the third. The firmware's tree has
+  them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
 * 1, 2, 4, 8 or 16 GiB of RAM at physical address 0 (``-m``; default 2 GiB)
 
 Every other block of the BCM2712 memory map is an ``unimplemented-device``
@@ -140,9 +147,8 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's peripherals: UARTs, GPIO, Ethernet, USB and the others
+* The RP1's other peripherals: Ethernet, USB, I2C, SPI and more
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
-* The power LED, which RP1 drives
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
 * The system DMA controller, whose channels no modelled device uses
@@ -266,6 +272,24 @@ PERST# released, CPU ``0x1f_0000_0000`` onwards mapped to PCI address
 the RP1 enabled with its peripherals at ``0x1f_0000_0000``, its shared
 SRAM at ``0x1f_0040_0000`` and its MSI-X tables at ``0x1f_0041_0000``.
 Linux resets the root complex and starts over either way.
+
+RP1 GPIO
+--------
+
+A pin of the RP1 is at the level the RP1 drives it to, else at the one
+given to it from outside, else at its pull's. The properties ``gpio0`` to
+``gpio53`` of ``/machine/rp1/gpio`` are the pins: each reads as the pin's
+level, and setting it to ``low``, ``high`` or ``open`` drives the pin or
+lets go of it, as a switch wired to the header would::
+
+    (qemu) qom-set /machine/rp1/gpio gpio17 low
+    (qemu) qom-get /machine/rp1/gpio gpio27
+    "high"
+
+Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
+``pinctrl``) reach the pins. A UART's data goes to its serial port and
+not to its pins, whatever function they have. The board's power LED is on
+GPIO 44 and, as the ACT LED, shows its changes as trace events.
 
 Firmware property interface
 ---------------------------
