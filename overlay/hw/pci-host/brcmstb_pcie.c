@@ -1121,6 +1121,8 @@ static int brcmstb_pcie_host_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_brcmstb_pcie_host = {
     .name = TYPE_BRCMSTB_PCIE_HOST,
+    /* A device can read the memory as it loads: the windows come first */
+    .priority = MIG_PRI_PCI_BUS,
     .version_id = 1,
     .minimum_version_id = 1,
     .post_load = brcmstb_pcie_host_post_load,

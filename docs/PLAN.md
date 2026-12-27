@@ -2275,6 +2275,27 @@ round trips); a test that `savevm`/`loadvm`s mid-boot and continues; a
 record/replay (`-icount shift=auto,rr=record`) run of the bare-metal
 suite that replays bit-for-bit.
 
+*Delivered:* a machine that moves. `tests/smoke/moving.py` stands in for
+QEMU and has the machine migrate to a new QEMU, through a file, several
+times a second; the bare-metal suite (EL2 and EL3), both Linux kernels, the
+RP1 tests and the NVMe and `igb` test pass as they do in one QEMU. A
+snapshot taken in the middle of the suite is loaded twice, and the suite
+passes from there each time. These found:
+
+* Linux hung after a load: QEMU did not migrate the EL2 and Secure timers,
+  and Linux's tick is EL2's (`patches/0050-*`);
+* the RP1's USB controllers read their rings as they load, before the PCIe
+  windows were back: the root complex and the RP1 now load first.
+
+`igb` starts its link's negotiation over with each load, so its machine
+moves less often. Recorded runs of the suite, of Linux from the SD card, and
+of Linux from NVMe with `igb` replay bit for bit, KASLR and random numbers
+included. QEMU records one core only. Its NVMe controller did not replay
+(`patches/0051-*`). A device that waits for its drive cannot be recorded
+through `blkreplay`, which completes requests later: the SD card goes
+without that driver, which it does not need, as its requests are done when
+they return, and an NVMe controller's shutdown cannot be recorded.
+
 #### WS9.6 Fuzzing (S)
 Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
 (`tests/qtest/fuzz/generic_fuzz_configs.h`) covering our devices; fix

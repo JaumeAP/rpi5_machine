@@ -387,11 +387,11 @@ class Qmp:
     """QEMU run for a test, driven over QMP on its standard input and
     output"""
 
-    def __init__(self, test, *args):
+    def __init__(self, test, *args, serial="none"):
         self.tmp = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.tmp)
         self.proc = subprocess.Popen(
-            [str(QEMU), "-display", "none", "-serial", "none",
+            [str(QEMU), "-display", "none", "-serial", serial,
              "-monitor", "none", "-qmp", "stdio", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)

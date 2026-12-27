@@ -647,6 +647,28 @@ Compared with the tree the firmware gives a Pi 5, the machine's lacks:
 (``config.txt``'s ``set_reboot_arg1``), and the property interface's
 command line tag answers with ``-append`` alone.
 
+Snapshots, migration and record/replay
+--------------------------------------
+
+``savevm``, ``loadvm`` and migration work at any point of a run. The
+real-time clock follows the host's time unless ``-rtc clock=vm`` ties it to
+the machine's own.
+
+A run can be recorded and replayed instruction for instruction, for
+instance to debug a failure that does not come back. QEMU does so with one
+core, and the date must be set, as it is not in the recording::
+
+  $ qemu-system-aarch64 -M raspi5b -smp 1 -nographic -kernel Image \
+      -append "console=ttyAMA10,115200 root=/dev/mmcblk0p2 rootwait" \
+      -drive if=sd,file=sd.img,format=raw,snapshot=on -nic none \
+      -rtc base=2026-01-01T00:00:00,clock=vm \
+      -icount shift=6,rr=record,rrfile=run.log
+
+``rr=replay`` replays it. The SD card takes no ``blkreplay`` driver: its
+requests are done when they return, and with the driver QEMU hangs. An NVMe
+drive needs one, and QEMU hangs when the guest shuts the drive down, as it
+does to power off. A network backend needs ``-object filter-replay``.
+
 Examples
 --------
 
