@@ -99,6 +99,69 @@
 #define LEVEL_HIGH              BIT(23)
 #define GPIO_PATH               "/machine/rp1/gpio"
 
+/* The ADC */
+#define ADC                     (RP1_PERIPH + 0xc8000)
+#define ADC_IRQ                 52
+#define ADC_CS                  (ADC + 0x00)
+#define ADC_CS_EN               BIT(0)
+#define ADC_CS_TS_EN            BIT(1)
+#define ADC_CS_START_ONCE       BIT(2)
+#define ADC_CS_START_MANY       BIT(3)
+#define ADC_CS_READY            BIT(8)
+#define ADC_CS_AINSEL(n)        ((n) << 12)
+#define ADC_CS_RROBIN(mask)     ((mask) << 16)
+#define ADC_RESULT              (ADC + 0x04)
+#define ADC_FCS                 (ADC + 0x08)
+#define ADC_FCS_EN              BIT(0)
+#define ADC_FCS_SHIFT           BIT(1)
+#define ADC_FCS_EMPTY           BIT(8)
+#define ADC_FCS_FULL            BIT(9)
+#define ADC_FCS_UNDER           BIT(10)
+#define ADC_FCS_OVER            BIT(11)
+#define ADC_FCS_LEVEL(n)        ((n) << 16)
+#define ADC_FCS_THRESH(n)       ((n) << 24)
+#define ADC_FIFO                (ADC + 0x0c)
+#define ADC_DIV                 (ADC + 0x10)
+#define ADC_INTR                (ADC + 0x14)
+#define ADC_INTE                (ADC + 0x18)
+#define ADC_INTF                (ADC + 0x1c)
+#define ADC_INTS                (ADC + 0x20)
+#define ADC_PATH                "/machine/rp1/adc"
+
+/* PWM */
+#define PWM(n)                  (RP1_PERIPH + 0x98000 + 0x4000 * (n))
+#define PWM_GLOBAL_CTRL         0x00
+#define PWM_SET_UPDATE          BIT(31)
+#define PWM_FIFO_CTRL           0x04
+#define PWM_COMMON_RANGE        0x08
+#define PWM_COMMON_DUTY         0x0c
+#define PWM_CHAN_CTRL(n)        (0x14 + 16 * (n))
+#define PWM_CHAN_RANGE(n)       (0x18 + 16 * (n))
+#define PWM_CHAN_PHASE(n)       (0x1c + 16 * (n))
+#define PWM_CHAN_DUTY(n)        (0x20 + 16 * (n))
+#define PWM_INTR                0x54
+#define PWM_INTE                0x58
+#define PWM_INTF                0x5c
+#define PWM_INTS                0x60
+
+/* SDIO: a host, and the clock generator in its configuration block */
+#define SDIO(n)                 (RP1_PERIPH + 0x180000 + 0x4000 * (n))
+#define SDIO_IRQ(n)             (17 + (n))
+#define SDHC_PRNSTS             0x24
+#define SDHC_CMDREG             0x0e
+#define SDHC_CLKCON             0x2c
+#define SDHC_NORINTSTS          0x30
+#define SDHC_NORINTSTSEN        0x34
+#define SDHC_NORINTSIGEN        0x38
+#define SDHC_CAPAREG            0x40
+#define SDIO_CFG(n)             (RP1_PERIPH + 0xb0000 + 0x4000 * (n))
+#define SDIO_CFG_MODE           0x04
+#define SDIO_CFG_LOCAL          0x0c
+#define SDIO_CFG_USE_LOCAL      0x10
+#define SDIO_CFG_RX_DELAY       0x18
+#define SDIO_CFG_NDIV           0x1c
+#define SDIO_CFG_CS             0x20
+
 /* A PL011 */
 #define UART(n)                 (RP1_PERIPH + 0x30000 + 0x4000 * (n))
 #define UART_DR                 0x00
@@ -984,6 +1047,235 @@ static void test_i2c_nack(void)
 }
 
 /* Set up the controller at @spi, disabled, for 8-bit frames to device 0 */
+static void adc_set(QTestState *qts, const char *name, int value)
+{
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': "
+                             "{ 'path': %s, 'property': %s, 'value': %d } }",
+                             ADC_PATH, name, value);
+}
+
+static uint32_t adc_convert(QTestState *qts, int channel)
+{
+    qtest_writel(qts, ADC_CS, ADC_CS_EN | ADC_CS_TS_EN | ADC_CS_START_ONCE |
+                 ADC_CS_AINSEL(channel));
+    g_assert_cmphex(qtest_readl(qts, ADC_CS), ==, ADC_CS_READY | ADC_CS_EN |
+                    ADC_CS_TS_EN | ADC_CS_AINSEL(channel));
+    return qtest_readl(qts, ADC_RESULT);
+}
+
+static void test_adc_single(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    /* The converter is off after a reset, and does nothing */
+    g_assert_cmphex(qtest_readl(qts, ADC_CS), ==, 0);
+    adc_set(qts, "input0", 3300);
+    qtest_writel(qts, ADC_CS, ADC_CS_START_ONCE);
+    g_assert_cmphex(qtest_readl(qts, ADC_RESULT), ==, 0);
+
+    /* The inputs, in millivolts, of 3300 */
+    adc_set(qts, "input1", 1650);
+    adc_set(qts, "input3", 1);
+    g_assert_cmpuint(adc_convert(qts, 0), ==, 4095);
+    g_assert_cmpuint(adc_convert(qts, 1), ==, 2048);
+    g_assert_cmpuint(adc_convert(qts, 2), ==, 0);
+    g_assert_cmpuint(adc_convert(qts, 3), ==, 1);
+    g_assert_cmpuint(adc_convert(qts, 5), ==, 0);
+
+    /* 0.706 V at 27 degrees C, and 172.1 mV less for 100 degrees more */
+    adc_set(qts, "temperature", 27000);
+    g_assert_cmpuint(adc_convert(qts, 4), ==, 876);
+    adc_set(qts, "temperature", 127000);
+    g_assert_cmpuint(adc_convert(qts, 4), ==, 663);
+    qtest_writel(qts, ADC_CS + ATOMIC_CLR, ADC_CS_TS_EN);
+    qtest_writel(qts, ADC_CS + ATOMIC_SET, ADC_CS_START_ONCE);
+    g_assert_cmpuint(qtest_readl(qts, ADC_RESULT), ==, 0);
+
+    /* The registers keep what they define */
+    qtest_writel(qts, ADC_DIV, UINT32_MAX);
+    g_assert_cmphex(qtest_readl(qts, ADC_DIV), ==, 0xffffff);
+    qtest_writel(qts, ADC_CS, UINT32_MAX & ~ADC_CS_EN);
+    g_assert_cmphex(qtest_readl(qts, ADC_CS), ==, 0x1f700a);
+    qtest_quit(qts);
+}
+
+/* Free-running conversions, 2 us each, of inputs 1 and 3 in turn */
+static void test_adc_fifo(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    adc_set(qts, "input1", 1650);
+    adc_set(qts, "input3", 3300);
+    qtest_writel(qts, ADC_FCS, ADC_FCS_EN | ADC_FCS_THRESH(4));
+    qtest_writel(qts, ADC_INTE, 1);
+    qtest_writel(qts, ADC_CS, ADC_CS_EN | ADC_CS_START_MANY |
+                 ADC_CS_AINSEL(1) | ADC_CS_RROBIN(BIT(1) | BIT(3)));
+    qtest_clock_step(qts, 4 * 1920 - 1);
+    g_assert_cmphex(qtest_readl(qts, ADC_FCS), ==, ADC_FCS_EN |
+                    ADC_FCS_LEVEL(3) | ADC_FCS_THRESH(4));
+    g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+
+    /* The fourth reaches the threshold without anyone looking */
+    qtest_clock_step(qts, 2);
+    g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                    BIT_ULL(ADC_IRQ));
+    g_assert_cmphex(qtest_readl(qts, ADC_INTS), ==, 1);
+
+    /* A read of the XOR alias leaves the sample there */
+    g_assert_cmpuint(qtest_readl(qts, ADC_FIFO + ATOMIC_XOR), ==, 2048);
+    g_assert_cmpuint(qtest_readl(qts, ADC_FIFO), ==, 2048);
+    g_assert_cmpuint(qtest_readl(qts, ADC_FIFO), ==, 4095);
+    g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+
+    /* A second later: full, and the samples since then lost */
+    qtest_clock_step(qts, 1000000000);
+    g_assert_cmphex(qtest_readl(qts, ADC_FCS), ==, ADC_FCS_EN | ADC_FCS_FULL |
+                    ADC_FCS_OVER | ADC_FCS_LEVEL(8) | ADC_FCS_THRESH(4));
+    qtest_writel(qts, ADC_CS, 0);
+    for (int i = 0; i < 8; i++) {
+        g_assert_cmpuint(qtest_readl(qts, ADC_FIFO), ==, i % 2 ? 4095 : 2048);
+    }
+    g_assert_cmpuint(qtest_readl(qts, ADC_FIFO), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, ADC_FCS), ==, ADC_FCS_EN | ADC_FCS_EMPTY |
+                    ADC_FCS_UNDER | ADC_FCS_OVER | ADC_FCS_THRESH(4));
+    qtest_writel(qts, ADC_FCS, ADC_FCS_UNDER | ADC_FCS_EN | ADC_FCS_SHIFT);
+    g_assert_cmphex(qtest_readl(qts, ADC_FCS), ==, ADC_FCS_EN | ADC_FCS_SHIFT |
+                    ADC_FCS_EMPTY | ADC_FCS_OVER);
+
+    /* Paced by DIV, 1000 cycles of 20 ns each; in 8 bits */
+    qtest_writel(qts, ADC_DIV, 999 << 8);
+    qtest_writel(qts, ADC_CS, ADC_CS_EN | ADC_CS_START_MANY |
+                 ADC_CS_AINSEL(1));
+    qtest_clock_step(qts, 45000);
+    g_assert_cmphex(qtest_readl(qts, ADC_FCS) & ADC_FCS_LEVEL(0xf), ==,
+                    ADC_FCS_LEVEL(2));
+    g_assert_cmphex(qtest_readl(qts, ADC_FIFO), ==, 0x80);
+
+    qtest_writel(qts, ADC_CS, 0);
+    qtest_writel(qts, ADC_INTE, 0);
+    g_assert_cmphex(qtest_readl(qts, ADC_INTR), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, ADC_INTS), ==, 0);
+    qtest_writel(qts, ADC_INTF, 1);
+    g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                    BIT_ULL(ADC_IRQ));
+    qtest_quit(qts);
+}
+
+static void assert_duty(QTestState *qts, int pwm, int channel, int ppm)
+{
+    g_autofree char *path = g_strdup_printf("/machine/rp1/pwm[%d]", pwm);
+    g_autofree char *name = g_strdup_printf("duty%d", channel);
+    QDict *rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                           "{ 'path': %s, 'property': %s } }", path, name);
+
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, ppm);
+    qobject_unref(rsp);
+}
+
+static void test_pwm(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+    static const int irq[] = { 5, 41 };
+
+    for (int i = 0; i < ARRAY_SIZE(irq); i++) {
+        uint64_t pwm = PWM(i);
+
+        g_assert_cmphex(qtest_readl(qts, pwm + PWM_FIFO_CTRL), ==, 0x20000);
+        g_assert_cmphex(qtest_readl(qts, pwm + PWM_CHAN_CTRL(3)), ==, 0x100);
+
+        /* As Linux sets a quarter of 41566 ns up on channel 3 */
+        qtest_writel(qts, pwm + PWM_CHAN_CTRL(3), 0x101);
+        qtest_writel(qts, pwm + PWM_CHAN_DUTY(3), 520);
+        qtest_writel(qts, pwm + PWM_CHAN_RANGE(3), 2080);
+        qtest_writel(qts, pwm + PWM_GLOBAL_CTRL, BIT(3));
+        assert_duty(qts, i, 3, 0);
+        qtest_writel(qts, pwm + PWM_GLOBAL_CTRL, PWM_SET_UPDATE | BIT(3));
+        assert_duty(qts, i, 3, 250000);
+        g_assert_cmphex(qtest_readl(qts, pwm + PWM_GLOBAL_CTRL), ==, BIT(3));
+
+        /* The duty cycle changes at once, INVERT with the next update */
+        qtest_writel(qts, pwm + PWM_CHAN_DUTY(3), 1040);
+        assert_duty(qts, i, 3, 500000);
+        qtest_writel(qts, pwm + PWM_CHAN_DUTY(3), 520);
+        qtest_writel(qts, pwm + PWM_CHAN_CTRL(3) + ATOMIC_SET, BIT(3));
+        assert_duty(qts, i, 3, 250000);
+        qtest_writel(qts, pwm + PWM_GLOBAL_CTRL + ATOMIC_SET, PWM_SET_UPDATE);
+        assert_duty(qts, i, 3, 750000);
+
+        /* A channel bound to the common range and duty cycle */
+        qtest_writel(qts, pwm + PWM_COMMON_RANGE, 100);
+        qtest_writel(qts, pwm + PWM_COMMON_DUTY, 200);
+        qtest_writel(qts, pwm + PWM_CHAN_CTRL(0), 0x112);
+        qtest_writel(qts, pwm + PWM_GLOBAL_CTRL, PWM_SET_UPDATE | BIT(0));
+        assert_duty(qts, i, 0, 1000000);
+        assert_duty(qts, i, 3, 0);
+
+        /* The fan's speed goes here */
+        qtest_writel(qts, pwm + PWM_CHAN_PHASE(2), 1234);
+        g_assert_cmpuint(qtest_readl(qts, pwm + PWM_CHAN_PHASE(2)), ==, 1234);
+
+        g_assert_cmphex(qtest_readl(qts, pwm + PWM_INTR), ==, 0x14);
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+        qtest_writel(qts, pwm + PWM_INTE, BIT(2));
+        g_assert_cmphex(qtest_readl(qts, pwm + PWM_INTS), ==, BIT(2));
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                        BIT_ULL(irq[i]));
+        qtest_writel(qts, pwm + PWM_INTE, 0);
+        qtest_writel(qts, pwm + PWM_INTF, BIT(8));
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                        BIT_ULL(irq[i]));
+        qtest_writel(qts, pwm + PWM_INTF, 0);
+    }
+    qtest_quit(qts);
+}
+
+static void test_sdio(void)
+{
+    QTestState *qts = qtest_initf("%s -drive if=none,id=card,driver=null-co,"
+                                  "size=4M -device sd-card,bus=rp1-sdio1,"
+                                  "drive=card", MACHINE);
+
+    for (int i = 0; i < 2; i++) {
+        uint64_t sd = SDIO(i), cfg = SDIO_CFG(i);
+
+        g_assert_cmphex(qtest_readq(qts, sd + SDHC_CAPAREG), ==,
+                        0x7156832b2ULL);
+        /* Each controller has a slot of its own */
+        g_assert_cmpint(!!(qtest_readl(qts, sd + SDHC_PRNSTS) & BIT(16)), ==,
+                        i);
+
+        /* CMD0 completes, and interrupts */
+        qtest_writew(qts, sd + SDHC_NORINTSTSEN, 1);
+        qtest_writew(qts, sd + SDHC_NORINTSIGEN, 1);
+        qtest_writew(qts, sd + SDHC_CLKCON, 0x7);
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+        qtest_writew(qts, sd + SDHC_CMDREG, 0);
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                        BIT_ULL(SDIO_IRQ(i)));
+        qtest_writew(qts, sd + SDHC_NORINTSTS, 1);
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+
+        /* The clock generator, as Linux sets it up for 400 kHz */
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_CS), ==, 1);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_NDIV), ==, 0x110000);
+        qtest_writel(qts, cfg + SDIO_CFG_MODE, 0x20000);
+        qtest_writel(qts, cfg + SDIO_CFG_RX_DELAY, 0x1206);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_RX_DELAY), ==,
+                        0x601206);
+        qtest_writel(qts, cfg + SDIO_CFG_USE_LOCAL, 0x51001);
+        qtest_writel(qts, cfg + SDIO_CFG_CS, 0);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_CS), ==, 0x10100);
+        qtest_writel(qts, cfg + SDIO_CFG_LOCAL, 0x51000 | 124);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_CS), ==, 0x11100);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_NDIV), ==,
+                        125 << 20 | 1 << 16);
+        qtest_writel(qts, cfg + SDIO_CFG_LOCAL + ATOMIC_SET, 0x3ff);
+        g_assert_cmphex(qtest_readl(qts, cfg + SDIO_CFG_NDIV), ==,
+                        256 << 20 | 4 << 16);
+    }
+    qtest_quit(qts);
+}
+
 static void spi_setup(QTestState *qts, uint64_t spi, uint32_t ctrlr0)
 {
     qtest_writel(qts, spi + SSI_SSIENR, 0);
@@ -1625,6 +1917,15 @@ static void test_migrate(void)
     qtest_writel(src, CLOCKS + CLK_PWM0 + 4, 50);
     qtest_writel(src, PAD(5), PAD_IE | PAD_PULL_UP);
     gpio_drive(src, 5, 0);
+    adc_set(src, "input2", 1650);
+    qtest_writel(src, ADC_FCS, ADC_FCS_EN);
+    qtest_writel(src, ADC_CS, ADC_CS_EN | ADC_CS_START_ONCE |
+                 ADC_CS_AINSEL(2));
+    qtest_writel(src, PWM(1) + PWM_CHAN_RANGE(1), 4);
+    qtest_writel(src, PWM(1) + PWM_CHAN_DUTY(1), 1);
+    qtest_writel(src, PWM(1) + PWM_CHAN_CTRL(1), 1);
+    qtest_writel(src, PWM(1) + PWM_GLOBAL_CTRL, PWM_SET_UPDATE | BIT(1));
+    qtest_writel(src, SDIO_CFG(0) + SDIO_CFG_LOCAL, 9);
     pcie_cfg_writel(src, MSIX_CFG(n), MSIX_CFG_ENABLE | MSIX_CFG_IACK_EN);
     set_line(src, n, 1);
     g_assert_true(msix_fired(src, n));
@@ -1640,6 +1941,11 @@ static void test_migrate(void)
     g_assert_cmphex(qtest_readl(dst, RIO_IN), ==, 0);
     gpio_drive(dst, 5, -1);
     g_assert_cmphex(qtest_readl(dst, RIO_IN), ==, BIT(5));
+    g_assert_cmpuint(qtest_readl(dst, ADC_FIFO), ==, 2048);
+    g_assert_cmpuint(adc_convert(dst, 2), ==, 2048);
+    assert_duty(dst, 1, 1, 250000);
+    g_assert_cmphex(qtest_readl(dst, SDIO_CFG(0) + SDIO_CFG_NDIV), ==,
+                    10 << 20 | 1 << 16);
     g_assert_cmphex(pcie_cfg_readl(dst, INTSTATL), ==, BIT(n));
     g_assert_false(msix_fired(dst, n));
     pcie_cfg_writel(dst, LINUX_SET + MSIX_CFG(n), MSIX_CFG_IACK);
@@ -1667,6 +1973,10 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/i2c/config", test_i2c_config);
     qtest_add_func("/rp1/i2c/transfer", test_i2c_transfer);
     qtest_add_func("/rp1/i2c/nack", test_i2c_nack);
+    qtest_add_func("/rp1/adc/single", test_adc_single);
+    qtest_add_func("/rp1/adc/fifo", test_adc_fifo);
+    qtest_add_func("/rp1/pwm", test_pwm);
+    qtest_add_func("/rp1/sdio", test_sdio);
     qtest_add_func("/rp1/spi/config", test_spi_config);
     qtest_add_func("/rp1/spi/fifo", test_spi_fifo);
     qtest_add_func("/rp1/spi/flash", test_spi_flash);

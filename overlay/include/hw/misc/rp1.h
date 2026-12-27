@@ -13,9 +13,12 @@
 #include "hw/core/sysbus.h"
 #include "hw/gpio/rp1_gpio.h"
 #include "hw/i2c/designware_i2c.h"
+#include "hw/misc/rp1_adc.h"
 #include "hw/misc/rp1_clocks.h"
+#include "hw/misc/rp1_pwm.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
+#include "hw/sd/rp1_sdio.h"
 #include "hw/ssi/dw_apb_ssi.h"
 #include "hw/usb/hcd-dwc3.h"
 #include "qom/object.h"
@@ -31,6 +34,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_NUM_UARTS           6
 #define RP1_NUM_I2C             7
 #define RP1_NUM_SPI             9
+#define RP1_NUM_PWM             2
+#define RP1_NUM_SDIO            2
 #define RP1_NUM_USB             2
 
 #define RP1_BAR_MSIX            0
@@ -71,6 +76,9 @@ struct RP1State {
     DesignWareI2CState i2c[RP1_NUM_I2C];
     /* Of the masters: SPI4 and SPI7 are slaves, without a model */
     DWAPBSSIState spi[RP1_NUM_SPI];
+    RP1ADCState adc;
+    RP1PWMState pwm[RP1_NUM_PWM];
+    RP1SDIOState sdio[RP1_NUM_SDIO];
     CadenceGEMState gem;
     USBDWC3 usb[RP1_NUM_USB];
 

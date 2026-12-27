@@ -46,7 +46,6 @@
 - /axi/pcie@1000120000/rp1/spi@68000:dma-names
 - /axi/pcie@1000120000/rp1/spi@6c000:dmas
 - /axi/pcie@1000120000/rp1/spi@6c000:dma-names
-~ /axi/pcie@1000120000/rp1/adc@c8000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 56] (was [00 00 00 00 00 00])
 ~ /axi/pcie@1000120000/rp1/pio@178000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/dma@188000:status = "disabled" (was "okay")

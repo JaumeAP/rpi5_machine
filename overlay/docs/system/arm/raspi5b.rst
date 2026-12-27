@@ -141,6 +141,9 @@ Implemented devices
 * The RP1's seven I2C controllers, for master transfers without DMA; see
   `RP1 I2C`_
 * The RP1's SPI masters, SPI0 to 3, 5, 6 and 8, without DMA; see `RP1 SPI`_
+* The RP1's ADC with its temperature sensor, its two PWMs, whose outputs do
+  not reach the pins, and its two SD hosts; see `RP1 ADC and PWM`_ and
+  `RP1 SD cards`_
 * The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
   see `Ethernet`_
 * The RP1's two USB host controllers, DWC3s, each with a USB 3.0 port and a
@@ -154,7 +157,8 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: the SPI slaves (SPI4 and 7), DMA and more
+* The RP1's other peripherals: the SPI slaves (SPI4 and 7), DMA, I2S, the PIO,
+  video and the mailbox to its own processors
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -340,6 +344,38 @@ A frame takes no time. The controller ends a transfer, and deasserts its own
 chip select, when software reads the status register twice in a row, as it
 does to wait for the transfer's end; a real one does so as soon as the
 transmit FIFO is empty.
+
+RP1 ADC and PWM
+---------------
+
+The ADC measures what the monitor, or ``-global rp1-adc.<property>=``, sets:
+``temperature``, the RP1's in millidegrees Celsius, 25000 at the start, and
+the voltages of its four pins, ``input0`` to ``input3``, in millivolts up to
+the reference's 3300::
+
+    (qemu) qom-set /machine/rp1/adc temperature 60000
+
+Linux has them as the ``hwmon`` device ``rp1_adc``.
+
+The PWMs report how much of the time each output is high, in parts per
+million, as ``duty0`` to ``duty3``. The Pi 5's fan is channel 3 of PWM1,
+inverted: it runs at full speed when ``duty3`` is 0. Its node,
+``/cooling_fan``, is disabled in the firmware's tree. When it is enabled,
+Linux runs the fan by the SoC's temperature, and reads its speed as 0::
+
+    (qemu) qom-get /machine/rp1/pwm[1] duty3
+
+The counters do not run, so they raise no interrupts, and the duty cycle
+FIFO is always empty.
+
+RP1 SD cards
+------------
+
+The hosts have the buses ``rp1-sdio0``, on GPIO 22 to 27, and
+``rp1-sdio1``. A card on the first, with ``dtoverlay=sdio-pi5``::
+
+    -drive if=none,id=card,file=card.img,format=raw
+    -device sd-card,bus=rp1-sdio0,drive=card
 
 Ethernet
 --------

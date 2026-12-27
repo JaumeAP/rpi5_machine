@@ -83,11 +83,15 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_CLOCKS_BASE         0x018000
 #define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
+#define RP1_PWM_BASE(n)         (0x098000 + (n) * RP1_BLOCK_SIZE)
+#define RP1_SDIO_CFG_BASE(n)    (0x0b0000 + (n) * RP1_BLOCK_SIZE)
+#define RP1_ADC_BASE            0x0c8000
 #define RP1_IO_BANK_BASE        0x0d0000
 #define RP1_SYS_RIO_BASE        0x0e0000
 #define RP1_PADS_BASE           0x0f0000
 #define RP1_ETH_BASE            0x100000
 #define RP1_PCIE_CFG_BASE       0x108000
+#define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
 
 /* The RP1's 40-bit bus: datasheet, section 2.3 */
@@ -125,8 +129,10 @@ REG32(INTSTATH,                 0x10c)
 /* include/dt-bindings/mfd/rp1.h */
 enum {
     RP1_INT_IO_BANK0 = 0,
-    RP1_INT_ETH = 6,
-    RP1_INT_I2C0 = 7,
+    RP1_INT_PWM0 = 5,
+    RP1_INT_ETH,
+    RP1_INT_I2C0,
+    RP1_INT_SDIO0 = 17,
     RP1_INT_SPI0 = 19,
     RP1_INT_SPI1,
     RP1_INT_SPI2,
@@ -135,7 +141,9 @@ enum {
     RP1_INT_UART0 = 25,
     RP1_INT_USBHOST0_0 = 31,
     RP1_INT_USBHOST1_0 = 36,
-    RP1_INT_UART1 = 42,
+    RP1_INT_PWM1 = 41,
+    RP1_INT_UART1,
+    RP1_INT_ADC_FIFO = 52,
     RP1_INT_SPI6 = 54,
     RP1_INT_SPI8 = 56,
 };
@@ -158,17 +166,12 @@ static const struct {
     { "rp1.spi7",              0x06c000, RP1_BLOCK_SIZE },
     { "rp1.audio-in",          0x090000, RP1_BLOCK_SIZE },
     { "rp1.audio-out",         0x094000, RP1_BLOCK_SIZE },
-    { "rp1.pwm0",              0x098000, RP1_BLOCK_SIZE },
-    { "rp1.pwm1",              0x09c000, RP1_BLOCK_SIZE },
     { "rp1.i2s0",              0x0a0000, RP1_BLOCK_SIZE },
     { "rp1.i2s1",              0x0a4000, RP1_BLOCK_SIZE },
     { "rp1.i2s2",              0x0a8000, RP1_BLOCK_SIZE },
     { "rp1.timer",             0x0ac000, RP1_BLOCK_SIZE },
-    { "rp1.sdio0-cfg",         0x0b0000, RP1_BLOCK_SIZE },
-    { "rp1.sdio1-cfg",         0x0b4000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-monitor", 0x0c0000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-axishim", 0x0c4000, RP1_BLOCK_SIZE },
-    { "rp1.adc",               0x0c8000, RP1_BLOCK_SIZE },
     { "rp1.pads-eth",          0x0fc000, RP1_BLOCK_SIZE },
     { "rp1.eth-cfg",           0x104000, RP1_BLOCK_SIZE },
     { "rp1.mipi0",             0x110000, 6 * RP1_BLOCK_SIZE },
@@ -186,8 +189,6 @@ static const struct {
     { "rp1.vbusctrl",          0x170000, RP1_BLOCK_SIZE },
     { "rp1.ticks",             0x174000, RP1_BLOCK_SIZE },
     { "rp1.pio",               0x178000, RP1_BLOCK_SIZE },
-    { "rp1.sdio0",             0x180000, RP1_BLOCK_SIZE },
-    { "rp1.sdio1",             0x184000, RP1_BLOCK_SIZE },
     { "rp1.dma",               0x188000, RP1_BLOCK_SIZE },
     /*
      * Under the models, whose DWC3 has no device-mode registers: Linux
@@ -496,6 +497,38 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         }
     }
 
+    sbd = SYS_BUS_DEVICE(&s->adc);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_ADC_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_ADC_FIFO));
+
+    for (int i = 0; i < RP1_NUM_PWM; i++) {
+        sbd = SYS_BUS_DEVICE(&s->pwm[i]);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_PWM_BASE(i));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev,
+            i ? RP1_INT_PWM1 : RP1_INT_PWM0));
+    }
+
+    for (int i = 0; i < RP1_NUM_SDIO; i++) {
+        g_autofree char *name = g_strdup_printf("rp1-sdio%d", i);
+
+        sbd = SYS_BUS_DEVICE(&s->sdio[i]);
+        qdev_prop_set_string(DEVICE(sbd), "bus-name", name);
+        object_property_set_link(OBJECT(&s->sdio[i].sdhci), "dma",
+                                 OBJECT(&s->dma), &error_abort);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_SDIO_BASE(i));
+        rp1_map(s, sbd, 1, RP1_SDIO_CFG_BASE(i));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_SDIO0 + i));
+    }
+
     /*
      * One queue: the device tree gives the MAC one interrupt, and Linux
      * wants one for each queue. The board has given it its -nic.
@@ -685,6 +718,13 @@ static void rp1_init(Object *obj)
 
             object_initialize_child(obj, name, &s->spi[i], TYPE_DW_APB_SSI);
         }
+    }
+    object_initialize_child(obj, "adc", &s->adc, TYPE_RP1_ADC);
+    for (int i = 0; i < RP1_NUM_PWM; i++) {
+        object_initialize_child(obj, "pwm[*]", &s->pwm[i], TYPE_RP1_PWM);
+    }
+    for (int i = 0; i < RP1_NUM_SDIO; i++) {
+        object_initialize_child(obj, "sdio[*]", &s->sdio[i], TYPE_RP1_SDIO);
     }
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
     for (int i = 0; i < RP1_NUM_USB; i++) {

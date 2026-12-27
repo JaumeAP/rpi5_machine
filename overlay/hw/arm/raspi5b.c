@@ -306,7 +306,6 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "brcm,bcm2708-fb",
     /* The RP1's peripherals */
     "raspberrypi,rp1-mbox",
-    "raspberrypi,rp1-adc",
     "raspberrypi,rp1-pio",
     "snps,axi-dma-1.01a",
     /*

@@ -93,7 +93,8 @@ RP1_CMDLINE = ("console=ttyAMA0,115200 printk.devkmsg=on root=/dev/sda rw "
                "rootwait init=/init")
 RP1_ROOT_SIZE = 16 << 20
 RP1_MODULES = ("i2c-designware-core.ko", "i2c-designware-platform.ko",
-               "i2c-dev.ko", "spi-dw.ko", "spi-dw-mmio.ko", "spidev.ko")
+               "i2c-dev.ko", "spi-dw.ko", "spi-dw-mmio.ko", "spidev.ko",
+               "rp1-adc.ko", "pwm-fan.ko", "sdhci-of-dwcmshc.ko")
 # What the EEPROM on I2C1 holds, and where the /init copies it to
 RP1_EEPROM_TEXT = b"raspi5b rp1 eeprom, a text longer than the FIFOs\0"
 RP1_EEPROM_SIZE = 4096
@@ -101,6 +102,12 @@ RP1_EEPROM_COPY = 0x200
 # The size of the flash on SPI0, whose first page the /init programs
 RP1_FLASH_SIZE = 1 << 20
 RP1_FLASH_PAGE = bytes(range(256))
+# The SD card on SDIO0, whose first sector the /init copies to the second
+RP1_CARD_SECTOR = b"raspi5b rp1 card".ljust(512, b"\0")
+RP1_CARD_SIZE = 4 << 20
+# The SoC is warm enough for the fan to run at 125/255, by an inverted signal
+RP1_SOC_TEMPERATURE = 65000
+RP1_FAN_DUTY = 1000000 - 125 * 1000000 // 255
 RP1_CLOCKS = {
     "pll_sys_core": 1000000000,
     "pll_audio_core": 1536000001,         # its 24-bit fraction rounds
@@ -546,14 +553,14 @@ class PcieTest(unittest.TestCase):
 class Rp1Test(unittest.TestCase):
     """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
     tree asks for, GPIO output and interrupts on the 40-pin header, an
-    EEPROM on I2C1 and a flash on SPI0, a drive
-    on one USB controller as the root file system and a keyboard on the other,
-    frames both ways over Ethernet, and UART0 as the console and as a
-    terminal"""
+    EEPROM on I2C1, a flash on SPI0 and an SD card on SDIO0, the ADC, the fan
+    on PWM1, a drive on one USB controller as the root file system and a
+    keyboard on the other, frames both ways over Ethernet, and UART0 as the
+    console and as a terminal"""
 
     def make_root(self, path):
         root = path.parent / "root"
-        for name in ("dev", "debug"):
+        for name in ("dev", "debug", "sys"):
             (root / name).mkdir(parents=True)
         shutil.copy(RP1_INIT, root / "init")
         copy_modules(RP1_MODULES, root)
@@ -563,34 +570,49 @@ class Rp1Test(unittest.TestCase):
         subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(root), str(path)],
                        check=True)
 
-    def press_a(self, path):
-        """Press and release A, through the QMP socket at @path."""
+    def qmp(self, path, *commands):
+        """Run @commands through the QMP socket at @path; the last's result"""
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(TIMEOUT)
             sock.connect(str(path))
             with sock.makefile("rw") as qmp:
                 qmp.readline()
-                for command in (
-                        {"execute": "qmp_capabilities"},
-                        {"execute": "send-key", "arguments": {
-                            "keys": [{"type": "qcode", "data": "a"}]}}):
-                    qmp.write(json.dumps(command) + "\n")
+                for command, arguments in (("qmp_capabilities", {}),
+                                           *commands):
+                    qmp.write(json.dumps({"execute": command,
+                                          "arguments": arguments}) + "\n")
                     qmp.flush()
-                    self.assertIn("return", json.loads(qmp.readline()))
+                    reply = json.loads(qmp.readline())
+                    self.assertIn("return", reply)
+        return reply["return"]
+
+    def press_a(self, path):
+        """Look at the fan's signal, then press and release A"""
+        self.assertAlmostEqual(
+            self.qmp(path, ("qom-get", {"path": "/machine/rp1/pwm[1]",
+                                        "property": "duty3"})),
+            RP1_FAN_DUTY, delta=1000)
+        self.qmp(path, ("send-key",
+                        {"keys": [{"type": "qcode", "data": "a"}]}))
 
     def test_devices(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         dtb = tmp / "rp1.dtb"
         shutil.copy(FIRMWARE_DTB, dtb)
-        for node in ("serial@30000", "i2c@74000", "spi@50000"):
+        for node in ("serial@30000", "i2c@74000", "spi@50000", "pwm@9c000",
+                     "mmc@180000", "sdio_clk0@b0004"):
             subprocess.run(["fdtput", "-t", "s", str(dtb),
                             f"{RP1_NODE}/{node}", "status", "okay"],
                            check=True)
+        subprocess.run(["fdtput", "-t", "s", str(dtb), "/cooling_fan",
+                        "status", "okay"], check=True)
         eeprom = tmp / "eeprom.img"
         eeprom.write_bytes(RP1_EEPROM_TEXT.ljust(RP1_EEPROM_SIZE, b"\xff"))
         flash = tmp / "flash.img"
         flash.write_bytes(b"\xff" * RP1_FLASH_SIZE)
+        card = tmp / "card.img"
+        card.write_bytes(RP1_CARD_SECTOR.ljust(RP1_CARD_SIZE, b"\0"))
         root, qmp = tmp / "root.img", tmp / "qmp"
         self.make_root(root)
         echo = EthEcho(self, "rp1")
@@ -602,6 +624,10 @@ class Rp1Test(unittest.TestCase):
                            f"rom-size={RP1_EEPROM_SIZE},drive=eeprom",
                 "-drive", f"if=none,id=flash,file={flash},format=raw",
                 "-device", "w25q80bl,bus=rp1-spi0,cs=0,drive=flash",
+                "-drive", f"if=none,id=card,file={card},format=raw",
+                "-device", "sd-card,bus=rp1-sdio0,drive=card",
+                "-global", "bcm2711-avs-monitor.temperature="
+                           f"{RP1_SOC_TEMPERATURE}",
                 "-device", "usb-kbd,bus=usb-bus.0",
                 "-drive", f"if=none,id=root,file={root},format=raw",
                 "-device", "usb-storage,bus=usb-bus.1,drive=root",
@@ -633,6 +659,13 @@ class Rp1Test(unittest.TestCase):
         self.assertIn("rp1: the flash works", out)
         self.assertEqual(flash.read_bytes()[:len(RP1_FLASH_PAGE)],
                          RP1_FLASH_PAGE)
+        # The ADC resolves half a degree; its inputs are at 0 V
+        self.assertRegex(out, r"rp1: temp1_input 2(4[5-9]|5[0-5])\d\d\b")
+        for i in (1, 4):
+            self.assertRegex(out, rf"rp1: in{i}_input 0\b")
+        self.assertIn("rp1: the fan runs", out)
+        self.assertIn("rp1: the SD card works", out)
+        self.assertEqual(card.read_bytes()[:1024], 2 * RP1_CARD_SECTOR)
         written = subprocess.run(["debugfs", "-R", "cat /written", str(root)],
                                  capture_output=True, check=True)
         self.assertEqual(written.stdout, b"raspi5b rp1 wrote this\n")

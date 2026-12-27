@@ -136,6 +136,41 @@ P34).
 The controller drives a chip select only while it has frames to send, so
 Linux drives the pins as GPIOs instead (`cs-gpios`).
 
+## ADC
+
+At `0x0c_8000`, with the atomic aliases: 12 bits, 500 kS/s, four of the
+chip's pins and, on channel 4, a temperature sensor: 0.706 V at 27 °C, less
+1.721 mV for each degree more, by Linux's `rp1-adc`. The datasheet has no
+registers for it. Those Linux uses are the RP2040's (its datasheet's
+section 4.9), so the model takes the rest from there (PLAN.md P35). The
+reference is the board's 3.3 V.
+
+## PWM
+
+PWM0 at `0x09_8000` and PWM1 at `0x09_c000`, with the atomic aliases, four
+channels each. A write of `SET_UPDATE` puts the channels' enables, `CTRL`,
+phases and the common range in force together; a channel's own range and
+duty cycle need none. PWM1's channel 3 drives the fan, inverted. RP1's
+firmware measures the fan's speed and leaves it in that block's
+`CHAN2_PHASE` (`0x3c`), where Linux's `pwm-fan` reads it (`rpm-regmap`).
+
+## SDIO
+
+Two Synopsys DesignWare MSHC v1.70a, SD Host Controller 4.20, at
+`0x18_0000` and `0x18_4000`, without the atomic aliases: four data lines,
+SDMA, ADMA2 and ADMA3, DDR50 the fastest mode, no command queueing or card
+detect. SDIO0 is GPIO 22–27. Each has a configuration block, at `0x0b_0000`
+and `0x0b_4000`, with the generator of its card clock from offset 4, which
+the datasheet leaves out and Linux's `clk-rp1-sdio.c` defines (PLAN.md P36).
+
+## Without a model
+
+The mailbox at `0x00_8000` leads to the firmware on RP1's own processors:
+Linux's `rp1-mailbox` and `rp1-firmware` ask it for the PIO, whose client is
+`rp1-pio`. Without that firmware there is nobody to answer, so the machine
+disables their nodes. I²S, audio, the video blocks (CSI, DSI, DPI, VEC), the
+PIO and the DMA controller have none either.
+
 ## Ethernet
 
 A Cadence GEM_GXL 1p09 at `0x10_0000`, without the atomic aliases, whose

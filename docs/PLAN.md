@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.9):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.9, WS7.11):
 
 | Area | State |
 | --- | --- |
@@ -1899,7 +1899,7 @@ The container everything in WS7.3–7.11 plugs into.
 **Design**
 * `MemoryRegion` `bar1` (4 MiB) with sub-devices added at their
   datasheet offsets; unmodelled blocks are T0 placeholders inside it, so
-  `-d unimp` names them (`rp1.pwm0`, ...).
+  `-d unimp` names them (`rp1.i2s0`, ...).
 * Interrupt router: sub-device `qemu_irq` outputs → the 61 RP1 interrupt
   lines (numbering from Linux's `include/dt-bindings/mfd/rp1.h`, listed in
   [hardware/rp1.md](hardware/rp1.md)) → `MSIX_CFG` logic (WS7.1).
@@ -2104,6 +2104,18 @@ ADC and temperature sensor at `0xc8000` (T2, settable value), PWM0/1 at
 (`rp1-dwcmshc` via `TYPE_SYSBUS_SDHCI`), I²S0–2 (T1), CSI/DSI/DPI/VEC
 (T0), PIO at `0x178000` (T0; a PIO state-machine model is a separate
 project).
+
+*WS7.11 delivered (in M5):* `rp1_adc.c`, `rp1_pwm.c` and `rp1_sdio.c`. The
+ADC measures its `temperature` and `input0` to `input3` properties and has
+free-running conversions, the FIFO and its interrupt; the PWMs give their
+outputs' duty cycles as properties; the SD hosts are QEMU's SDHCI on buses
+`rp1-sdio0` and `rp1-sdio1`, with their clock generators. `/rp1/adc/*`,
+`/rp1/pwm` and `/rp1/sdio` test them; in `Rp1Test` Linux reads the ADC, runs
+the fan by the SoC's temperature and reads and writes a card. Deviations:
+the mailbox stays a placeholder, since what answers it is the firmware on
+RP1's processors, which is not modelled, and so does I²S, which would only
+have been registers without the DMA controller to feed it; the PWMs'
+counters do not run.
 
 #### WS7.12 RP1 integration (S)
 Board wiring (`serial_hd` map, MAC address, HAT EEPROM), upstream and
@@ -2351,3 +2363,5 @@ pin them check the model against itself, not against silicon.
 | P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, partial store and forward or time stamp unit (the datasheet says there is one) | `overlay/hw/misc/rp1.c` | — | WS0.4 |
 | P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |

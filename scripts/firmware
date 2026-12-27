@@ -54,10 +54,13 @@ DTB_SHA256=a5165cb562035f479ea9f5a81cedf7b6596ea32a0598608c4dc3b77ada909c60
 RPI_MODULES_URL=https://raw.githubusercontent.com/raspberrypi/firmware/$RPI_FIRMWARE_TAG/modules/6.18.50-v8-16k%2B/kernel/drivers
 RPI_MODULES=(
     net/ethernet/intel/igb/igb.ko.xz:cbedf99c086598829f143987aaea985f58955fc3911edf9f01cc243e93f19a7c
+    hwmon/pwm-fan.ko.xz:86d8e63487cb22e3ee11b5011f1ad2b3ebc04b0ad339b054f18bc1b8988d64e1
+    hwmon/rp1-adc.ko.xz:2f89a3e83d966992f613cb2362bc9998d61d111a4aa2d930a4fdda94f34e95a9
     i2c/algos/i2c-algo-bit.ko.xz:ee793aca106c27d542401714761ff56b0384f3e5aabd99b38438ef94f5bd6299
     i2c/busses/i2c-designware-core.ko.xz:0736d815b747bd1c7c2ca31f1562b61abc54a3e768e6e36c02292b59bde1bf35
     i2c/busses/i2c-designware-platform.ko.xz:ec237cd75ad13fb176e573fff1ab8c8b0675fa8633ebf7eed57c61e53a139bef
     i2c/i2c-dev.ko.xz:b4f7b91a47632b7666df9eac04b9a61afd75b0c9d3c547b8d0b2f1c588f93add
+    mmc/host/sdhci-of-dwcmshc.ko.xz:2479ee4c7958f5b9b177352e9140ec5d4b81cde3c2db81b5821c88e17ede9f28
     spi/spi-dw.ko.xz:91acdc21f820d37b0e9533e8f514beb929c366c0aa7cae811fc212321ad15f8d
     spi/spi-dw-mmio.ko.xz:28fa44d5ffc5131aa034a600939d1c1fa3ea90672a8a13569bc245f29f70f621
     spi/spidev.ko.xz:06dd4fe8cbfece7f66ff80b85c9cc217e7f170fd684f1fb2c5a0ee8fbafadea3

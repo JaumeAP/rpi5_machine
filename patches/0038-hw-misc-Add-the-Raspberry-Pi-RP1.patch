@@ -5,17 +5,19 @@ Subject: [PATCH] hw/misc: Add the Raspberry Pi RP1
 
 The RP1 of a Raspberry Pi 5 is a PCI Express endpoint with the 40-pin
 header, the Ethernet MAC and the USB host controllers behind it. Build
-its model and its test, trace its interrupts and registers, and select
+its models and its test, trace its interrupts and registers, and select
 it for the raspi5b machine, which has one on PCIe2.
 ---
- hw/arm/Kconfig          | 1 +
- hw/gpio/meson.build     | 1 +
- hw/gpio/trace-events    | 5 +++++
- hw/misc/Kconfig         | 9 +++++++++
- hw/misc/meson.build     | 1 +
- hw/misc/trace-events    | 9 +++++++++
- tests/qtest/meson.build | 2 +-
- 7 files changed, 27 insertions(+), 1 deletion(-)
+ hw/arm/Kconfig          |  1 +
+ hw/gpio/meson.build     |  1 +
+ hw/gpio/trace-events    |  5 +++++
+ hw/misc/Kconfig         | 11 +++++++++++
+ hw/misc/meson.build     |  1 +
+ hw/misc/trace-events    | 18 ++++++++++++++++++
+ hw/sd/meson.build       |  1 +
+ hw/sd/trace-events      |  4 ++++
+ tests/qtest/meson.build |  2 +-
+ 9 files changed, 43 insertions(+), 1 deletion(-)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index b3ea696a..4cc8d83a 100644
@@ -52,10 +54,10 @@ index 71564ffd..82cf5972 100644
 +rp1_gpio_write(const char *block, uint64_t offset, uint64_t value) "%s: [0x%05" PRIx64 "] <- 0x%08" PRIx64
 +rp1_gpio_pin(unsigned pin, bool level) "GPIO%u level %d"
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index dfc57a9b..b265f9ab 100644
+index dfc57a9b..d4135d97 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -346,3 +346,12 @@ config BCM2838_THERMAL
+@@ -346,3 +346,14 @@ config BCM2838_THERMAL
  
  config BRCMSTB_RESET
      bool
@@ -65,32 +67,43 @@ index dfc57a9b..b265f9ab 100644
 +    depends on PCI_EXPRESS && MSI_NONBROKEN
 +    select CADENCE
 +    select DESIGNWARE_I2C
++    select DW_APB_SSI
 +    select PL011
++    select SDHCI
 +    select UNIMP
 +    select USB_DWC3
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 1d3ca178..e913482f 100644
+index 1d3ca178..94fffc9d 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
 @@ -102,6 +102,7 @@ system_ss.add(when: 'CONFIG_BCM2835_THERMAL', if_true: files('bcm2835_thermal.c'
  system_ss.add(when: 'CONFIG_BCM2838_RNG200', if_true: files('bcm2838_rng200.c'))
  system_ss.add(when: 'CONFIG_BCM2838_THERMAL', if_true: files('bcm2838_thermal.c'))
  system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
-+system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_clocks.c'))
++system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_pwm.c'))
  system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
  system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
  system_ss.add(when: 'CONFIG_XLNX_ZYNQ_DDRC', if_true: files('xlnx-zynq-ddrc.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index 48ce7c52..ec8b2f87 100644
+index 48ce7c52..a7a67a99 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -426,6 +426,15 @@ brcmstb_reset_write(uint64_t offset, uint64_t value) "[0x%02" PRIx64 "] <- 0x%08
+@@ -426,6 +426,24 @@ brcmstb_reset_write(uint64_t offset, uint64_t value) "[0x%02" PRIx64 "] <- 0x%08
  brcmstb_rescal_read(uint64_t offset, uint32_t value) "[0x%02" PRIx64 "] -> 0x%08" PRIx32
  brcmstb_rescal_write(uint64_t offset, uint64_t value) "[0x%02" PRIx64 "] <- 0x%08" PRIx64
  
++# rp1_adc.c
++rp1_adc_read(uint64_t offset, uint32_t value) "[0x%04" PRIx64 "] -> 0x%08" PRIx32
++rp1_adc_write(uint64_t offset, uint64_t value) "[0x%04" PRIx64 "] <- 0x%08" PRIx64
++
 +# rp1_clocks.c
 +rp1_clocks_read(uint64_t offset, uint32_t value) "[0x%05" PRIx64 "] -> 0x%08" PRIx32
 +rp1_clocks_write(uint64_t offset, uint64_t value) "[0x%05" PRIx64 "] <- 0x%08" PRIx64
++
++# rp1_pwm.c
++rp1_pwm_read(const char *id, uint64_t offset, uint32_t value) "%s: [0x%04" PRIx64 "] -> 0x%08" PRIx32
++rp1_pwm_write(const char *id, uint64_t offset, uint64_t value) "%s: [0x%04" PRIx64 "] <- 0x%08" PRIx64
++rp1_pwm_update(const char *id, unsigned channel, uint32_t ppm) "%s: channel %u high %" PRIu32 " ppm of the time"
 +
 +# rp1.c
 +rp1_msix(unsigned vector) "vector %u"
@@ -100,6 +113,27 @@ index 48ce7c52..ec8b2f87 100644
  # virt_ctrl.c
  virt_ctrl_read(void *dev, unsigned int addr, unsigned int size, uint64_t value) "ctrl: %p reg: 0x%02x size: %d value: 0x%"PRIx64
  virt_ctrl_write(void *dev, unsigned int addr, unsigned int size, uint64_t value) "ctrl: %p reg: 0x%02x size: %d value: 0x%"PRIx64
+diff --git a/hw/sd/meson.build b/hw/sd/meson.build
+index abb7e4f8..388011c9 100644
+--- a/hw/sd/meson.build
++++ b/hw/sd/meson.build
+@@ -12,3 +12,4 @@ system_ss.add(when: 'CONFIG_ALLWINNER_H3', if_true: files('allwinner-sdhost.c'))
+ system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files('npcm7xx_sdhci.c'))
+ system_ss.add(when: 'CONFIG_CADENCE_SDHCI', if_true: files('cadence_sdhci.c'))
+ system_ss.add(when: 'CONFIG_AXIADO_SDHCI', if_true: files('axiado_sdhci.c'))
++system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1_sdio.c'))
+diff --git a/hw/sd/trace-events b/hw/sd/trace-events
+index bacd16bd..c90e4eb1 100644
+--- a/hw/sd/trace-events
++++ b/hw/sd/trace-events
+@@ -80,3 +80,7 @@ bcm2712_sdhci_cfg_write(const char *id, uint64_t offset, uint64_t value) "%s: of
+ # aspeed_sdhci.c
+ aspeed_sdhci_read(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " size %u: 0x%" PRIx64
+ aspeed_sdhci_write(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " size %u: 0x%" PRIx64
++
++# rp1_sdio.c
++rp1_sdio_cfg_read(const char *id, uint64_t offset, uint32_t value) "%s: [0x%04" PRIx64 "] -> 0x%08" PRIx32
++rp1_sdio_cfg_write(const char *id, uint64_t offset, uint64_t value) "%s: [0x%04" PRIx64 "] <- 0x%08" PRIx64
 diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
 index 5e262a1c..314df372 100644
 --- a/tests/qtest/meson.build

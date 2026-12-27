@@ -9,9 +9,9 @@
  * It uses the RP1's devices as programs do, through the kernel's drivers:
  * it reports the rates the common clock framework gives the clocks, drives
  * a header pin and waits for edges on another through the GPIO character
- * device, reads and writes an EEPROM on I2C1 and a flash on SPI0, writes a file to
- * the drive, waits for a key of the USB keyboard,
- * exchanges Ethernet frames with the test (net.h) and answers a line typed at
+ * device, reads and writes an EEPROM on I2C1, a flash on SPI0 and an SD card
+ * on SDIO0, reads the ADC, waits for the kernel to turn the fan on, writes a
+ * file to the drive, waits for a key of the USB keyboard, exchanges Ethernet frames with the test (net.h) and answers a line typed at
  * UART0. It reports each step through the kernel log, which reaches the
  * console, and powers off.
  */
@@ -121,6 +121,16 @@ struct spi_ioc_transfer {
 #define FLASH_READ          0x03
 #define FLASH_PAGE          256
 
+/* In sysfs, a hwmon device's directory: the digit is its number */
+#define HWMON               "/sys/class/hwmon/hwmon0/"
+#define HWMON_DIGIT         (sizeof(HWMON) - 3)
+/* The fan's speed the device tree gives for 60 to 67.5 degrees C, of 255 */
+#define FAN_SPEED           "125\n"
+
+/* The card's first sector has the text, and the second is to have a copy */
+#define SD_TEXT             "raspi5b rp1 card"
+#define SD_SECTOR           512
+
 #define UART                "/dev/ttyAMA0"
 #define PING                "raspi5b rp1 ping"
 
@@ -138,6 +148,9 @@ static const char *const modules[] = {
     "/lib/modules/spi-dw.ko",
     "/lib/modules/spi-dw-mmio.ko",
     "/lib/modules/spidev.ko",
+    "/lib/modules/rp1-adc.ko",
+    "/lib/modules/pwm-fan.ko",
+    "/lib/modules/sdhci-of-dwcmshc.ko",
 };
 
 static const char *const clocks[] = {
@@ -339,6 +352,104 @@ static void check_spi(void)
     say("the flash works", "");
 }
 
+/* Copy @from to @to, and return the end of the copy */
+static char *copy(char *to, const char *from)
+{
+    while ((*to = *from++)) {
+        to++;
+    }
+    return to;
+}
+
+/* Put the path of @file of the hwmon device called @name, a line, in @path */
+static void find_hwmon(const char *name, const char *file, char *path)
+{
+    static char buf[64];
+    int fd;
+
+    for (char digit = '0'; digit <= '9'; digit++) {
+        copy(copy(path, HWMON), "name");
+        path[HWMON_DIGIT] = digit;
+        fd = open_file(path, O_RDONLY);
+        if (fd < 0) {
+            continue;
+        }
+        syscall(SYS_close, fd, 0, 0, 0);
+        read_file(path, buf, sizeof(buf));
+        if (starts_with(buf, name)) {
+            copy(path + sizeof(HWMON) - 1, file);
+            return;
+        }
+    }
+    fail(name);
+}
+
+/* The chip's temperature and the voltages of the first and last input */
+static void check_adc(void)
+{
+    static const char *const files[] = {
+        "temp1_input", "in1_input", "in4_input",
+    };
+    static char path[64], buf[32], message[64];
+
+    for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        find_hwmon("rp1_adc\n", files[i], path);
+        read_file(path, buf, sizeof(buf));
+        copy(copy(copy(message, files[i]), " "), buf);
+        say(message, "");
+    }
+}
+
+/* At the SoC's temperature, which the test sets, the kernel runs the fan */
+static void check_fan(void)
+{
+    static char path[64], buf[32];
+
+    find_hwmon("pwmfan\n", "pwm1", path);
+    for (int i = 0; i < 100; i++) {
+        read_file(path, buf, sizeof(buf));
+        if (starts_with(buf, FAN_SPEED)) {
+            say("the fan runs", "");
+            return;
+        }
+        sleep_ms(100);
+    }
+    fail(path);
+}
+
+static void check_sd(void)
+{
+    static u8 sector[SD_SECTOR], copied[SD_SECTOR];
+    static char path[] = "/dev/mmcblk0";
+    int fd = -1;
+
+    /* The kernel looks for a card in the background */
+    for (int i = 0; fd < 0 && i < 100; i++) {
+        for (char digit = '0'; fd < 0 && digit <= '9'; digit++) {
+            path[sizeof(path) - 2] = digit;
+            fd = open_file(path, O_RDWR);
+        }
+        if (fd < 0) {
+            sleep_ms(100);
+        }
+    }
+    if (fd < 0) {
+        fail("no SD card");
+    }
+    if (syscall(SYS_pread64, fd, sector, SD_SECTOR, 0) != SD_SECTOR ||
+        !starts_with((char *)sector, SD_TEXT)) {
+        fail("SD card read");
+    }
+    if (syscall(SYS_pwrite64, fd, sector, SD_SECTOR, SD_SECTOR) != SD_SECTOR ||
+        syscall(SYS_fsync, fd, 0, 0, 0) ||
+        syscall(SYS_pread64, fd, copied, SD_SECTOR, SD_SECTOR) != SD_SECTOR ||
+        !starts_with((char *)copied, SD_TEXT)) {
+        fail("SD card write");
+    }
+    syscall(SYS_close, fd, 0, 0, 0);
+    say("the SD card works at ", path);
+}
+
 /* The root file system is on the USB drive, where the test left the file */
 static void check_usb_drive(void)
 {
@@ -420,6 +531,10 @@ void init_main(void)
     }
     check_i2c();
     check_spi();
+    mount("sysfs", "/sys", "sysfs");
+    check_adc();
+    check_fan();
+    check_sd();
     check_usb_drive();
     check_usb_keyboard();
     net_ping("macb");
