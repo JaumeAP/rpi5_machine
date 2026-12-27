@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/usb/hcd-dwc3: Set up the event ring as ERSTBA's low half
+ is written
+
+An xHCI driver writes the two halves of the 64-bit registers low half
+first, so the model reads the event ring segment table when the high half
+of ERSTBA is written. A DWC3 reads it when the low half is, and works only
+with drivers that write the high half first, or all 64 bits at once. Linux
+now does the former for every DWC3 (XHCI_WRITE_64_HI_LO).
+
+The model then took the table's address from the new high half and the old
+low one, so no event reached Linux and it saw no USB device. Add a flag for
+the DWC3's order. A 64-bit write works with either order, as it does on the
+hardware.
+---
+ hw/usb/hcd-dwc3.c |  1 +
+ hw/usb/hcd-xhci.c | 43 ++++++++++++++++++++++++++++++++++++-------
+ hw/usb/hcd-xhci.h |  2 ++
+ 3 files changed, 39 insertions(+), 7 deletions(-)
+
+diff --git a/hw/usb/hcd-dwc3.c b/hw/usb/hcd-dwc3.c
+index 785732fc..f87dd9e7 100644
+--- a/hw/usb/hcd-dwc3.c
++++ b/hw/usb/hcd-dwc3.c
+@@ -646,6 +646,7 @@ static void usb_dwc3_init(Object *obj)
+     object_initialize_child(obj, "dwc3-xhci", &s->sysbus_xhci,
+                             TYPE_XHCI_SYSBUS);
+     qdev_alias_all_properties(DEVICE(&s->sysbus_xhci), obj);
++    xhci_set_flag(&s->sysbus_xhci.xhci, XHCI_FLAG_ERSTBA_LOW_LAST);
+ 
+     s->cfg.mode = HOST_MODE;
+ }
+diff --git a/hw/usb/hcd-xhci.c b/hw/usb/hcd-xhci.c
+index 758a3dc4..adbbdb0a 100644
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -3049,10 +3049,8 @@ static void xhci_oper_write(void *ptr, hwaddr reg,
+     }
+ }
+ 
+-static uint64_t xhci_runtime_read(void *ptr, hwaddr reg,
+-                                  unsigned size)
++static uint32_t xhci_runtime_readl(XHCIState *xhci, hwaddr reg)
+ {
+-    XHCIState *xhci = ptr;
+     uint32_t ret = 0;
+ 
+     if (reg < 0x20) {
+@@ -3103,10 +3101,8 @@ out_trace:
+     return ret;
+ }
+ 
+-static void xhci_runtime_write(void *ptr, hwaddr reg,
+-                               uint64_t val, unsigned size)
++static void xhci_runtime_writel(XHCIState *xhci, hwaddr reg, uint32_t val)
+ {
+-    XHCIState *xhci = ptr;
+     XHCIInterrupter *intr;
+     int v;
+ 
+@@ -3147,10 +3143,15 @@ static void xhci_runtime_write(void *ptr, hwaddr reg,
+         } else {
+             intr->erstba_low = val & 0xffffffc0;
+         }
++        if (xhci_get_flag(xhci, XHCI_FLAG_ERSTBA_LOW_LAST)) {
++            xhci_er_reset(xhci, v);
++        }
+         break;
+     case 0x14: /* ERSTBA high */
+         intr->erstba_high = val;
+-        xhci_er_reset(xhci, v);
++        if (!xhci_get_flag(xhci, XHCI_FLAG_ERSTBA_LOW_LAST)) {
++            xhci_er_reset(xhci, v);
++        }
+         break;
+     case 0x18: /* ERDP low */
+         if (val & ERDP_EHB) {
+@@ -3175,6 +3176,32 @@ static void xhci_runtime_write(void *ptr, hwaddr reg,
+     }
+ }
+ 
++static uint64_t xhci_runtime_read(void *ptr, hwaddr reg, unsigned size)
++{
++    uint64_t ret = xhci_runtime_readl(ptr, reg);
++
++    if (size == 8) {
++        ret |= (uint64_t)xhci_runtime_readl(ptr, reg + 4) << 32;
++    }
++    return ret;
++}
++
++/* The half that takes effect goes last */
++static void xhci_runtime_write(void *ptr, hwaddr reg, uint64_t val,
++                               unsigned size)
++{
++    XHCIState *xhci = ptr;
++    bool low_last = xhci_get_flag(xhci, XHCI_FLAG_ERSTBA_LOW_LAST);
++
++    if (size == 8 && low_last) {
++        xhci_runtime_writel(xhci, reg + 4, val >> 32);
++    }
++    xhci_runtime_writel(xhci, reg, val);
++    if (size == 8 && !low_last) {
++        xhci_runtime_writel(xhci, reg + 4, val >> 32);
++    }
++}
++
+ static uint64_t xhci_doorbell_read(void *ptr, hwaddr reg,
+                                    unsigned size)
+ {
+@@ -3256,6 +3283,8 @@ static const MemoryRegionOps xhci_runtime_ops = {
+     .write = xhci_runtime_write,
+     .valid.min_access_size = 4,
+     .valid.max_access_size = sizeof(dma_addr_t),
++    .impl.min_access_size = 4,
++    .impl.max_access_size = 8,
+     .endianness = DEVICE_LITTLE_ENDIAN,
+ };
+ 
+diff --git a/hw/usb/hcd-xhci.h b/hw/usb/hcd-xhci.h
+index 5cb9e06d..46ef7127 100644
+--- a/hw/usb/hcd-xhci.h
++++ b/hw/usb/hcd-xhci.h
+@@ -37,6 +37,8 @@ typedef struct XHCIEPContext XHCIEPContext;
+ 
+ enum xhci_flags {
+     XHCI_FLAG_ENABLE_STREAMS = 1,
++    /* Writing ERSTBA's low half, not its high one, sets up the event ring */
++    XHCI_FLAG_ERSTBA_LOW_LAST,
+ };
+ 
+ typedef enum TRBType {

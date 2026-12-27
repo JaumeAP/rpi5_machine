@@ -15,6 +15,7 @@
 #include "hw/misc/rp1_clocks.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
+#include "hw/usb/hcd-dwc3.h"
 #include "qom/object.h"
 #include "qemu/units.h"
 
@@ -26,6 +27,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_NUM_MSIX_CFG        64
 
 #define RP1_NUM_UARTS           6
+#define RP1_NUM_USB             2
 
 #define RP1_BAR_MSIX            0
 #define RP1_BAR_PERIPH          1
@@ -63,6 +65,7 @@ struct RP1State {
     RP1GpioState gpio;
     PL011State uart[RP1_NUM_UARTS];
     CadenceGEMState gem;
+    USBDWC3 usb[RP1_NUM_USB];
 
     uint32_t control;               /* PCIE_CFG CONTROL */
     uint32_t msix_cfg[RP1_NUM_MSIX_CFG];

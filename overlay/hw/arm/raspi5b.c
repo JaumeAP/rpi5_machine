@@ -309,7 +309,6 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "raspberrypi,rp1-adc",
     "raspberrypi,rp1-pio",
     "snps,axi-dma-1.01a",
-    "snps,dwc3",
     /*
      * Behind modelled devices: the Bluetooth radio on UARTA, the Wi-Fi
      * radio on SDIO2

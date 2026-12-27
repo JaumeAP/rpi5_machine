@@ -132,5 +132,20 @@ address 1. RP1's GPIO 32 resets it, active low.
 unit's count) is documented in section 7.1. No Linux driver uses it, and it
 has no model.
 
+## USB
+
+Two Synopsys DWC3 host controllers (v3.30b) at `0x20_0000` and `0x30_0000`,
+xHCI with the DWC3's own registers from `0xc100`. Each has a SuperSpeed bus
+instance and two USB 2.0 ones for a USB 3.0 socket and a USB 2.0 one, 64
+device slots and four interrupters, whose interrupts are RP1's only
+edge-triggered ones. There is no device mode.
+
+A DWC3 reads an event ring's segment table as the low half of `ERSTBA` is
+written, so a driver writes the high half first or both at once
+([linux-usb, June 2024](https://lkml.rescloud.iu.edu/2406.1/01194.html)).
+
+`usbhost0_cfg` and `usbhost1_cfg` at `0x16_0000` and `0x16_4000` have no
+model.
+
 The offsets of the peripherals in BAR1 are in [bcm2712.md](bcm2712.md) and,
 complete, in the `rp1_unimp[]` table of `overlay/hw/misc/rp1.c`.

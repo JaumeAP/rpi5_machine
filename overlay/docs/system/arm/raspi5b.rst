@@ -140,6 +140,8 @@ Implemented devices
   them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
 * The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
   see `Ethernet`_
+* The RP1's two USB host controllers, DWC3s, each with a USB 3.0 port and a
+  USB 2.0 one; see `USB`_
 * 1, 2, 4, 8 or 16 GiB of RAM at physical address 0 (``-m``; default 2 GiB)
 
 Every other block of the BCM2712 memory map is an ``unimplemented-device``
@@ -149,7 +151,7 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: USB, I2C, SPI and more
+* The RP1's other peripherals: I2C, SPI and more
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -308,6 +310,22 @@ puts in the device tree and on the command line. The MAC has no IEEE 1588
 time stamp unit, which Linux reports, and of the PHY only the registers
 IEEE 802.3 defines are modelled: the link is always 1 Gb/s, full duplex,
 without Energy Efficient Ethernet.
+
+USB
+---
+
+The RP1's controllers have the buses ``usb-bus.0`` and ``usb-bus.1``, for
+QEMU's USB devices. On each, port 1 takes a device of any speed and port 2
+one of USB 2.0. A keyboard, and a drive to boot the root file system from
+(``root=/dev/sda2 rootwait``)::
+
+    -device usb-kbd,bus=usb-bus.0
+    -drive if=none,id=stick,file=raspios.img,format=raw
+    -device usb-storage,bus=usb-bus.1,port=1,drive=stick
+
+Without ``bus=`` a device goes on either. Drivers have to write the high
+half of an event ring's ``ERSTBA`` before the low half, or both at once, as
+the hardware wants.
 
 Firmware property interface
 ---------------------------

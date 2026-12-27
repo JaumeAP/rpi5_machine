@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/usb/hcd-xhci: Update the interrupt of every interrupter
+
+Only interrupter 0's interrupt followed its IMAN register and USBCMD. The
+other interrupters raise theirs but nothing lowers it, which goes unnoticed
+where it is an MSI. On the system bus each interrupter has a line: once
+raised, it stayed so after the guest cleared IMAN.IP, and an edge-triggered
+input never saw a second interrupt.
+
+Treat them all as interrupter 0. A guest that sets IMAN.IE while IMAN.IP is
+set now also gets the interrupt from the others.
+---
+ hw/usb/hcd-xhci.c | 22 +++++++++++-----------
+ 1 file changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/hw/usb/hcd-xhci.c b/hw/usb/hcd-xhci.c
+index aac7f678..758a3dc4 100644
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -577,16 +577,14 @@ static void xhci_intr_update(XHCIState *xhci, int v)
+ {
+     int level = 0;
+ 
+-    if (v == 0) {
+-        if (xhci->intr[0].iman & IMAN_IP &&
+-            xhci->intr[0].iman & IMAN_IE &&
+-            xhci->usbcmd & USBCMD_INTE) {
+-            level = 1;
+-        }
+-        if (xhci->intr_raise) {
+-            if (xhci->intr_raise(xhci, 0, level)) {
+-                xhci->intr[0].iman &= ~IMAN_IP;
+-            }
++    if (xhci->intr[v].iman & IMAN_IP &&
++        xhci->intr[v].iman & IMAN_IE &&
++        xhci->usbcmd & USBCMD_INTE) {
++        level = 1;
++    }
++    if (xhci->intr_raise) {
++        if (xhci->intr_raise(xhci, v, level)) {
++            xhci->intr[v].iman &= ~IMAN_IP;
+         }
+     }
+     if (xhci->intr_update) {
+@@ -3007,7 +3005,9 @@ static void xhci_oper_write(void *ptr, hwaddr reg,
+         if (val & USBCMD_HCRST) {
+             xhci_reset(DEVICE(xhci));
+         }
+-        xhci_intr_update(xhci, 0);
++        for (int v = 0; v < xhci->numintrs; v++) {
++            xhci_intr_update(xhci, v);
++        }
+         break;
+ 
+     case 0x04: /* USBSTS */

@@ -142,14 +142,17 @@ static inline void hex32(char *out, u32 value)
 
 static int kmsg = -1;
 
-/* A line in the kernel log: PROGRAM ": " @a @b */
+/*
+ * A line in the kernel log: PROGRAM ": " @a @b. Without its newline the
+ * kernel would hold the line back until the next, as one it may continue.
+ */
 static inline void say(const char *a, const char *b)
 {
     static char line[1024];
-    const char *parts[] = { "<5>" PROGRAM ": ", a, b };
+    const char *parts[] = { "<5>" PROGRAM ": ", a, b, "\n" };
     u64 n = 0;
 
-    for (unsigned i = 0; i < 3; i++) {
+    for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
         for (const char *p = parts[i]; *p && n < sizeof(line) - 1; p++) {
             line[n++] = *p;
         }

@@ -7,6 +7,7 @@
 # check-firmware', which builds and fetches the firmware at pinned
 # versions (scripts/firmware) and points FIRMWARE at it; skipped otherwise.
 
+import json
 import lzma
 import os
 import select
@@ -23,7 +24,6 @@ from pathlib import Path
 import fdt
 from test_dtb import FIRMWARE_ARGS
 from test_hello import GUEST, QEMU, TIMEOUT, boot
-from test_rpi5_boot import newc
 from test_suite import DT_MODES, DTS, SUITE, SuiteChecks, run_suite
 
 FIRMWARE = Path(os.environ.get("FIRMWARE", "/nonexistent"))
@@ -81,15 +81,17 @@ PCIE_ROOT_MOUNTED = ("VFS: Mounted root (ext4 filesystem) readonly on "
 ETH_TYPE = b"\x88\xb5"
 ETH_TEST_MAC = bytes.fromhex("525400000001")
 
-# The RP1 test: an initramfs with only an /init (tests/guest/linux/rp1.c),
-# on the firmware's tree with UART0 enabled, as dtparam=uart0 does, which is
-# the console. The rates are those of the tree's assigned-clock-rates, and
-# for clk_uart and pll_sys the RP1's own.
+# The RP1 test: a USB drive whose root file system has the /init
+# (tests/guest/linux/rp1.c), on the firmware's tree with UART0 enabled, as
+# dtparam=uart0 does, which is the console. The rates are those of the
+# tree's assigned-clock-rates, and for clk_uart and pll_sys the RP1's own.
 RP1_INIT = GUEST.with_name("rp1.elf")
 RP1_NODE = "/axi/pcie@1000120000/rp1"
 # The kernel limits how much a program logs, unless told not to
 RP1_MAC = "52:54:00:52:50:31"
-RP1_CMDLINE = "console=ttyAMA0,115200 printk.devkmsg=on"
+RP1_CMDLINE = ("console=ttyAMA0,115200 printk.devkmsg=on root=/dev/sda rw "
+               "rootwait init=/init")
+RP1_ROOT_SIZE = 16 << 20
 RP1_CLOCKS = {
     "pll_sys_core": 1000000000,
     "pll_audio_core": 1536000001,         # its 24-bit fraction rounds
@@ -150,7 +152,8 @@ def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
 
     @script is a list of (expect, send, every) steps: once the output since
     the previous step shows @expect, @send is typed, and typed again every
-    @every seconds, if given, until the next step's @expect shows. The last
+    @every seconds, if given, until the next step's @expect shows. A
+    callable @send is called instead. The last
     step's @expect ends the run. @serials are QEMU's -serial backends, one
     of them the console's.
     """
@@ -175,6 +178,10 @@ def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
                         reached = True
                         break
                     mark, step = len(out), step + 1
+                    if callable(send):
+                        repeat = None
+                        send()
+                        continue
                     repeat = (send.encode(), every) if every else None
                     proc.stdin.write(send.encode())
                     proc.stdin.flush()
@@ -514,10 +521,39 @@ class PcieTest(unittest.TestCase):
 @unittest.skipUnless(QEMU.exists() and RP1_INIT.exists(),
                      "build QEMU and the guests first (make build guest)")
 @unittest.skipUnless(shutil.which("fdtput"), "needs fdtput")
+@unittest.skipUnless(shutil.which("mkfs.ext4"), "needs mkfs.ext4 (e2fsprogs)")
 class Rp1Test(unittest.TestCase):
     """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
-    tree asks for, GPIO output and interrupts on the 40-pin header, frames
-    both ways over Ethernet, and UART0 as the console and as a terminal"""
+    tree asks for, GPIO output and interrupts on the 40-pin header, a drive
+    on one USB controller as the root file system and a keyboard on the other,
+    frames both ways over Ethernet, and UART0 as the console and as a
+    terminal"""
+
+    def make_root(self, path):
+        root = path.parent / "root"
+        for name in ("dev", "debug"):
+            (root / name).mkdir(parents=True)
+        shutil.copy(RP1_INIT, root / "init")
+        (root / "written").write_text("not yet")
+        with open(path, "wb") as f:
+            f.truncate(RP1_ROOT_SIZE)
+        subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(root), str(path)],
+                       check=True)
+
+    def press_a(self, path):
+        """Press and release A, through the QMP socket at @path."""
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(TIMEOUT)
+            sock.connect(str(path))
+            with sock.makefile("rw") as qmp:
+                qmp.readline()
+                for command in (
+                        {"execute": "qmp_capabilities"},
+                        {"execute": "send-key", "arguments": {
+                            "keys": [{"type": "qcode", "data": "a"}]}}):
+                    qmp.write(json.dumps(command) + "\n")
+                    qmp.flush()
+                    self.assertIn("return", json.loads(qmp.readline()))
 
     def test_devices(self):
         tmp = Path(tempfile.mkdtemp())
@@ -527,18 +563,20 @@ class Rp1Test(unittest.TestCase):
         subprocess.run(["fdtput", "-t", "s", str(dtb),
                         f"{RP1_NODE}/serial@30000", "status", "okay"],
                        check=True)
-        initramfs = tmp / "initramfs"
-        initramfs.write_bytes(newc({
-            "dev": None, "debug": None,
-            "init": (0o100755, RP1_INIT.read_bytes())}))
+        root, qmp = tmp / "root.img", tmp / "qmp"
+        self.make_root(root)
         echo = EthEcho(self, "rp1")
         args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
-                "-dtb", str(dtb), "-initrd", str(initramfs),
-                "-append", RP1_CMDLINE,
+                "-dtb", str(dtb), "-append", RP1_CMDLINE,
+                "-qmp", f"unix:{qmp},server=on,wait=off",
+                "-device", "usb-kbd,bus=usb-bus.0",
+                "-drive", f"if=none,id=root,file={root},format=raw",
+                "-device", "usb-storage,bus=usb-bus.1,drive=root",
                 "-netdev", echo.netdev(),
                 "-net", f"nic,netdev=net0,macaddr={RP1_MAC}"]
         reached, out = converse(
-            args, [("rp1: waiting for a line", "raspi5b rp1 ping\n", None),
+            args, [("rp1: waiting for a key", lambda: self.press_a(qmp), None),
+                   ("rp1: waiting for a line", "raspi5b rp1 ping\n", None),
                    ("rp1: powering off", None, None)],
             serials=("null", "null", "stdio"))
         self.assertTrue(reached, out)
@@ -548,8 +586,19 @@ class Rp1Test(unittest.TestCase):
             self.assertRegex(out, rf"rp1: {clock} {rate}\b")
         self.assertIn("rp1: GPIO output works", out)
         self.assertIn("rp1: GPIO interrupts work", out)
+        for hcd in (0, 1):
+            self.assertRegex(out, rf"xhci-hcd xhci-hcd.{hcd}: "
+                                  r"xHCI Host Controller")
+        self.assertIn("new SuperSpeed USB device number 2 using xhci-hcd", out)
+        self.assertIn("VFS: Mounted root (ext4 filesystem) on device 8:0.",
+                      out)
+        self.assertIn("rp1: the USB keyboard works", out)
+        written = subprocess.run(["debugfs", "-R", "cat /written", str(root)],
+                                 capture_output=True, check=True)
+        self.assertEqual(written.stdout, b"raspi5b rp1 wrote this\n")
         self.assertRegex(out, r"macb 1f00100000.ethernet eth0: Cadence GEM "
-                              rf"rev 0x00070109 at 0x1f00100000 .*\({RP1_MAC}\)")
+                              r"rev 0x00070109 at 0x1f00100000 .*"
+                              rf"\({RP1_MAC}\)")
         self.assertRegex(out, r"PHY \[1f00100000.ethernet-ffffffff:01\] "
                               r"driver \[Broadcom BCM54213PE\]")
         self.assertIn("eth0: Link is Up - 1Gbps/Full", out)

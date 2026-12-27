@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.5 and WS7.8):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.5, WS7.8 and WS7.9):
 
 | Area | State |
 | --- | --- |
@@ -2064,6 +2064,15 @@ Two `usb_dwc3` (xHCI) instances at `0x200000` and `0x300000` (`snps,dwc3`),
 edge interrupts 31 and 36, DMA through RP1's outbound view.
 **Done when:** `usb-kbd` and `usb-storage` on each controller work in
 Linux; a functional test boots from USB mass storage.
+
+*WS7.9 delivered (in M5):* two `usb_dwc3`, each with two USB 2.0 ports, a
+SuperSpeed one, 64 slots and four interrupters. Two fixes to QEMU: patch
+0041 lets the interrupts of interrupters other than 0 fall, which RP1's edge
+detection needs, and patch 0042 sets up the event ring in the DWC3's order,
+without which Linux finds no USB device. `/rp1/usb/*` run commands and
+control transfers with both interrupters; `Rp1Test` has its root file system
+on a USB drive on one controller, writes to it, and reads a key from a
+keyboard on the other.
 
 #### WS7.10 RP1 DMA (M, deferrable)
 `snps,axi-dma-1.01a` at `0x188000`: needed only for DMA-driven

@@ -1,6 +1,6 @@
 /*
- * rp1: the /init with which the RP1 test boots Raspberry Pi OS's kernel,
- * from an initramfs.
+ * rp1: the /init with which the RP1 test boots Raspberry Pi OS's kernel
+ * from a USB drive.
  *
  * Copyright (c) 2026 A7om
  *
@@ -9,9 +9,10 @@
  * It uses the RP1's devices as programs do, through the kernel's drivers:
  * it reports the rates the common clock framework gives the clocks, drives
  * a header pin and waits for edges on another through the GPIO character
- * device, exchanges Ethernet frames with the test (net.h) and answers a line
- * typed at UART0. It reports each step through the kernel log, which reaches
- * the console, and powers off.
+ * device, writes a file to the drive, waits for a key of the USB keyboard,
+ * exchanges Ethernet frames with the test (net.h) and answers a line typed at
+ * UART0. It reports each step through the kernel log, which reaches the
+ * console, and powers off.
  */
 
 #define PROGRAM "rp1"
@@ -205,6 +206,58 @@ static void check_gpio(void)
     say("GPIO interrupts work", "");
 }
 
+/* The root file system is on the USB drive, where the test left the file */
+static void check_usb_drive(void)
+{
+    write_file("/written", "raspi5b rp1 wrote this\n");
+    syscall(SYS_sync, 0, 0, 0, 0);
+    say("wrote to the USB drive", "");
+}
+
+/* include/uapi/linux/input.h */
+struct input_event {
+    s64 sec, usec;
+    u16 type;
+    u16 code;
+    u32 value;
+};
+#define EV_KEY              1
+#define KEY_A               30
+
+/* The test presses A, on the only device that has keys to press */
+static void check_usb_keyboard(void)
+{
+    static char path[] = "/dev/input/event0";
+    struct { s64 sec, nsec; } timeout = { 30, 0 };
+    struct pollfd pfds[8];
+    int n = 0;
+
+    for (char c = '0'; c < '8'; c++) {
+        path[sizeof(path) - 2] = c;
+        pfds[n].fd = open_file(path, O_RDONLY);
+        pfds[n].events = POLLIN;
+        n += pfds[n].fd >= 0;
+    }
+    if (!n) {
+        fail("no input device");
+    }
+    say("waiting for a key", "");
+    while (syscall(SYS_ppoll, pfds, n, &timeout, 0) > 0) {
+        for (int i = 0; i < n; i++) {
+            struct input_event ev;
+
+            if ((pfds[i].revents & POLLIN) &&
+                syscall(SYS_read, pfds[i].fd, &ev, sizeof(ev), 0) ==
+                sizeof(ev) &&
+                ev.type == EV_KEY && ev.code == KEY_A && ev.value == 1) {
+                say("the USB keyboard works", "");
+                return;
+            }
+        }
+    }
+    fail("no key");
+}
+
 /* Ask for a line at UART0, whose terminal is in its default, cooked mode */
 static void check_uart(void)
 {
@@ -229,6 +282,8 @@ void init_main(void)
     open_log();
     report_clocks();
     check_gpio();
+    check_usb_drive();
+    check_usb_keyboard();
     net_ping("macb");
     check_uart();
     say("powering off", "");

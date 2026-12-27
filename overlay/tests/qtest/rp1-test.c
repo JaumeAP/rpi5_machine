@@ -148,6 +148,56 @@
 /* The RP1's SRAM, as its bus masters see it */
 #define BUS_SRAM                0xc020000000ULL
 
+/* A USB host controller: xHCI, with the DWC3's own registers above it */
+#define USB(n)                  (RP1_PERIPH + 0x200000 + 0x100000 * (n))
+#define USB_IRQ(n)              (31 + 5 * (n))
+#define XHCI_CAPLENGTH          0x00
+#define XHCI_HCSPARAMS1         0x04
+#define XHCI_DBOFF              0x14
+#define XHCI_RTSOFF             0x18
+#define XHCI_USBCMD             0x00
+#define USBCMD_RS               BIT(0)
+#define USBCMD_INTE             BIT(2)
+#define XHCI_CRCR               0x18
+#define XHCI_DCBAAP             0x30
+#define XHCI_CONFIG             0x38
+#define XHCI_PORTSC(port)       (0x400 + 0x10 * ((port) - 1))
+#define PORTSC_CCS              BIT(0)
+#define PORTSC_PR               BIT(4)
+#define PORTSC_PP               BIT(9)
+#define XHCI_IMAN(v)            (0x20 + 0x20 * (v))
+#define IMAN_IP                 BIT(0)
+#define IMAN_IE                 BIT(1)
+#define XHCI_ERSTSZ(v)          (0x28 + 0x20 * (v))
+#define XHCI_ERSTBA(v)          (0x30 + 0x20 * (v))
+#define XHCI_ERDP(v)            (0x38 + 0x20 * (v))
+#define ERDP_EHB                BIT(3)
+#define DWC3_GSNPSID            0xc120
+#define TRB_C                   BIT(0)
+#define TRB_IOC                 BIT(5)
+#define TRB_IDT                 BIT(6)
+#define TRB_DIR_IN              BIT(16)
+#define TRB_TYPE(type)          ((type) << 10)
+#define TRB_SETUP               TRB_TYPE(2)
+#define TRB_DATA                TRB_TYPE(3)
+#define TRB_STATUS              TRB_TYPE(4)
+#define TRB_ENABLE_SLOT         TRB_TYPE(9)
+#define TRB_ADDRESS_DEVICE      TRB_TYPE(11)
+#define TRB_TRANSFER_EVENT      TRB_TYPE(32)
+#define TRB_COMMAND_EVENT       TRB_TYPE(33)
+#define TRB_TYPE_MASK           TRB_TYPE(0x3f)
+#define TRB_SUCCESS             (1 << 24)
+#define XHCI_RING_TRBS          64
+/* What the test gives the controller in RAM, a page each */
+#define USB_DCBAA               0x300000
+#define USB_ERST(v)             (0x301000 + 0x100 * (v))
+#define USB_CMD_RING            0x302000
+#define USB_EVENT_RING(v)       (0x303000 + 0x1000 * (v))
+#define USB_INPUT_CTX           0x307000
+#define USB_DEVICE_CTX          0x308000
+#define USB_EP0_RING            0x309000
+#define USB_BUF                 0x30a000
+
 static uint32_t cfg_readl(QTestState *qts, uint32_t reg)
 {
     qtest_writel(qts, PCIE2 + PCIE_EXT_CFG_INDEX, 1 << 20);
@@ -969,6 +1019,161 @@ static void test_eth_migrate(void)
     close(dst_peer);
 }
 
+typedef struct RP1Usb {
+    QTestState *qts;
+    int n;
+    uint64_t oper, runtime, doorbell;
+    int cmd, ep0, event[2];
+} RP1Usb;
+
+static void usb_writeq(RP1Usb *u, uint64_t addr, uint64_t val)
+{
+    qtest_writel(u->qts, addr, val);
+    qtest_writel(u->qts, addr + 4, val >> 32);
+}
+
+static void usb_trb(RP1Usb *u, uint64_t addr, uint64_t param, uint32_t status,
+                    uint32_t control)
+{
+    qtest_writeq(u->qts, addr, param);
+    qtest_writel(u->qts, addr + 8, status);
+    qtest_writel(u->qts, addr + 12, control | TRB_C);
+}
+
+/*
+ * The next event of interrupter @v, whose message must have come: it is an
+ * edge-triggered source, so the driver only clears IMAN.IP. Returns its slot.
+ */
+static int usb_event(RP1Usb *u, int v, uint32_t type)
+{
+    uint64_t trb = USB_EVENT_RING(v) + 16 * u->event[v]++;
+    uint32_t control = qtest_readl(u->qts, trb + 12);
+
+    g_assert_cmpint(u->event[v], <, XHCI_RING_TRBS);
+    g_assert_true(control & TRB_C);
+    g_assert_cmphex(control & TRB_TYPE_MASK, ==, type);
+    g_assert_cmphex(qtest_readl(u->qts, trb + 8) & 0xff000000, ==,
+                    TRB_SUCCESS);
+    g_assert_true(msix_fired(u->qts, USB_IRQ(u->n) + v));
+    qtest_writel(u->qts, u->runtime + XHCI_IMAN(v), IMAN_IP | IMAN_IE);
+    usb_writeq(u, u->runtime + XHCI_ERDP(v), (PCI_RAM + trb + 16) | ERDP_EHB);
+    g_assert_false(msix_fired(u->qts, USB_IRQ(u->n) + v));
+    return control >> 24;
+}
+
+static int usb_command(RP1Usb *u, uint64_t param, uint32_t control)
+{
+    usb_trb(u, USB_CMD_RING + 16 * u->cmd++, param, 0, control);
+    qtest_writel(u->qts, u->doorbell, 0);
+    return usb_event(u, 0, TRB_COMMAND_EVENT);
+}
+
+/* Start controller @n, its first two interrupters with a ring of events each */
+static void usb_start(RP1Usb *u, QTestState *qts, int n)
+{
+    uint64_t base = USB(n);
+
+    *u = (RP1Usb) { .qts = qts, .n = n };
+    u->oper = base + qtest_readb(qts, base + XHCI_CAPLENGTH);
+    u->runtime = base + qtest_readl(qts, base + XHCI_RTSOFF);
+    u->doorbell = base + qtest_readl(qts, base + XHCI_DBOFF);
+
+    qtest_writel(qts, u->oper + XHCI_CONFIG, 1);
+    usb_writeq(u, u->oper + XHCI_DCBAAP, PCI_RAM + USB_DCBAA);
+    usb_writeq(u, u->oper + XHCI_CRCR, (PCI_RAM + USB_CMD_RING) | TRB_C);
+    for (int v = 0; v < 2; v++) {
+        msix_setup(qts, USB_IRQ(n) + v);
+        pcie_cfg_writel(qts, MSIX_CFG(USB_IRQ(n) + v), MSIX_CFG_ENABLE);
+        qtest_writeq(qts, USB_ERST(v), PCI_RAM + USB_EVENT_RING(v));
+        qtest_writel(qts, USB_ERST(v) + 8, XHCI_RING_TRBS);
+        qtest_writel(qts, u->runtime + XHCI_ERSTSZ(v), 1);
+        /*
+         * A DWC3 reads the segment table as the low half of its address is
+         * written: write that last for one, and both at once for the other
+         */
+        if (v) {
+            qtest_writeq(qts, u->runtime + XHCI_ERSTBA(v),
+                         PCI_RAM + USB_ERST(v));
+        } else {
+            qtest_writel(qts, u->runtime + XHCI_ERSTBA(v) + 4, PCI_RAM >> 32);
+            qtest_writel(qts, u->runtime + XHCI_ERSTBA(v), USB_ERST(v));
+        }
+        usb_writeq(u, u->runtime + XHCI_ERDP(v), PCI_RAM + USB_EVENT_RING(v));
+        qtest_writel(qts, u->runtime + XHCI_IMAN(v), IMAN_IE);
+    }
+}
+
+/* What each controller says it is */
+static void test_usb_config(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    for (int n = 0; n < 2; n++) {
+        /* Three ports, four interrupters, 64 slots */
+        g_assert_cmphex(qtest_readl(qts, USB(n) + XHCI_HCSPARAMS1), ==,
+                        0x03000440);
+        g_assert_cmphex(qtest_readl(qts, USB(n) + DWC3_GSNPSID) >> 16, ==,
+                        0x5533);
+    }
+    qtest_quit(qts);
+}
+
+/* Read a keyboard's device descriptor, with interrupts from interrupter 1 */
+static void test_usb_transfer(void)
+{
+    /* GET_DESCRIPTOR of the device's 18 bytes, and what they start with */
+    const uint64_t setup = 0x0012000001000680ULL;
+    const uint8_t expected[] = { 18, 1 };
+    uint8_t got[sizeof(expected)];
+    const uint32_t target = 1 << 22;
+    const int port = 2;
+    QTestState *qts;
+    RP1Usb u;
+    int slot;
+
+    qts = qtest_init(MACHINE " -device usb-kbd,bus=usb-bus.1,port=2");
+    usb_start(&u, qts, 1);
+    qtest_writel(qts, u.oper + XHCI_USBCMD, USBCMD_RS | USBCMD_INTE);
+
+    /* Port 1 is the USB 3.0 one, so the bus's second port is the third */
+    g_assert_true(qtest_readl(qts, u.oper + XHCI_PORTSC(port + 1)) &
+                  PORTSC_CCS);
+    qtest_writel(qts, u.oper + XHCI_PORTSC(port + 1), PORTSC_PP | PORTSC_PR);
+    while (qtest_readl(qts, USB_EVENT_RING(0) + 16 * u.event[0] + 12) & TRB_C) {
+        u.event[0]++;
+    }
+    qtest_writel(qts, u.runtime + XHCI_IMAN(0), IMAN_IP | IMAN_IE);
+    usb_writeq(&u, u.runtime + XHCI_ERDP(0),
+               (PCI_RAM + USB_EVENT_RING(0) + 16 * u.event[0]) | ERDP_EHB);
+    msix_fired(qts, USB_IRQ(1));
+
+    slot = usb_command(&u, 0, TRB_ENABLE_SLOT);
+    qtest_writeq(qts, USB_DCBAA + 8 * slot, PCI_RAM + USB_DEVICE_CTX);
+    /* Contexts for the slot and endpoint 0 */
+    qtest_writel(qts, USB_INPUT_CTX + 0x04, 0x3);
+    qtest_writel(qts, USB_INPUT_CTX + 0x20, 1 << 27);
+    qtest_writel(qts, USB_INPUT_CTX + 0x24, (port + 1) << 16);
+    qtest_writel(qts, USB_INPUT_CTX + 0x44, 64 << 16 | 4 << 3);
+    qtest_writeq(qts, USB_INPUT_CTX + 0x48, (PCI_RAM + USB_EP0_RING) | TRB_C);
+    usb_command(&u, PCI_RAM + USB_INPUT_CTX, TRB_ADDRESS_DEVICE | slot << 24);
+
+    for (int i = 0; i < 2; i++) {
+        /* The first time to RAM, then to the RP1's SRAM */
+        uint64_t trb = USB_EP0_RING + 48 * i;
+
+        usb_trb(&u, trb, setup, target | 8, TRB_SETUP | TRB_IDT | 3 << 16);
+        usb_trb(&u, trb + 16, i ? BUS_SRAM : PCI_RAM + USB_BUF, target | 18,
+                TRB_DATA | TRB_DIR_IN);
+        usb_trb(&u, trb + 32, 0, target, TRB_STATUS | TRB_IOC);
+        qtest_writel(qts, u.doorbell + 4 * slot, 1);
+        g_assert_cmpint(usb_event(&u, 1, TRB_TRANSFER_EVENT), ==, slot);
+        qtest_memread(qts, i ? RP1_SRAM : USB_BUF, got, sizeof(got));
+        g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
+    }
+    g_assert_false(msix_fired(qts, USB_IRQ(1)));
+    qtest_quit(qts);
+}
+
 /* A vector waiting for its IACK still waits after a migration */
 static void test_migrate(void)
 {
@@ -1022,6 +1227,8 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/eth/phy", test_eth_phy);
     qtest_add_func("/rp1/eth/frames", test_eth_frames);
     qtest_add_func("/rp1/eth/migrate", test_eth_migrate);
+    qtest_add_func("/rp1/usb/config", test_usb_config);
+    qtest_add_func("/rp1/usb/transfer", test_usb_transfer);
     qtest_add_func("/rp1/migrate", test_migrate);
 
     return g_test_run();

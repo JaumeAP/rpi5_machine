@@ -87,6 +87,7 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_PADS_BASE           0x0f0000
 #define RP1_ETH_BASE            0x100000
 #define RP1_PCIE_CFG_BASE       0x108000
+#define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
 
 /* The RP1's 40-bit bus: datasheet, section 2.3 */
 #define RP1_BUS_SIZE            (1 * TiB)
@@ -101,11 +102,22 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_GEM_PHY_ADDR        1
 #define RP1_GEM_PHY_ID          0x600d84a2
 
+/*
+ * Each USB host controller: datasheet, chapter 5. Its ports are those of a
+ * USB 3.0 socket and of a USB 2.0 one.
+ */
+#define RP1_USB_INTRS           4
+#define RP1_USB_SLOTS           64
+#define RP1_USB2_PORTS          2
+#define RP1_USB3_PORTS          1
+
 /* include/dt-bindings/mfd/rp1.h */
 enum {
     RP1_INT_IO_BANK0 = 0,
     RP1_INT_ETH = 6,
     RP1_INT_UART0 = 25,
+    RP1_INT_USBHOST0_0 = 31,
+    RP1_INT_USBHOST1_0 = 36,
     RP1_INT_UART1 = 42,
 };
 
@@ -172,6 +184,10 @@ static const struct {
     { "rp1.sdio0",             0x180000, RP1_BLOCK_SIZE },
     { "rp1.sdio1",             0x184000, RP1_BLOCK_SIZE },
     { "rp1.dma",               0x188000, RP1_BLOCK_SIZE },
+    /*
+     * Under the models, whose DWC3 has no device-mode registers: Linux
+     * resets that side in DCTL, and waits for the bit to read as 0
+     */
     { "rp1.usbhost0",          0x200000, 1 * MiB },
     { "rp1.usbhost1",          0x300000, 1 * MiB },
 };
@@ -397,6 +413,26 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     }
     rp1_map(s, sbd, 0, RP1_ETH_BASE);
     sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_ETH));
+
+    for (int i = 0; i < RP1_NUM_USB; i++) {
+        DeviceState *xhci = DEVICE(&s->usb[i].sysbus_xhci);
+
+        sbd = SYS_BUS_DEVICE(&s->usb[i]);
+        qdev_prop_set_uint32(xhci, "intrs", RP1_USB_INTRS);
+        qdev_prop_set_uint32(xhci, "slots", RP1_USB_SLOTS);
+        qdev_prop_set_uint32(xhci, "p2", RP1_USB2_PORTS);
+        qdev_prop_set_uint32(xhci, "p3", RP1_USB3_PORTS);
+        object_property_set_link(OBJECT(xhci), "dma", OBJECT(&s->dma),
+                                 &error_abort);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_USB_BASE(i));
+        for (int v = 0; v < RP1_USB_INTRS; v++) {
+            sysbus_connect_irq(SYS_BUS_DEVICE(xhci), v, qdev_get_gpio_in(dev,
+                (i ? RP1_INT_USBHOST1_0 : RP1_INT_USBHOST0_0) + v));
+        }
+    }
     return true;
 }
 
@@ -539,6 +575,9 @@ static void rp1_init(Object *obj)
         object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
     }
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
+    for (int i = 0; i < RP1_NUM_USB; i++) {
+        object_initialize_child(obj, "usb[*]", &s->usb[i], TYPE_USB_DWC3);
+    }
 }
 
 /* The peripherals drive their lines again in their own hold phases */
