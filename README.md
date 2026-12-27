@@ -133,6 +133,7 @@ $ sudo apt install build-essential python3-venv ninja-build \
 | `make check-minimal` | configure a QEMU whose only board is `raspi5b` (in `build-minimal/`) and check that Kconfig resolves it without the other Raspberry Pi boards |
 | `make check-dt` | validate the built-in device tree against the Linux bindings, fetched into `build-dt-schema/` the first time (needs `pip install dtschema` and network access) |
 | `make check-firmware` | boot real firmware with `-bios`: TF-A, U-Boot and a small mainline Linux kernel, built at pinned releases into `build-firmware/` the first time, with the EDK2 port and a Raspberry Pi OS kernel fetched there, and boot them from an SD card too; boot the kernel with `rpi5-boot` through a Raspberry Pi OS-style first boot; boot the kernel from an NVMe drive behind a PCIe switch, with an `igb` network card beside it, and both kernels from a USB drive on the RP1 (needs `gcc-aarch64-linux-gnu`, U-Boot's and Linux's host-tool dependencies `bc bison flex libssl-dev libgnutls28-dev`, `mkfs.ext4`, and network access) |
+| `make fuzz` | fuzz each kind of the RP1's peripherals for `FUZZ_TIME` (60) seconds with QEMU's generic fuzzer, built with ASan and UBSan in `build-fuzz/` (needs clang with its `libclang-rt-*-dev`) |
 | `make lint` | shellcheck the shell scripts and ruff the Python ones |
 | `make status` | show overlay/patch state and any unmanaged edits in `qemu/` |
 | `make unapply` | return `qemu/` to the pristine pinned commit |

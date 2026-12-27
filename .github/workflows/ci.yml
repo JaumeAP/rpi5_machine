@@ -93,3 +93,46 @@ jobs:
 
       - name: Compiler cache statistics
         run: ccache --show-stats
+
+  # A short run of the fuzzer, for what a change breaks; longer ones are by
+  # hand (make fuzz FUZZ_TIME=...)
+  fuzz:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      # The sanitizers' and the fuzzer's runtime is packaged by version
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ccache clang llvm ninja-build python3-venv \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev
+          sudo apt-get install -y --no-install-recommends \
+            "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+
+      - name: Restore compiler cache
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-fuzz-${{ runner.os }}-${{ hashFiles('.gitmodules', 'patches/**', 'overlay/**') }}
+          restore-keys: ccache-fuzz-${{ runner.os }}-
+
+      - name: Enable ccache
+        run: echo /usr/lib/ccache >> "$GITHUB_PATH"
+
+      - name: Build
+        run: make fuzz-build
+
+      - name: Fuzz
+        run: make -k -j4 fuzz
+
+      - name: Compiler cache statistics
+        run: ccache --show-stats

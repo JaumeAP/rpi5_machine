@@ -23,7 +23,7 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        lint run-hello \
+        fuzz fuzz-build lint run-hello \
         clean distclean
 
 help:
@@ -39,6 +39,7 @@ help:
 	@echo 'check-dt     validate the built-in device tree (needs dtschema, network)'
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
+	@echo 'fuzz         fuzz the RP1, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
 	@echo 'run-hello    boot the hello guest interactively'
 	@echo 'clean        remove guest builds; distclean also removes $$(BUILD_DIR)'
@@ -202,11 +203,50 @@ check-firmware: build guest firmware
 		PYTHONPATH=$(CURDIR)/tests/smoke$${PYTHONPATH:+:$$PYTHONPATH} \
 		$(PYTHON) -m unittest -v test_firmware test_rpi5_boot
 
+# QEMU's generic fuzzer (tests/qtest/fuzz) on the machine's devices, with
+# ASan and UBSan and no devices but those the targets use. Each target reads
+# and writes one kind of the RP1's peripherals, and fills the memory these
+# read, for FUZZ_TIME seconds. It starts from the inputs tests/fuzz/seeds.py
+# writes and those that found new code in earlier runs. 'make -j4 fuzz' runs
+# four targets at a time. A failure leaves its input in
+# $(FUZZ_BUILD_DIR)/fuzz/<target>/, with its log. To run one input again,
+# printing the accesses it makes:
+#   QTEST_LOG=1 FUZZ_SERIALIZE_QTEST=1 build-fuzz/qemu-fuzz-aarch64 \
+#       --fuzz-target=generic-fuzz-raspi5b-rp1-usb <input>
+# Leaks are not checked: QEMU leaves its machine to the exit.
+FUZZ_BUILD_DIR ?= build-fuzz
+FUZZ_TIME      ?= 60
+FUZZ_TARGETS   := rp1 rp1-ethernet rp1-i2c rp1-sdio rp1-spi rp1-uart rp1-usb
+FUZZ_RUNS      := $(FUZZ_TARGETS:%=fuzz-%)
+FUZZ_CONFIGURE_FLAGS := --cc=clang --cxx=clang++ --enable-fuzzing \
+	--enable-asan --enable-ubsan --without-default-devices \
+	--with-devices-aarch64=../../../../tests/configs/raspi5b-fuzz
+.PHONY: $(FUZZ_RUNS)
+
+fuzz: $(FUZZ_RUNS)
+
+fuzz-build:
+	$(MAKE) BUILD_DIR=$(FUZZ_BUILD_DIR) \
+		EXTRA_CONFIGURE_FLAGS='$(FUZZ_CONFIGURE_FLAGS)' configure
+	$(NINJA) -C $(FUZZ_BUILD_DIR) qemu-fuzz-aarch64
+
+$(FUZZ_RUNS): fuzz-%: fuzz-build
+	@mkdir -p $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
+	@$(PYTHON) tests/fuzz/seeds.py $* $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
+	@cd $(FUZZ_BUILD_DIR)/fuzz/$* && \
+		if ../../qemu-fuzz-aarch64 --fuzz-target=generic-fuzz-raspi5b-$* \
+			-max_total_time=$(FUZZ_TIME) -timeout=60 -detect_leaks=0 \
+			-max_len=4096 -len_control=1 corpus >log 2>&1; then \
+			echo "$@: $$(grep DONE log)"; \
+		else \
+			tail -60 log; echo "$@ failed, see $$PWD" >&2; exit 1; \
+		fi
+
 # The repository's own scripts: the shell ones with shellcheck, the Python
 # ones (tests/smoke and scripts/rpi5-boot) with ruff, configured in
 # ruff.toml
 SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware
-PYTHON_SCRIPTS := scripts/rpi5-boot tests/smoke
+PYTHON_SCRIPTS := scripts/rpi5-boot tests/fuzz tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)

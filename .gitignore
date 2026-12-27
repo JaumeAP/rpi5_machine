@@ -1,6 +1,7 @@
 # QEMU build directory (see BUILD_DIR in the Makefile)
 /build/
 /build-minimal/
+/build-fuzz/
 
 # Bare-metal guest objects
 /tests/guest/build/

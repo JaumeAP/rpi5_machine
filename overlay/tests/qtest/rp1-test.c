@@ -1046,6 +1046,27 @@ static void test_i2c_nack(void)
     qtest_quit(qts);
 }
 
+/* An EEPROM whose address is cut short is read from within its memory */
+static void test_i2c_short_address(void)
+{
+    QTestState *qts = qtest_init(MACHINE " -device at24c-eeprom,"
+                                 "bus=rp1-i2c1,address=0x50,rom-size=4096");
+    const uint64_t i2c = I2C(1);
+
+    qtest_writel(qts, i2c + IC_TAR, EEPROM_ADDR);
+    qtest_writel(qts, i2c + IC_ENABLE, 1);
+    qtest_writel(qts, i2c + IC_DATA_CMD, 0x0f);
+    qtest_writel(qts, i2c + IC_DATA_CMD, 0xff);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_STOP | 0x5a);
+
+    /* The model keeps the bits that it got: 0xffff, modulo the size */
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_STOP | 0xff);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_STOP | 0xff);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_READ | CMD_STOP);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_DATA_CMD), ==, 0x5a);
+    qtest_quit(qts);
+}
+
 /* Set up the controller at @spi, disabled, for 8-bit frames to device 0 */
 static void adc_set(QTestState *qts, const char *name, int value)
 {
@@ -1973,6 +1994,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/i2c/config", test_i2c_config);
     qtest_add_func("/rp1/i2c/transfer", test_i2c_transfer);
     qtest_add_func("/rp1/i2c/nack", test_i2c_nack);
+    qtest_add_func("/rp1/i2c/short-address", test_i2c_short_address);
     qtest_add_func("/rp1/adc/single", test_adc_single);
     qtest_add_func("/rp1/adc/fifo", test_adc_fifo);
     qtest_add_func("/rp1/pwm", test_pwm);

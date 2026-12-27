@@ -2280,6 +2280,23 @@ Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
 (`tests/qtest/fuzz/generic_fuzz_configs.h`) covering our devices; fix
 what it finds.
 
+*Delivered for the RP1 (in M5):* seven targets, one for each kind of its
+peripherals, which `make fuzz` builds with ASan and UBSan and runs; CI runs
+each for a minute. The fuzzer needed changes to run this board at all
+(`patches/0046-*`): its executables lacked the Arm stubs, a clock step failed
+with no timer pending, each reset left its memory maps behind and worked
+them out dozens of times, it filled the memory that a device reads at the
+bus address rather than the CPU's, and its timeout never fired. Each target
+starts from inputs that use its devices as a driver does
+(`tests/fuzz/seeds.py`): random bytes alone never got a USB controller or a
+card going. It found one fault, in QEMU's AT24C EEPROM: a read after an
+address cut short went past the end of its memory (`patches/0047-*`, with
+the qtest `rp1/i2c/short-address`). It also crashed libslirp 4.7.0, the
+host's user-mode network, with a single stray IP fragment; that is the
+library's to fix, and the Ethernet target now leaves it out. It cannot plug PCI devices or reach the PCI
+configuration space, for which it knows only a PC's host bridge, so
+`pcie2-preinit=on` maps the RP1. Left for M6: the SoC's own devices.
+
 #### WS9.7 Upstream submission (retired)
 Retired with the upstream goal (see the introduction).
 
