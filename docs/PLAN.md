@@ -101,7 +101,7 @@ and turns provisional values into verified ones. H never gates a milestone.
 | **M2** Firmware-faithful boot | real TF-A, U-Boot and UEFI run unmodified | WS1.2, WS1.5, WS3.1, WS3.3, WS3.4 | done: upstream TF-A `rpi5` BL31 (`secure=on`) → U-Boot → Linux to the root-fs mount; EDK2 to the UEFI shell (`make check-firmware`) |
 | **M3** Linux on SD card | Raspberry Pi OS boots to a login prompt | WS2.3b–e, WS2.6, WS4.1–4.6, WS5.1, WS3.5 (WS5.2 deferred: no M3 boot needs it) | done: an unmodified Raspberry Pi OS Lite image (2026-09-15, trixie) boots from `-drive if=sd` with `scripts/rpi5-boot` to its login prompt; `reboot` and `poweroff` work (by hand: the image is not in CI) |
 | **M4** PCIe | PCIe root complexes and MSI | WS2.3f, WS6.1–6.5 | done: the stock Raspberry Pi OS kernel mounts its root file system from an NVMe drive and exchanges frames through an `igb` network card, both behind a switch on PCIe1 (`make check-firmware`; `igb` in place of virtio-net, which the kernel lacks) |
-| **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
+| **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | done: Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
 | **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | QEMU's functional test runner boots the milestones' guests; migration and record/replay round trips pass; the fuzzer runs clean |
 | **H** Hardware parity | provisional values verified on silicon | WS0.4, WS1.1, WS1.3, WS1.4, WS1.6, WS9.4 | golden dumps checked in; every hardware row of section 10 gone, with its `Unverified` markers; UART transcripts of the bare-metal suite identical on QEMU and hardware |
 
@@ -2295,7 +2295,19 @@ the qtest `rp1/i2c/short-address`). It also crashed libslirp 4.7.0, the
 host's user-mode network, with a single stray IP fragment; that is the
 library's to fix, and the Ethernet target now leaves it out. It cannot plug PCI devices or reach the PCI
 configuration space, for which it knows only a PC's host bridge, so
-`pcie2-preinit=on` maps the RP1. Left for M6: the SoC's own devices.
+`pcie2-preinit=on` maps the RP1.
+
+*Delivered for the SoC (in M6):* four targets: the devices that only have
+registers (GIC, timers, GPIO, resets, I2C, UARTs), the firmware's mailbox,
+the SD host controllers, and PCIe with an NVMe drive on PCIe1. They found
+three faults in QEMU's GIC-400:
+
+* a write to a core's window on its own virtual interface registers went to
+  another index, past the end of the state, and a list register one past the
+  last was accepted (`patches/0048-*`, qtest `gic/virtual-interface`);
+* a write of 0 to `GICD_SPENDSGIR` made the interrupt pending from no core,
+  and its acknowledgement aborted QEMU (`patches/0049-*`, qtest
+  `gic/spendsgir`).
 
 #### WS9.7 Upstream submission (retired)
 Retired with the upstream goal (see the introduction).

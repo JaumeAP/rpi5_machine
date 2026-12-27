@@ -5,7 +5,9 @@ Subject: [PATCH] tests/qtest/fuzz: Fuzz the RP1 of a Raspberry Pi 5
 
 Add a target of the generic fuzzer for each kind of the RP1's
 peripherals, on raspi5b with PCIe2 as the firmware can leave it, so that
-the peripherals are mapped and reach the memory from the start.
+the peripherals are mapped and reach the memory from the start. Four more
+take the SoC's own devices: the ones that only have registers, the
+firmware's mailbox, the SD host controllers, and PCIe with an NVMe drive.
 
 Seven things kept the fuzzer from running a board such as this:
 - it was not linked with the stubs of the target's architecture;
@@ -22,10 +24,10 @@ Seven things kept the fuzzer from running a board such as this:
  meson.build                             |  2 +-
  system/memory_ldst.c.inc                |  2 +-
  system/physmem.c                        |  4 +-
- tests/qtest/fuzz/fuzz.c                 | 18 ++++++++
- tests/qtest/fuzz/generic_fuzz.c         | 59 +++++++++++++++++++++++--
- tests/qtest/fuzz/generic_fuzz_configs.h | 46 +++++++++++++++++++
- 6 files changed, 123 insertions(+), 8 deletions(-)
+ tests/qtest/fuzz/fuzz.c                 | 18 +++++++
+ tests/qtest/fuzz/generic_fuzz.c         | 59 +++++++++++++++++++--
+ tests/qtest/fuzz/generic_fuzz_configs.h | 70 +++++++++++++++++++++++++
+ 6 files changed, 147 insertions(+), 8 deletions(-)
 
 diff --git a/meson.build b/meson.build
 index 35e10d8c..527a5048 100644
@@ -241,19 +243,20 @@ index e48f8687..97206969 100644
  
  static void op_disable_pci(QTestState *s, const unsigned char *data, size_t len)
 diff --git a/tests/qtest/fuzz/generic_fuzz_configs.h b/tests/qtest/fuzz/generic_fuzz_configs.h
-index ef0ad957..08bebe63 100644
+index ef0ad957..03527d84 100644
 --- a/tests/qtest/fuzz/generic_fuzz_configs.h
 +++ b/tests/qtest/fuzz/generic_fuzz_configs.h
-@@ -29,6 +29,8 @@ static inline gchar *generic_fuzzer_virtio_9p_args(void){
+@@ -29,6 +29,9 @@ static inline gchar *generic_fuzzer_virtio_9p_args(void){
      "writeout=immediate,fmode=0600,dmode=0700", tmpdir);
  }
  
 +#define RP1_FUZZ_ARGS "-machine raspi5b,pcie2-preinit=on,builtin-dtb=off -m 1G -nodefaults"
++#define BCM2712_FUZZ_ARGS "-machine raspi5b,builtin-dtb=off -m 1G -nodefaults"
 +
  const generic_fuzz_config predefined_configs[] = {
      {
          .name = "virtio-net-pci-slirp",
-@@ -247,6 +249,50 @@ const generic_fuzz_config predefined_configs[] = {
+@@ -247,6 +250,73 @@ const generic_fuzz_config predefined_configs[] = {
          .args = "-machine q35 -nodefaults "
          "-parallel file:/dev/null",
          .objects = "parallel*",
@@ -301,6 +304,29 @@ index ef0ad957..08bebe63 100644
 +        .name = "raspi5b-rp1-uart",
 +        .args = RP1_FUZZ_ARGS,
 +        .objects = "pl011",
++    },{
++        /* The BCM2712's own devices, other than those below */
++        .name = "raspi5b-soc",
++        .args = BCM2712_FUZZ_ARGS,
++        .objects = "bcm2835-sys-timer bcm2835-powermgt bcm2711-rng200 "
++        "bcm2711-avs-monitor bcm2712-mip brcmstb-gpio brcmstb-i2c "
++        "brcmstb-l2-intc brcmstb-pinctrl brcmstb-rescal brcmstb-reset "
++        "serial-mm gic_*",
++    },{
++        /* The firmware's mailbox, with the property interface behind it */
++        .name = "raspi5b-mbox",
++        .args = BCM2712_FUZZ_ARGS,
++        .objects = "bcm2835-mbox",
++    },{
++        .name = "raspi5b-sdhci",
++        .args = BCM2712_FUZZ_ARGS " -drive if=sd,file=null-co://,format=raw",
++        .objects = "bcm2712-sdhci",
++    },{
++        /* The root complexes, and a drive that a window can map */
++        .name = "raspi5b-pcie",
++        .args = BCM2712_FUZZ_ARGS " -device nvme,bus=pcie1.0,drive=nvme,serial=0 "
++        "-drive if=none,file=null-co://,format=raw,id=nvme",
++        .objects = "brcmstb-pcie.regs* nvme?0?",
      }
  };
  
