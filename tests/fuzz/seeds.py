@@ -163,11 +163,13 @@ def i2c():
 
 
 def spi():
-    bus = 1                             # SPI0, with a flash
+    bus, gpio, pads = 1, 7, 8           # SPI0, with a flash
+    # The flash's chip select, GPIO 8: function 0, output enabled, pull-up
+    select = [write(gpio, 0x44, 0), write(pads, 0x24, 0x08)]
     status = [read(bus, offset) for offset in range(0x20, 0x4c, 4)]
 
     def transfer(mode, *frames, count=0, bits=8):
-        return [write(bus, 0x08, 0),
+        return [*select, write(bus, 0x08, 0),
                 write(bus, 0x00, mode << 8 | (bits - 1) << 16),
                 write(bus, 0x04, count), write(bus, 0x14, 8),
                 write(bus, 0x18, 2), write(bus, 0x1c, 3),

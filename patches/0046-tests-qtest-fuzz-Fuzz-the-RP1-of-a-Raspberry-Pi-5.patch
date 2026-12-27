@@ -24,8 +24,8 @@ Seven things kept the fuzzer from running a board such as this:
  system/physmem.c                        |  4 +-
  tests/qtest/fuzz/fuzz.c                 | 18 ++++++++
  tests/qtest/fuzz/generic_fuzz.c         | 59 +++++++++++++++++++++++--
- tests/qtest/fuzz/generic_fuzz_configs.h | 45 +++++++++++++++++++
- 6 files changed, 122 insertions(+), 8 deletions(-)
+ tests/qtest/fuzz/generic_fuzz_configs.h | 46 +++++++++++++++++++
+ 6 files changed, 123 insertions(+), 8 deletions(-)
 
 diff --git a/meson.build b/meson.build
 index 35e10d8c..527a5048 100644
@@ -241,7 +241,7 @@ index e48f8687..97206969 100644
  
  static void op_disable_pci(QTestState *s, const unsigned char *data, size_t len)
 diff --git a/tests/qtest/fuzz/generic_fuzz_configs.h b/tests/qtest/fuzz/generic_fuzz_configs.h
-index ef0ad957..bfd75144 100644
+index ef0ad957..08bebe63 100644
 --- a/tests/qtest/fuzz/generic_fuzz_configs.h
 +++ b/tests/qtest/fuzz/generic_fuzz_configs.h
 @@ -29,6 +29,8 @@ static inline gchar *generic_fuzzer_virtio_9p_args(void){
@@ -253,7 +253,7 @@ index ef0ad957..bfd75144 100644
  const generic_fuzz_config predefined_configs[] = {
      {
          .name = "virtio-net-pci-slirp",
-@@ -247,6 +249,49 @@ const generic_fuzz_config predefined_configs[] = {
+@@ -247,6 +249,50 @@ const generic_fuzz_config predefined_configs[] = {
          .args = "-machine q35 -nodefaults "
          "-parallel file:/dev/null",
          .objects = "parallel*",
@@ -288,7 +288,8 @@ index ef0ad957..bfd75144 100644
 +    },{
 +        .name = "raspi5b-rp1-spi",
 +        .args = RP1_FUZZ_ARGS " -device w25q80bl,bus=rp1-spi0,cs=0",
-+        .objects = "dw-apb-ssi",
++        /* The flash is selected by GPIO 8, if that is given to the SPI */
++        .objects = "dw-apb-ssi rp1.io-bank* rp1.pads?0?",
 +    },{
 +        .name = "raspi5b-rp1-sdio",
 +        .args = RP1_FUZZ_ARGS " -device sd-card,bus=rp1-sdio0,drive=card "
