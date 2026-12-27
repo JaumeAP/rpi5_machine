@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/intc/arm_gic: Keep a CPU's virtual interface within its
+ state
+
+A CPU's window on its own virtual interface control registers passed the
+CPU's number plus GIC_NCPU to the write handler, as the interface of its
+virtual CPU is numbered; the read handler beside it passes the number
+alone, which is what h_hcr[], h_vmcr[], h_apr[] and h_lr[] are indexed by.
+A write there changed other registers, or memory past them. The list
+registers were also compared with their number by ">", one too far.
+
+Found by the generic fuzzer, on the raspi5b machine's GIC-400.
+---
+ hw/intc/arm_gic.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/hw/intc/arm_gic.c b/hw/intc/arm_gic.c
+index e74b30b1..17ba260f 100644
+--- a/hw/intc/arm_gic.c
++++ b/hw/intc/arm_gic.c
+@@ -1970,7 +1970,7 @@ static MemTxResult gic_hyp_read(void *opaque, int cpu, hwaddr addr,
+     {
+         int lr_idx = (addr - A_GICH_LR0) / 4;
+ 
+-        if (lr_idx > s->num_lrs) {
++        if (lr_idx >= s->num_lrs) {
+             *data = 0;
+         } else {
+             *data = s->h_lr[lr_idx][cpu];
+@@ -2014,7 +2014,7 @@ static MemTxResult gic_hyp_write(void *opaque, int cpu, hwaddr addr,
+     {
+         int lr_idx = (addr - A_GICH_LR0) / 4;
+ 
+-        if (lr_idx > s->num_lrs) {
++        if (lr_idx >= s->num_lrs) {
+             return MEMTX_OK;
+         }
+ 
+@@ -2068,8 +2068,7 @@ static MemTxResult gic_do_hyp_write(void *opaque, hwaddr addr,
+     GICState *s = *backref;
+     int id = (backref - s->backref);
+ 
+-    return gic_hyp_write(s, id + GIC_NCPU, addr, value, attrs);
+-
++    return gic_hyp_write(s, id, addr, value, attrs);
+ }
+ 
+ static const MemoryRegionOps gic_ops[2] = {

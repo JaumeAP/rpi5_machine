@@ -17,13 +17,14 @@ from test_hello import GUEST, QEMU, TIMEOUT
 
 DT_SCHEMA = os.environ.get("DT_SCHEMA")
 
-# Configurations whose trees differ: core count, EL3, RAM above 1 GiB, and
-# firmware loaded with -bios (its PSCI and reserved memory)
+# Configurations whose trees differ: core count, EL3, RAM above 1 GiB,
+# firmware loaded with -bios (its PSCI and reserved memory), and stepping
 CONFIGS = (
     ("raspi5b", "-smp", "1", "-m", "1G"),
     ("raspi5b", "-smp", "4", "-m", "8G"),
     ("raspi5b,secure=on", "-smp", "2", "-m", "2G"),
     ("raspi5b,secure=on", "-smp", "4", "-m", "4G", "-bios", str(GUEST)),
+    ("raspi5b,soc-stepping=d0", "-m", "2G"),
 )
 
 # What the firmware adds to /chosen for the OS (see "Firmware parameters"

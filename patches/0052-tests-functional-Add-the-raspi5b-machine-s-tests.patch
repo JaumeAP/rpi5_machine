@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] tests/functional: Add the raspi5b machine's tests
+
+Boot Raspberry Pi OS's kernel to a shell from an initramfs, an SD card and
+an NVMe drive, and with the RP1's Ethernet, and TF-A and EDK2 to the UEFI
+shell.
+---
+ tests/functional/aarch64/meson.build | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/tests/functional/aarch64/meson.build b/tests/functional/aarch64/meson.build
+index f0881bed..e05ae1ed 100644
+--- a/tests/functional/aarch64/meson.build
++++ b/tests/functional/aarch64/meson.build
+@@ -8,6 +8,7 @@ test_aarch64_timeouts = {
+   'imx8mm_evk' : 240,
+   'imx8mp_evk' : 240,
+   'raspi4' : 480,
++  'raspi5b' : 480,
+   'reverse_debug' : 180,
+   'rme_virt' : 1200,
+   'rme_sbsaref' : 1200,
+@@ -41,6 +42,7 @@ tests_aarch64_system_thorough = [
+   'multiprocess',
+   'raspi3',
+   'raspi4',
++  'raspi5b',
+   'replay',
+   'reverse_debug',
+   'rme_virt',

@@ -10,7 +10,9 @@
  * of the Intel igb Ethernet driver that the drive holds in /lib/modules,
  * brings the controller's interface up and exchanges Ethernet frames with
  * the test on the other end of the link (net.h). It reports each step
- * through the kernel log, which reaches the console, and powers off.
+ * through the kernel log, which reaches the console, and powers off. With
+ * a file /crash it exits instead, so the kernel panics and resets the
+ * machine without shutting the drive down.
  */
 
 #define PROGRAM "pcie"
@@ -29,6 +31,10 @@ void init_main(void)
         load_module(modules[m]);
     }
     net_ping("igb");
+    if (open_file("/crash", O_RDONLY) >= 0) {
+        say("exiting", "");
+        syscall(SYS_exit, 0, 0, 0, 0);
+    }
     say("powering off", "");
     power(REBOOT_POWER_OFF);
 }

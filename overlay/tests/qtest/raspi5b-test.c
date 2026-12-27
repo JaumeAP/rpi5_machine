@@ -24,6 +24,9 @@
 #define RNG_BASE                0x107d208000ULL
 #define AVS_BASE                0x107d542000ULL
 
+#define PL011_DR                0x000
+#define PL011_CR                0x030
+#define PL011_IMSC              0x038
 #define PL011_PERIPHID0         0xfe0
 #define PL011_PERIPHID1         0xfe4
 #define PL011_PCELLID0          0xff0
@@ -35,6 +38,17 @@
 #define GICD_TYPER_CPUNUM(v)    (((v) >> 5) & 0x7)
 #define GICD_TYPER_SECEXT       (1u << 10)
 #define GICD_ISPENDR            0x200
+#define GICD_ISENABLER          0x100
+#define GICD_SPENDSGIR          0xf20
+#define GICC_BASE               0x107fffa000ULL
+#define GICC_CTLR               0x00
+#define GICC_PMR                0x04
+#define GICC_IAR                0x0c
+#define GICH_BASE               0x107fffc000ULL
+#define GICH_CPU(n)             (GICH_BASE + 0x1000 + 0x200 * (n))
+#define GICH_VTR                0x004
+#define GICH_APR                0x0f0
+#define GICH_LR(n)              (0x100 + 4 * (n))
 
 /* BCM2835 system timer registers */
 #define ST_CS                   0x00
@@ -185,6 +199,56 @@ static void test_gic_priority_bits(void)
     g_assert_cmphex(qtest_readl(qts, GICD_BASE + GICD_IPRIORITYR + 4 * 8),
                     ==, 0xf8f8f8f8);
 
+    qtest_quit(qts);
+}
+
+/* Each core's virtual interface control, at its own address for every core */
+static void test_gic_virtual_interface(void)
+{
+    QTestState *qts = qtest_init("-machine raspi5b");
+    int lrs = (qtest_readl(qts, GICH_BASE + GICH_VTR) & 0x3f) + 1;
+
+    g_assert_cmpint(lrs, ==, 4);
+    for (int cpu = 0; cpu < 4; cpu++) {
+        qtest_writel(qts, GICH_CPU(cpu) + GICH_APR, 0x10 << cpu);
+        for (int lr = 0; lr <= lrs; lr++) {
+            qtest_writel(qts, GICH_CPU(cpu) + GICH_LR(lr), cpu << 4 | lr);
+        }
+    }
+    for (int cpu = 0; cpu < 4; cpu++) {
+        g_assert_cmphex(qtest_readl(qts, GICH_CPU(cpu) + GICH_APR), ==,
+                        0x10 << cpu);
+        for (int lr = 0; lr < lrs; lr++) {
+            g_assert_cmphex(qtest_readl(qts, GICH_CPU(cpu) + GICH_LR(lr)),
+                            ==, cpu << 4 | lr);
+        }
+        /* There is no list register after the last */
+        g_assert_cmphex(qtest_readl(qts, GICH_CPU(cpu) + GICH_LR(lrs)), ==,
+                        0);
+    }
+    /* At the common address, those of the core that asks: here, core 0 */
+    g_assert_cmphex(qtest_readl(qts, GICH_BASE + GICH_LR(1)), ==, 1);
+    qtest_quit(qts);
+}
+
+/* GICD_SPENDSGIR: a byte for each SGI, with a bit for each source core */
+static void test_gic_spendsgir(void)
+{
+    QTestState *qts = qtest_init("-machine raspi5b");
+
+    qtest_writel(qts, GICD_BASE, 1);
+    qtest_writel(qts, GICD_BASE + GICD_ISENABLER, 0xffff);
+    qtest_writel(qts, GICC_BASE + GICC_CTLR, 1);
+    qtest_writel(qts, GICC_BASE + GICC_PMR, 0xf8);
+
+    qtest_writel(qts, GICD_BASE + GICD_SPENDSGIR, 0);
+    g_assert_cmphex(qtest_readl(qts, GICD_BASE + GICD_ISPENDR), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, GICC_BASE + GICC_IAR), ==, 1023);
+
+    /* SGI 2, from core 1 */
+    qtest_writel(qts, GICD_BASE + GICD_SPENDSGIR, 0x02 << 16);
+    g_assert_cmphex(qtest_readl(qts, GICD_BASE + GICD_ISPENDR), ==, BIT(2));
+    g_assert_cmphex(qtest_readl(qts, GICC_BASE + GICC_IAR), ==, 1 << 10 | 2);
     qtest_quit(qts);
 }
 
@@ -6198,6 +6262,49 @@ static void test_mip_pcie_msi(void)
     qtest_quit(qts);
 }
 
+/*
+ * The D0 stepping: smaller pin controllers, always-on GPIOs 15 and 16
+ * gone, UART10 on SPI 120, and board revision 1.1
+ */
+static void test_stepping_d0(void)
+{
+    QTestState *qts = qtest_init("-machine raspi5b,soc-stepping=d0 -m 4G");
+    static const Pinctrl blocks[] = {
+        { 0x107d504100ULL, 8 },
+        { 0x107d510700ULL, 7 },
+    };
+    const uint64_t buf = 0x10000;
+    uint32_t val[2];
+
+    for (int i = 0; i < ARRAY_SIZE(blocks); i++) {
+        uint64_t last = blocks[i].base + 4 * (blocks[i].num_regs - 1);
+
+        qtest_writel(qts, last, 0xa5a5a5a5);
+        g_assert_cmphex(qtest_readl(qts, last), ==, 0xa5a5a5a5);
+        qtest_writel(qts, last + 4, 0xa5a5a5a5);
+        g_assert_cmphex(qtest_readl(qts, last + 4), ==, 0);
+    }
+
+    gio_writel(qts, GIO_AON, 0, GIO_IODIR, UINT32_MAX);
+    g_assert_cmphex(gio_readl(qts, GIO_AON, 0, GIO_IODIR), ==, 0x7fff);
+
+    /* The transmit interrupt of the empty FIFO, on SPI 120 and not 121 */
+    qtest_writel(qts, UART10_BASE + PL011_CR, 0x101);
+    qtest_writel(qts, UART10_BASE + PL011_IMSC, 1 << 5);
+    qtest_writel(qts, UART10_BASE + PL011_DR, 'x');
+    g_assert_true(gic_spi_pending(qts, 120));
+    g_assert_false(gic_spi_pending(qts, 121));
+
+    /* Unverified (PLAN.md P37) */
+    g_assert_cmphex(pcie_readl(qts, 1, CFG_CLASS_REV) & 0xff, ==, 0x30);
+
+    mbox_request(qts, buf, VC_BUS_RAM | buf, FW_TAG_BOARD_REVISION);
+    mbox_response(qts, buf, VC_BUS_RAM | buf, val);
+    g_assert_cmphex(val[0], ==, 0xc04171);
+
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -6206,6 +6313,9 @@ int main(int argc, char **argv)
     qtest_add_func("/raspi5b/gic/default", test_gic_default);
     qtest_add_func("/raspi5b/gic/priority-bits", test_gic_priority_bits);
     qtest_add_func("/raspi5b/gic/smp2-secure", test_gic_smp2_secure);
+    qtest_add_func("/raspi5b/gic/virtual-interface",
+                   test_gic_virtual_interface);
+    qtest_add_func("/raspi5b/gic/spendsgir", test_gic_spendsgir);
     qtest_add_func("/raspi5b/ram", test_ram);
     qtest_add_func("/raspi5b/unimplemented", test_unimplemented_regions);
     qtest_add_func("/raspi5b/systimer/counter", test_systimer_counter);
@@ -6276,6 +6386,7 @@ int main(int argc, char **argv)
     qtest_add_func("/raspi5b/pinctrl/read-back", test_pinctrl_read_back);
     qtest_add_func("/raspi5b/pinctrl/reset", test_pinctrl_reset);
     qtest_add_func("/raspi5b/pinctrl/migrate", test_pinctrl_migrate);
+    qtest_add_func("/raspi5b/stepping/d0", test_stepping_d0);
     qtest_add_func("/raspi5b/bsc/reset-values", test_bsc_reset_values);
     qtest_add_func("/raspi5b/bsc/registers", test_bsc_registers);
     qtest_add_func("/raspi5b/bsc/edid", test_bsc_edid);

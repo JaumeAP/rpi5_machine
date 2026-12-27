@@ -59,10 +59,10 @@
 #include "system/address-spaces.h"
 #include "trace.h"
 
-/* The BCM2712's root port, C1 stepping (lspci: "BCM2712 PCIe Bridge") */
+/* The BCM2712's root port (lspci: "BCM2712 PCIe Bridge") */
 #define BRCMSTB_PCIE_VENDOR_ID      0x14e4      /* Broadcom */
 #define BRCMSTB_PCIE_DEVICE_ID      0x2712
-#define BRCMSTB_PCIE_REVISION       0x21
+#define BRCMSTB_PCIE_REVISION       0x21        /* of the C1 stepping */
 
 /* The root port's configuration space and its private registers */
 #define BRCMSTB_PCIE_CFG_SIZE       0x1000
@@ -981,6 +981,7 @@ static void brcmstb_pcie_host_realize(DeviceState *dev, Error **errp)
     slot->chassis = s->domain;
     PCI_BRIDGE(&s->root)->bus_name = s->bus_name;
     s->root.l1ss = s->l1ss;
+    s->root.revision = s->root_port_revision;
     if (!qdev_realize(DEVICE(&s->root), BUS(pci->bus), errp)) {
         return;
     }
@@ -1121,6 +1122,8 @@ static int brcmstb_pcie_host_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_brcmstb_pcie_host = {
     .name = TYPE_BRCMSTB_PCIE_HOST,
+    /* A device can read the memory as it loads: the windows come first */
+    .priority = MIG_PRI_PCI_BUS,
     .version_id = 1,
     .minimum_version_id = 1,
     .post_load = brcmstb_pcie_host_post_load,
@@ -1148,6 +1151,8 @@ static const Property brcmstb_pcie_host_properties[] = {
     DEFINE_PROP_BOOL("preinit", BrcmstbPCIeHostState, preinit, false),
     DEFINE_PROP_UINT32("hw-revision", BrcmstbPCIeHostState, hw_revision,
                        0x0304),
+    DEFINE_PROP_UINT8("root-port-revision", BrcmstbPCIeHostState,
+                      root_port_revision, BRCMSTB_PCIE_REVISION),
     DEFINE_PROP_LINK("dma-memory", BrcmstbPCIeHostState, dma_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
 };
@@ -1190,6 +1195,8 @@ static void brcmstb_pcie_root_port_realize(PCIDevice *d, Error **errp)
     if (*errp) {
         return;
     }
+
+    pci_config_set_revision(d->config, rp->revision);
 
     /* No slot: the link goes to a connector or a soldered-down device */
     exp_cap = d->config + d->exp.exp_cap;

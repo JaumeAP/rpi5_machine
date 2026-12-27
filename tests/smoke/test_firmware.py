@@ -24,7 +24,8 @@ from pathlib import Path
 import fdt
 from test_dtb import FIRMWARE_ARGS
 from test_hello import GUEST, QEMU, TIMEOUT, boot
-from test_suite import DT_MODES, DTS, SUITE, SuiteChecks, run_suite
+from test_suite import (DT_MODES, DTS, MOVE_EVERY, SUITE, SuiteChecks,
+                        moving, replaying, run_suite)
 
 FIRMWARE = Path(os.environ.get("FIRMWARE", "/nonexistent"))
 BL31 = FIRMWARE / "bl31.bin"
@@ -74,6 +75,8 @@ ROOT_MOUNTED = "VFS: Mounted root (ext4 filesystem) readonly on device 179:1."
 PCIE_INIT = GUEST.with_name("pcie.elf")
 PCIE_MODULES = ("i2c-algo-bit.ko", "igb.ko")
 PCIE_CMDLINE = "console=ttyAMA10,115200 root=/dev/nvme0n1 rootwait init=/init"
+# QEMU's igb starts its link's negotiation, 0.5 s, over with each move
+PCIE_MOVE_EVERY = 1.5
 PCIE_ROOT_SIZE = 16 << 20
 PCIE_ROOT_MOUNTED = ("VFS: Mounted root (ext4 filesystem) readonly on "
                      "device 259:0.")
@@ -172,7 +175,8 @@ def make_sd_card(path):
         shutil.copyfileobj(src, card)
 
 
-def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
+def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",),
+             moves=None, move_every=MOVE_EVERY):
     """Run QEMU with its console on stdio, following @script, and return
     (whether the last step's text appeared, the console output).
 
@@ -181,10 +185,13 @@ def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
     @every seconds, if given, until the next step's @expect shows. A
     callable @send is called instead. The last
     step's @expect ends the run. @serials are QEMU's -serial backends, one
-    of them the console's.
+    of them the console's. @moves is a file to count the moves in of a
+    machine that moves to a new QEMU every @move_every seconds (moving.py).
     """
     cmd = [str(QEMU), "-display", "none", "-monitor", "none",
            *(arg for serial in serials for arg in ("-serial", serial)), *args]
+    if moves:
+        cmd = [*moving(moves, move_every), *cmd, "-rtc", "clock=vm"]
     out, mark, step, reached = b"", 0, 0, False
     repeat, sent = None, 0.0
     deadline = time.monotonic() + timeout
@@ -219,6 +226,23 @@ def converse(args, script, timeout=BOOT_TIMEOUT, serials=("stdio",)):
         finally:
             proc.kill()
     return reached, out.decode(errors="replace")
+
+
+def replay(test, args, tmp):
+    """Record a run of a machine that ends by itself, replay it, check that
+    the console's output is the same, and return it."""
+    outs = []
+    for mode in ("record", "replay"):
+        run = subprocess.run([str(QEMU), "-display", "none",
+                              "-monitor", "none", "-serial", "stdio", *args,
+                              *replaying(mode, tmp / "replay.log")],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=BOOT_TIMEOUT,
+                             check=False)
+        outs.append(run.stdout.decode(errors="replace"))
+        test.assertEqual(run.returncode, 0, outs[-1])
+    test.assertEqual(*outs)
+    return outs[0]
 
 
 @unittest.skipUnless(os.environ.get("FIRMWARE"),
@@ -411,6 +435,24 @@ class SdBootTest(unittest.TestCase):
                 self.assertRootMounted(*converse(args,
                                                  [(ROOT_MOUNTED, None, None)]))
 
+    def test_linux_d0(self):
+        """The same on the D0 stepping"""
+        reached, out = converse(["-M", "raspi5b,soc-stepping=d0",
+                                 "-kernel", str(KERNEL),
+                                 "-append", SD_CMDLINE, *self.sd_args()],
+                                [(ROOT_MOUNTED, None, None)])
+        self.assertRootMounted(reached, out)
+        self.assertIn("Machine model: Raspberry Pi 5 Model B Rev 1.1", out)
+
+    def test_replay(self):
+        """A recorded boot from the card, to the panic at the lack of an
+        init, replays bit for bit"""
+        out = replay(self, ["-M", "raspi5b", "-kernel", str(KERNEL),
+                            "-append", f"{SD_CMDLINE} panic=-1", "-no-reboot",
+                            "-nic", "none", *self.sd_args()], self.tmp)
+        self.assertRootMounted(ROOT_MOUNTED in out, out)
+        self.assertIn("KASLR enabled", out)
+
     def test_u_boot(self):
         """U-Boot boots by itself from the card: its extlinux.conf, the
         kernel it names, and the root file system beside them"""
@@ -502,33 +544,64 @@ class PcieTest(unittest.TestCase):
     runs from an NVMe drive's root file system, and an igb Ethernet
     controller sends and receives frames, with their MSIs through MIP1"""
 
-    def make_root(self, path):
+    def make_root(self, path, crash=False):
         root = path.parent / "root"
         (root / "dev").mkdir(parents=True)
         shutil.copy(PCIE_INIT, root / "init")
         copy_modules(PCIE_MODULES, root)
+        if crash:
+            (root / "crash").touch()
         with open(path, "wb") as f:
             f.truncate(PCIE_ROOT_SIZE)
         subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(root), str(path)],
                        check=True)
 
     def test_nvme_root_and_network(self):
+        self.boot()
+
+    def test_moving(self):
+        """The same as the machine moves from QEMU to QEMU"""
+        self.boot(moving=True)
+
+    def test_replay(self):
+        """A recorded run replays bit for bit: the drive's completions and
+        the frames received come at the same instructions. The kernel's
+        panic ends it, as QEMU can't record a drive's shutdown: the NVMe
+        controller waits for its flush, which replay completes later"""
+        self.boot(replayed=True)
+
+    def boot(self, moving=False, replayed=False):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
-        self.make_root(tmp / "root.img")
+        self.make_root(tmp / "root.img", crash=replayed)
         echo = EthEcho(self, "pcie")
+        image = f"file={tmp / 'root.img'},format=raw"
+        drives = ["-drive", f"if=none,id=root,{image}"]
+        if replayed:
+            drives = ["-drive", f"if=none,id=file,{image},snapshot=on",
+                      "-drive", "if=none,id=root,driver=blkreplay,image=file",
+                      "-object", "filter-replay,id=replay,netdev=net0"]
         args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
                 "-append", PCIE_CMDLINE,
                 "-device", "x3130-upstream,id=up,bus=pcie1.0",
                 "-device", "xio3130-downstream,id=dn0,bus=up,chassis=8,slot=0",
                 "-device", "xio3130-downstream,id=dn1,bus=up,chassis=8,slot=1",
-                "-drive", f"if=none,id=root,file={tmp / 'root.img'},"
-                          "format=raw",
+                *drives,
                 "-device", "nvme,drive=root,serial=raspi5b,bus=dn0",
                 "-netdev", echo.netdev(),
                 "-device", "igb,netdev=net0,bus=dn1"]
-        reached, out = converse(args, [("pcie: powering off", None, None)])
-        self.assertTrue(reached, out)
+        moves = tmp / "moves" if moving else None
+        if replayed:
+            args[args.index(PCIE_CMDLINE)] += " panic=-1"
+            out = replay(self, [*args, "-no-reboot"], tmp)
+            self.assertIn("pcie: exiting", out)
+            out = out[:out.index("pcie: exiting")]
+        else:
+            reached, out = converse(args, [("pcie: powering off", None, None)],
+                                    moves=moves, move_every=PCIE_MOVE_EVERY)
+            self.assertTrue(reached, out)
+        if moving:
+            self.assertGreater(int(moves.read_text()), 1)
         out = out.replace("\r\n", "\n")
         self.assertIn("brcm-pcie 1000110000.pcie: link up, 2.5 GT/s PCIe x1",
                       out)
@@ -571,7 +644,18 @@ class Rp1Test(unittest.TestCase):
                        check=True)
 
     def qmp(self, path, *commands):
-        """Run @commands through the QMP socket at @path; the last's result"""
+        """Run @commands through the QMP socket at @path; the last's result.
+        A machine that is just moving has none: ask its next QEMU."""
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                return self.qmp_once(path, *commands)
+            except (OSError, json.JSONDecodeError):
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
+    def qmp_once(self, path, *commands):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(TIMEOUT)
             sock.connect(str(path))
@@ -649,6 +733,20 @@ class Rp1Test(unittest.TestCase):
             self.assertNotRegex(line, r"WARNING|Oops|BUG:|Call trace")
 
     def test_mainline(self):
+        self.boot_mainline()
+
+    def test_mainline_moving(self):
+        """The same as the machine moves from QEMU to QEMU"""
+        self.boot_mainline(moving=True)
+
+    def test_devices(self):
+        self.boot_vendor()
+
+    def test_devices_moving(self):
+        """The same as the machine moves from QEMU to QEMU"""
+        self.boot_vendor(moving=True)
+
+    def boot_mainline(self, moving=False):
         """The machine's own device tree and mainline Linux's drivers. The
         rates are the RP1's own: that tree asks for none."""
         tmp = Path(tempfile.mkdtemp())
@@ -658,8 +756,11 @@ class Rp1Test(unittest.TestCase):
             [*args, "-append", RP1_CMDLINE.replace("ttyAMA0", "ttyAMA10")],
             [("rp1: waiting for a key", lambda: self.press_a(tmp / "qmp"),
               None),
-             ("rp1: powering off", None, None)])
+             ("rp1: powering off", None, None)],
+            moves=tmp / "moves" if moving else None)
         self.assertTrue(reached, out)
+        if moving:
+            self.assertGreater(int((tmp / "moves").read_text()), 3)
         out = out.replace("\r\n", "\n")
         self.assertIn("rp1_pci 0002:01:00.0: enabling device", out)
         for clock in ("pll_sys", "clk_sys", "clk_eth", "clk_uart"):
@@ -668,7 +769,7 @@ class Rp1Test(unittest.TestCase):
                               r"driver \[Broadcom BCM54210E\]")
         self.check(tmp, echo, out)
 
-    def test_devices(self):
+    def boot_vendor(self, moving=False):
         """Raspberry Pi OS's kernel on the firmware's tree, with the clocks
         at the rates that tree asks for, a flash on SPI0, an SD card on
         SDIO0, the ADC, the fan on PWM1, and UART0 as the console and as a
@@ -697,8 +798,11 @@ class Rp1Test(unittest.TestCase):
                     None),
                    ("rp1: waiting for a line", "raspi5b rp1 ping\n", None),
                    ("rp1: powering off", None, None)],
-            serials=("null", "null", "stdio"))
+            serials=("null", "null", "stdio"),
+            moves=tmp / "moves" if moving else None)
         self.assertTrue(reached, out)
+        if moving:
+            self.assertGreater(int((tmp / "moves").read_text()), 3)
         out = out.replace("\r\n", "\n")
         self.assertIn("rp1 0002:01:00.0: chip_id 0x20001927", out)
         for clock, rate in RP1_CLOCKS.items():

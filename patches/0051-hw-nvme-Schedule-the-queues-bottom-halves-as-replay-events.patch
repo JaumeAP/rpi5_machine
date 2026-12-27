@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/nvme: Schedule the queues' bottom halves as replay events
+
+The controller processes its submission queues and posts completions in
+bottom halves. With record/replay, these ran whenever the main loop came
+to them, not at a recorded point, and the replay soon came to a halt.
+Schedule them with replay_bh_schedule_event(), which without record/replay
+is qemu_bh_schedule().
+
+The flush of a controller's shutdown still cannot be recorded: the guest's
+write waits for it, and with blkreplay it completes at a later event.
+---
+ hw/nvme/ctrl.c | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/hw/nvme/ctrl.c b/hw/nvme/ctrl.c
+index 5755aad1..358ae8e5 100644
+--- a/hw/nvme/ctrl.c
++++ b/hw/nvme/ctrl.c
+@@ -205,6 +205,7 @@
+ #include "qapi/error.h"
+ #include "qapi/qapi-builtin-type-infos.h"
+ #include "qapi/visitor.h"
++#include "system/replay.h"
+ #include "system/system.h"
+ #include "system/block-backend.h"
+ #include "system/hostmem.h"
+@@ -1572,7 +1573,7 @@ static void nvme_post_cqes(void *opaque)
+         nvme_inc_cq_tail(cq);
+ 
+         if (QTAILQ_EMPTY(&sq->req_list) && !nvme_sq_empty(sq)) {
+-            qemu_bh_schedule(sq->bh);
++            replay_bh_schedule_event(sq->bh);
+         }
+ 
+         QTAILQ_INSERT_TAIL(&sq->req_list, req, entry);
+@@ -1604,7 +1605,7 @@ static void nvme_enqueue_req_completion(NvmeCQueue *cq, NvmeRequest *req)
+     QTAILQ_REMOVE(&req->sq->out_req_list, req, entry);
+     QTAILQ_INSERT_TAIL(&cq->req_list, req, entry);
+ 
+-    qemu_bh_schedule(cq->bh);
++    replay_bh_schedule_event(cq->bh);
+ }
+ 
+ static void nvme_process_aers(void *opaque)
+@@ -4828,7 +4829,7 @@ static void nvme_cq_notifier(EventNotifier *e)
+         nvme_irq_deassert(n, cq);
+     }
+ 
+-    qemu_bh_schedule(cq->bh);
++    replay_bh_schedule_event(cq->bh);
+ }
+ 
+ static int nvme_init_cq_ioeventfd(NvmeCQueue *cq)
+@@ -8011,7 +8012,7 @@ static void nvme_process_sq(void *opaque)
+             ret = nvme_atomic_write_check(n, &cmd, atomic);
+             switch (ret) {
+             case NVME_ATOMIC_NO_START:
+-                qemu_bh_schedule(sq->bh);
++                replay_bh_schedule_event(sq->bh);
+                 return;
+             case NVME_ATOMIC_START_ATOMIC:
+                 cmd_is_atomic = true;
+@@ -8653,7 +8654,7 @@ static void nvme_process_db(NvmeCtrl *n, hwaddr addr, int val)
+ 
+         /* scheduled deferred cqe posting if queue was previously full */
+         if (nvme_cq_full(cq)) {
+-            qemu_bh_schedule(cq->bh);
++            replay_bh_schedule_event(cq->bh);
+         }
+ 
+         pending = cq->tail != cq->head;
+@@ -8730,7 +8731,7 @@ static void nvme_process_db(NvmeCtrl *n, hwaddr addr, int val)
+             stl_le_pci_dma(pci, sq->db_addr, sq->tail, MEMTXATTRS_UNSPECIFIED);
+         }
+ 
+-        qemu_bh_schedule(sq->bh);
++        replay_bh_schedule_event(sq->bh);
+     }
+ }
+ 
+@@ -10498,7 +10499,7 @@ static bool nvme_ctrl_post_load(void *opaque, int version_id, Error **errp)
+             g_free(req_from);
+         }
+ 
+-        qemu_bh_schedule(cq->bh);
++        replay_bh_schedule_event(cq->bh);
+     }
+ 
+     if (n->aer_queued) {
+@@ -10560,7 +10561,7 @@ static bool nvme_ctrl_post_load(void *opaque, int version_id, Error **errp)
+             continue;
+         }
+ 
+-        qemu_bh_schedule(sq->bh);
++        replay_bh_schedule_event(sq->bh);
+     }
+ 
+     return true;

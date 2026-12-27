@@ -196,6 +196,20 @@ an ELF file (entered at its entry point). With ``secure=on`` and no
 boards, and the device tree of an ELF file goes at the base of RAM if it
 fits below the image.
 
+BCM2712 steppings
+-----------------
+
+The first boards have the C1 stepping of the BCM2712, which the machine
+models by default, and later ones the D0. ``-machine
+raspi5b,soc-stepping=d0`` models a D0: the debug UART interrupts on SPI 120
+instead of 121, the pin controllers are smaller with other registers, the
+always-on GPIO block has no lines 15 and 16, and the board is revision 1.1.
+
+Software finds these in the device tree, so a tree given with ``-dtb`` must
+be for the same stepping: from Raspberry Pi's firmware,
+``bcm2712-rpi-5-b.dtb`` for a C1 and ``bcm2712d0-rpi-5-b.dtb`` for a D0. The
+machine warns when it is not. The built-in tree follows ``soc-stepping``.
+
 Booting firmware with ``-bios``
 -------------------------------
 
@@ -646,6 +660,28 @@ Compared with the tree the firmware gives a Pi 5, the machine's lacks:
 ``arg1`` stays 0, as nothing sets the reboot argument it reports
 (``config.txt``'s ``set_reboot_arg1``), and the property interface's
 command line tag answers with ``-append`` alone.
+
+Snapshots, migration and record/replay
+--------------------------------------
+
+``savevm``, ``loadvm`` and migration work at any point of a run. The
+real-time clock follows the host's time unless ``-rtc clock=vm`` ties it to
+the machine's own.
+
+A run can be recorded and replayed instruction for instruction, for
+instance to debug a failure that does not come back. QEMU does so with one
+core, and the date must be set, as it is not in the recording::
+
+  $ qemu-system-aarch64 -M raspi5b -smp 1 -nographic -kernel Image \
+      -append "console=ttyAMA10,115200 root=/dev/mmcblk0p2 rootwait" \
+      -drive if=sd,file=sd.img,format=raw,snapshot=on -nic none \
+      -rtc base=2026-01-01T00:00:00,clock=vm \
+      -icount shift=6,rr=record,rrfile=run.log
+
+``rr=replay`` replays it. The SD card takes no ``blkreplay`` driver: its
+requests are done when they return, and with the driver QEMU hangs. An NVMe
+drive needs one, and QEMU hangs when the guest shuts the drive down, as it
+does to power off. A network backend needs ``-object filter-replay``.
 
 Examples
 --------

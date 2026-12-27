@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/intc/arm_gic: Ignore the zeroes written to GICD_SPENDSGIR
+
+Each byte of GICD_SPENDSGIRn has a bit for each CPU that a software
+generated interrupt may come from, and writing 0 to a bit has no effect.
+A byte of 0 still made the interrupt pending, from no CPU, and the
+acknowledgment then failed the assertion that there is a source. An
+access of 32 bits to the register does that to every interrupt it leaves
+alone.
+
+Found by the generic fuzzer, on the raspi5b machine's GIC-400.
+---
+ hw/intc/arm_gic.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/hw/intc/arm_gic.c b/hw/intc/arm_gic.c
+index 17ba260f..6d67aec1 100644
+--- a/hw/intc/arm_gic.c
++++ b/hw/intc/arm_gic.c
+@@ -1473,8 +1473,9 @@ static void gic_dist_writeb(void *opaque, hwaddr offset,
+         }
+         irq = (offset - 0xf20);
+ 
+-        if (!s->security_extn || attrs.secure ||
+-            GIC_DIST_TEST_GROUP(irq, 1 << cpu)) {
++        /* Each bit is a source CPU; zeroes have no effect */
++        if (value && (!s->security_extn || attrs.secure ||
++                      GIC_DIST_TEST_GROUP(irq, 1 << cpu))) {
+             GIC_DIST_SET_PENDING(irq, 1 << cpu);
+             s->sgi_pending[irq][cpu] |= value;
+         }

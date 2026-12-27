@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] target/arm: Migrate the EL2 and Secure generic timers
+
+Only EL1's physical and virtual timers were in the CPU's
+migrated state. The others, those of EL2 and of Secure state, were not
+running after a load until the guest wrote their registers: an operating
+system that runs at EL2, as Linux does with the Virtualization Host
+Extensions, takes its tick from one of them and hung. Migrate them, in a
+subsection that is there when one of them is pending.
+---
+ target/arm/machine.c | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/target/arm/machine.c b/target/arm/machine.c
+index 02a2b785..5f3f1964 100644
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -1,4 +1,5 @@
+ #include "qemu/osdep.h"
++#include "qemu/timer.h"
+ #include "cpu.h"
+ #include "cpregs.h"
+ #include "trace.h"
+@@ -359,6 +360,34 @@ static const VMStateDescription vmstate_irq_line_state = {
+     }
+ };
+ 
++/* The generic timers beyond EL1's two, which the CPU's own section has */
++static bool gt_timers_needed(void *opaque)
++{
++    ARMCPU *cpu = opaque;
++
++    for (int i = GTIMER_HYP; i < NUM_GTIMERS; i++) {
++        if (cpu->gt_timer[i] && timer_pending(cpu->gt_timer[i])) {
++            return true;
++        }
++    }
++    return false;
++}
++
++static const VMStateDescription vmstate_gt_timers = {
++    .name = "cpu/gt-timers",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = gt_timers_needed,
++    .fields = (const VMStateField[]) {
++        VMSTATE_TIMER_PTR(gt_timer[GTIMER_HYP], ARMCPU),
++        VMSTATE_TIMER_PTR(gt_timer[GTIMER_SEC], ARMCPU),
++        VMSTATE_TIMER_PTR(gt_timer[GTIMER_HYPVIRT], ARMCPU),
++        VMSTATE_TIMER_PTR(gt_timer[GTIMER_S_EL2_PHYS], ARMCPU),
++        VMSTATE_TIMER_PTR(gt_timer[GTIMER_S_EL2_VIRT], ARMCPU),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ static bool wfxt_timer_needed(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+@@ -1434,6 +1463,7 @@ const VMStateDescription vmstate_arm_cpu = {
+         &vmstate_serror,
+         &vmstate_irq_line_state,
+         &vmstate_wfxt_timer,
++        &vmstate_gt_timers,
+         &vmstate_syndrome64,
+         &vmstate_pstate64,
+         &vmstate_event,

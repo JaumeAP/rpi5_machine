@@ -764,6 +764,8 @@ static void rp1_reset_exit(Object *obj, ResetType type)
 
 static const VMStateDescription vmstate_rp1 = {
     .name = TYPE_RP1,
+    /* Before the USB controllers on it, which read the memory through it */
+    .priority = MIG_PRI_IOMMU,
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {

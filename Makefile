@@ -23,7 +23,7 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        fuzz fuzz-build lint run-hello \
+        check-functional fuzz fuzz-build lint run-hello \
         clean distclean
 
 help:
@@ -39,7 +39,8 @@ help:
 	@echo 'check-dt     validate the built-in device tree (needs dtschema, network)'
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
-	@echo 'fuzz         fuzz the RP1, $$(FUZZ_TIME) seconds a target (needs clang)'
+	@echo 'check-functional boot in QEMU'\''s functional test runner (network)'
+	@echo 'fuzz         fuzz the devices, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
 	@echo 'run-hello    boot the hello guest interactively'
 	@echo 'clean        remove guest builds; distclean also removes $$(BUILD_DIR)'
@@ -203,11 +204,23 @@ check-firmware: build guest firmware
 		PYTHONPATH=$(CURDIR)/tests/smoke$${PYTHONPATH:+:$$PYTHONPATH} \
 		$(PYTHON) -m unittest -v test_firmware test_rpi5_boot
 
+# The board's boot tests for QEMU's functional test runner, run as the
+# runner runs them, each by itself. The runner downloads the images they
+# boot, pinned by hash, to ~/.cache/qemu/download (QEMU_TEST_CACHE_DIR
+# overrides it); each test's console log is under
+# $(BUILD_DIR)/tests/functional/aarch64/.
+check-functional: build
+	cd $(BUILD_DIR) && MESON_BUILD_ROOT="$$PWD" \
+		QEMU_TEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) \
+		PYTHONPATH=$(CURDIR)/qemu/python:$(CURDIR)/qemu/tests/functional \
+		pyvenv/bin/python3 -B \
+		$(CURDIR)/qemu/tests/functional/aarch64/test_raspi5b.py
+
 # QEMU's generic fuzzer (tests/qtest/fuzz) on the machine's devices, with
 # ASan and UBSan and no devices but those the targets use. Each target reads
-# and writes one kind of the RP1's peripherals, and fills the memory these
-# read, for FUZZ_TIME seconds. It starts from the inputs tests/fuzz/seeds.py
-# writes and those that found new code in earlier runs. 'make -j4 fuzz' runs
+# and writes one group of the devices, and fills the memory these read, for
+# FUZZ_TIME seconds. It starts from the inputs tests/fuzz/seeds.py writes
+# and those that found new code in earlier runs. 'make -j4 fuzz' runs
 # four targets at a time. A failure leaves its input in
 # $(FUZZ_BUILD_DIR)/fuzz/<target>/, with its log. To run one input again,
 # printing the accesses it makes:
@@ -216,7 +229,8 @@ check-firmware: build guest firmware
 # Leaks are not checked: QEMU leaves its machine to the exit.
 FUZZ_BUILD_DIR ?= build-fuzz
 FUZZ_TIME      ?= 60
-FUZZ_TARGETS   := rp1 rp1-ethernet rp1-i2c rp1-sdio rp1-spi rp1-uart rp1-usb
+FUZZ_TARGETS   := mbox pcie rp1 rp1-ethernet rp1-i2c rp1-sdio rp1-spi \
+                  rp1-uart rp1-usb sdhci soc
 FUZZ_RUNS      := $(FUZZ_TARGETS:%=fuzz-%)
 FUZZ_CONFIGURE_FLAGS := --cc=clang --cxx=clang++ --enable-fuzzing \
 	--enable-asan --enable-ubsan --without-default-devices \
@@ -234,7 +248,8 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 	@mkdir -p $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
 	@$(PYTHON) tests/fuzz/seeds.py $* $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
 	@cd $(FUZZ_BUILD_DIR)/fuzz/$* && \
-		if ../../qemu-fuzz-aarch64 --fuzz-target=generic-fuzz-raspi5b-$* \
+		if UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+		../../qemu-fuzz-aarch64 --fuzz-target=generic-fuzz-raspi5b-$* \
 			-max_total_time=$(FUZZ_TIME) -timeout=60 -detect_leaks=0 \
 			-max_len=4096 -len_control=1 corpus >log 2>&1; then \
 			echo "$@: $$(grep DONE log)"; \

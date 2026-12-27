@@ -382,16 +382,43 @@ class DtbFixupTest(unittest.TestCase):
                     if not line.startswith("#")]
         self.assertEqual(fdt.dump(tree), expected)
 
+    def test_builtin_tree_d0(self):
+        """The D0 stepping's tree has what the firmware's bcm2712d0 overlay
+        changes, the names of the GPIO lines and the board's revision"""
+        c1, d0 = (self.dumped("-append", "console=ttyAMA10,115200",
+                              machine=f"raspi5b,soc-stepping={stepping}")
+                  for stepping in ("c1", "d0"))
+        soc = "/soc@107c000000"
+        changes = [line for line in fdt.diff(fdt.load(c1), fdt.load(d0))
+                   if "gpio-line-names" not in line and "-seed" not in line]
+        self.assertEqual(sorted(changes), sorted([
+            '~ /:model = "Raspberry Pi 5 Model B Rev 1.1" '
+            '(was "Raspberry Pi 5 Model B Rev 1.0")',
+            "~ /system:linux,revision = <0xb04171> (was <0xb04170>)",
+            f"~ {soc}/serial@7d001000:interrupts = <0x0 0x78 0x4> "
+            "(was <0x0 0x79 0x4>)",
+            f"~ {soc}/gpio@7d517c00:brcm,gpio-bank-widths = <0xf 0x6> "
+            "(was <0x11 0x6>)",
+            f'~ {soc}/pinctrl@7d504100:compatible = '
+            '"brcm,bcm2712d0-pinctrl" (was "brcm,bcm2712c0-pinctrl")',
+            f"~ {soc}/pinctrl@7d504100:reg = <0x7d504100 0x20> "
+            "(was <0x7d504100 0x30>)",
+            f'~ {soc}/pinctrl@7d510700:compatible = '
+            '"brcm,bcm2712d0-aon-pinctrl" '
+            '(was "brcm,bcm2712c0-aon-pinctrl")',
+            f"~ {soc}/pinctrl@7d510700:reg = <0x7d510700 0x1c> "
+            "(was <0x7d510700 0x20>)"]))
+
 
 class Qmp:
     """QEMU run for a test, driven over QMP on its standard input and
     output"""
 
-    def __init__(self, test, *args):
+    def __init__(self, test, *args, serial="none"):
         self.tmp = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.tmp)
         self.proc = subprocess.Popen(
-            [str(QEMU), "-display", "none", "-serial", "none",
+            [str(QEMU), "-display", "none", "-serial", serial,
              "-monitor", "none", "-qmp", "stdio", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)

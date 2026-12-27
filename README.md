@@ -31,8 +31,9 @@ raspi5b: PSCI SYSTEM_OFF
 
 Milestones M1 (bare-metal and microkernel bring-up), M2 (the Pi's own
 boot chain: TF-A, U-Boot and UEFI run unmodified), M3 (Raspberry Pi OS
-Lite boots from an SD card to its login prompt) and M4 (PCI Express, with
-an NVMe root file system) are done; M5 (RP1) is under way.
+Lite boots from an SD card to its login prompt), M4 (PCI Express, with an
+NVMe root file system), M5 (RP1, with Ethernet, USB and the 40-pin header)
+and M6 (fuzzing, save and restore, record/replay, both steppings) are done.
 
 | Area | State |
 | --- | --- |
@@ -59,6 +60,8 @@ an NVMe root file system) are done; M5 (RP1) is under way.
 | Linux: stock Raspberry Pi OS kernel mounts its root file system from an SD card, on the built-in device tree or `bcm2712-rpi-5-b.dtb`, started directly or by U-Boot from the card | smoke-tested |
 | SD card images booted as a Pi 5's firmware boots them (`scripts/rpi5-boot`): `config.txt` with its filters, the kernel, device tree, overlays and parameters (applied with the firmware's own code, `dtmerge`), initramfs and command line it names, the card read again at each reboot with what the reboot left (tryboot, the boot count, the partition asked for) | done: Raspberry Pi OS Lite (2026-09-15 and 2026-12-24, trixie) boots to its login prompt, and `reboot` and `poweroff` work (by hand); smoke-tested in CI with Raspberry Pi OS's kernel, overlays and boot files |
 | VideoCore mailbox and firmware property channel: BCM283x tag set, board and firmware identity, and the Pi 5's own answers: its clocks (cpufreq), power domains, reboot flags (tryboot), real-time clock (`hwclock`) and the SoC's temperature (`GET_TEMPERATURE`), and `vcgencmd`'s text commands for them (`measure_temp`, `measure_clock`, `get_config`, `get_throttled`, `version`); the framebuffer, the machine's display, within the VideoCore's 4 MiB | done |
+| Both steppings of the BCM2712: C1, and D0 with `-machine soc-stepping=d0` | done |
+| Snapshots, migration, and record/replay with one core: the suite and Linux go on through dozens of moves from one QEMU to the next, and recorded runs replay bit for bit | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
 | RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its SPI masters, for `-device ...,bus=rp1-spi0`; its ADC, whose temperature and voltages the monitor sets; its PWMs, one of which drives the fan; its SD hosts, for `-device sd-card,bus=rp1-sdio0`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers on the firmware's device tree, UART0 as the console and a USB drive as the root file system, and with mainline Linux's on the built-in one | done (M5) |
@@ -74,6 +77,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/arm/bcm2712.c              BCM2712 SoC
   hw/arm/raspi5b.c              Raspberry Pi 5 Model B board
   include/hw/arm/bcm2712.h
+  tests/functional/aarch64/test_raspi5b.py
   tests/qtest/raspi5b-test.c
   tests/qtest/rp1-test.c
   docs/system/arm/raspi5b.rst
@@ -133,7 +137,8 @@ $ sudo apt install build-essential python3-venv ninja-build \
 | `make check-minimal` | configure a QEMU whose only board is `raspi5b` (in `build-minimal/`) and check that Kconfig resolves it without the other Raspberry Pi boards |
 | `make check-dt` | validate the built-in device tree against the Linux bindings, fetched into `build-dt-schema/` the first time (needs `pip install dtschema` and network access) |
 | `make check-firmware` | boot real firmware with `-bios`: TF-A, U-Boot and a small mainline Linux kernel, built at pinned releases into `build-firmware/` the first time, with the EDK2 port and a Raspberry Pi OS kernel fetched there, and boot them from an SD card too; boot the kernel with `rpi5-boot` through a Raspberry Pi OS-style first boot; boot the kernel from an NVMe drive behind a PCIe switch, with an `igb` network card beside it, and both kernels from a USB drive on the RP1 (needs `gcc-aarch64-linux-gnu`, U-Boot's and Linux's host-tool dependencies `bc bison flex libssl-dev libgnutls28-dev`, `mkfs.ext4`, and network access) |
-| `make fuzz` | fuzz each kind of the RP1's peripherals for `FUZZ_TIME` (60) seconds with QEMU's generic fuzzer, built with ASan and UBSan in `build-fuzz/` (needs clang with its `libclang-rt-*-dev`) |
+| `make check-functional` | boot Raspberry Pi OS's kernel to a shell from an initramfs, an SD card and an NVMe drive, and with the RP1's Ethernet, and UEFI firmware to its shell, as QEMU's functional test runner does (needs network access the first time) |
+| `make fuzz` | fuzz the SoC's devices, PCIe with an NVMe drive, and each kind of the RP1's peripherals for `FUZZ_TIME` (60) seconds with QEMU's generic fuzzer, built with ASan and UBSan in `build-fuzz/` (needs clang with its `libclang-rt-*-dev`) |
 | `make lint` | shellcheck the shell scripts and ruff the Python ones |
 | `make status` | show overlay/patch state and any unmanaged edits in `qemu/` |
 | `make unapply` | return `qemu/` to the pristine pinned commit |

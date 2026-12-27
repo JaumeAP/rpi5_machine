@@ -154,7 +154,8 @@ enum {
     BCM2712_SPI_DISP_INTR       = 97,
     BCM2712_SPI_PIXELVALVE0     = 101,
     BCM2712_SPI_PIXELVALVE1     = 110,
-    BCM2712_SPI_UART10          = 121,
+    BCM2712_SPI_UART10_D0       = 120,
+    BCM2712_SPI_UART10          = 121,  /* of the C1 stepping */
     BCM2712_SPI_MIP0_BASE       = 128,  /* 128..191: MSIs from PCIe2 */
     BCM2712_SPI_PCIE0_INTA      = 209,  /* 209..212: INTA..INTD */
     BCM2712_SPI_PCIE0           = 213,
@@ -240,6 +241,16 @@ enum {
 #define BCM2712_AVS_TEMP_OFFSET     450000
 #define BCM2712_TEMP_CRITICAL       110000
 
+/*
+ * The silicon steppings: C1 on the first boards, D0 on later ones, a
+ * smaller die without what the Pi does not use
+ */
+typedef enum BCM2712Stepping {
+    BCM2712_C1,
+    BCM2712_D0,
+    BCM2712_NUM_STEPPINGS,
+} BCM2712Stepping;
+
 struct BCM2712State {
     /*< private >*/
     DeviceState parent_obj;
@@ -247,6 +258,7 @@ struct BCM2712State {
     /*< public >*/
     uint32_t num_cpus;
     bool has_el3;
+    uint8_t stepping;           /* BCM2712Stepping */
     MemoryRegion *ram;
 
     ARMCPU cpu[BCM2712_NUM_CPUS];

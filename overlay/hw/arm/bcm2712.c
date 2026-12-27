@@ -141,7 +141,48 @@ static const struct {
  * board uses, which raspi5b.c does to its node of the tree.
  */
 static const uint32_t bcm2712_gio_widths[] = { 32, 22 };
-static const uint32_t bcm2712_gio_aon_widths[] = { 17, 6 };
+
+/*
+ * What differs between the steppings, among what is modelled, from the
+ * firmware's bcm2712-rpi-5-b.dtb and bcm2712d0-rpi-5-b.dtb and its
+ * bcm2712d0 overlay, which makes the second of the first
+ */
+typedef struct BCM2712SteppingInfo {
+    uint32_t gio_aon_widths[2];
+    uint32_t pinctrl_size;
+    uint32_t pinctrl_aon_size;
+    const char *pinctrl_compat;
+    const char *pinctrl_aon_compat;
+    int uart10_spi;
+    uint8_t pcie_revision;      /* the root ports', from lspci */
+} BCM2712SteppingInfo;
+
+static const BCM2712SteppingInfo bcm2712_steppings[BCM2712_NUM_STEPPINGS] = {
+    [BCM2712_C1] = {
+        .gio_aon_widths = { 17, 6 },
+        .pinctrl_size = 0x30,
+        .pinctrl_aon_size = 0x20,
+        .pinctrl_compat = "brcm,bcm2712c0-pinctrl",
+        .pinctrl_aon_compat = "brcm,bcm2712c0-aon-pinctrl",
+        .uart10_spi = BCM2712_SPI_UART10,
+        .pcie_revision = 0x21,
+    },
+    [BCM2712_D0] = {
+        .gio_aon_widths = { 15, 6 },
+        .pinctrl_size = 0x20,
+        .pinctrl_aon_size = 0x1c,
+        .pinctrl_compat = "brcm,bcm2712d0-pinctrl",
+        .pinctrl_aon_compat = "brcm,bcm2712d0-aon-pinctrl",
+        .uart10_spi = BCM2712_SPI_UART10_D0,
+        /* Unverified (PLAN.md P37): some boards show it, taken for D0s */
+        .pcie_revision = 0x30,
+    },
+};
+
+static const BCM2712SteppingInfo *bcm2712_stepping(const BCM2712State *s)
+{
+    return &bcm2712_steppings[s->stepping];
+}
 
 /* The DDC I2C controllers, by HDMI port, and their bsc_irq inputs */
 static const struct {
@@ -457,12 +498,13 @@ static bool bcm2712_realize_gpio(BrcmstbGpioState *gpio, BCM2712Device dev,
 static bool bcm2712_realize_gpios(BCM2712State *s, Error **errp)
 {
     DeviceState *main_irq = DEVICE(&s->l2_intc[BCM2712_L2_MAIN_IRQ]);
+    const BCM2712SteppingInfo *info = bcm2712_stepping(s);
 
     if (!bcm2712_realize_gpio(&s->gio, BCM2712_GIO, bcm2712_gio_widths,
                               ARRAY_SIZE(bcm2712_gio_widths), errp) ||
         !bcm2712_realize_gpio(&s->gio_aon, BCM2712_GIO_AON,
-                              bcm2712_gio_aon_widths,
-                              ARRAY_SIZE(bcm2712_gio_aon_widths), errp)) {
+                              info->gio_aon_widths,
+                              ARRAY_SIZE(info->gio_aon_widths), errp)) {
         return false;
     }
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->gio), 0,
@@ -472,10 +514,10 @@ static bool bcm2712_realize_gpios(BCM2712State *s, Error **errp)
 
 /* A pin controller, with as many registers as its device tree node spans */
 static bool bcm2712_realize_pinctrl(BrcmstbPinctrlState *pinctrl,
-                                    BCM2712Device dev, Error **errp)
+                                    BCM2712Device dev, uint32_t size,
+                                    Error **errp)
 {
-    qdev_prop_set_uint32(DEVICE(pinctrl), "num-regs",
-                         bcm2712_memmap[dev].size / 4);
+    qdev_prop_set_uint32(DEVICE(pinctrl), "num-regs", size / 4);
     if (!sysbus_realize(SYS_BUS_DEVICE(pinctrl), errp)) {
         return false;
     }
@@ -580,6 +622,8 @@ static bool bcm2712_realize_pcie(BCM2712State *s, Error **errp)
                              bcm2712_pcies[i].max_link_speed);
         qdev_prop_set_bit(dev, "aspm-l0s", bcm2712_pcies[i].aspm_l0s);
         qdev_prop_set_bit(dev, "l1ss", bcm2712_pcies[i].l1ss);
+        qdev_prop_set_uint8(dev, "root-port-revision",
+                            bcm2712_stepping(s)->pcie_revision);
         object_property_set_link(OBJECT(dev), "dma-memory",
                                  OBJECT(get_system_memory()), &error_abort);
         if (!sysbus_realize(sbd, errp)) {
@@ -772,7 +816,7 @@ static bool bcm2712_realize_uarts(BCM2712State *s, Error **errp)
     }
     bcm2712_map(SYS_BUS_DEVICE(&s->uart10), 0, BCM2712_UART10);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->uart10), 0,
-                       bcm2712_spi(s, BCM2712_SPI_UART10));
+                       bcm2712_spi(s, bcm2712_stepping(s)->uart10_spi));
 
     qdev_prop_set_uint8(uarta, "regshift", 2);
     qdev_prop_set_uint32(uarta, "baudbase", BCM2712_UARTA_CLK_HZ / 16);
@@ -791,7 +835,13 @@ static bool bcm2712_realize_uarts(BCM2712State *s, Error **errp)
 static void bcm2712_realize(DeviceState *dev, Error **errp)
 {
     BCM2712State *s = BCM2712(dev);
+    const BCM2712SteppingInfo *info;
 
+    if (s->stepping >= BCM2712_NUM_STEPPINGS) {
+        error_setg(errp, "%s: unknown stepping %u", TYPE_BCM2712, s->stepping);
+        return;
+    }
+    info = bcm2712_stepping(s);
     if (s->num_cpus < 1 || s->num_cpus > BCM2712_NUM_CPUS) {
         error_setg(errp, "%s: num-cpus must be between 1 and %d (got %u)",
                    TYPE_BCM2712, BCM2712_NUM_CPUS, s->num_cpus);
@@ -801,8 +851,10 @@ static void bcm2712_realize(DeviceState *dev, Error **errp)
     if (!bcm2712_realize_cpus(s, errp) || !bcm2712_realize_gic(s, errp) ||
         !bcm2712_realize_l2_intcs(s, errp) ||
         !bcm2712_realize_gpios(s, errp) ||
-        !bcm2712_realize_pinctrl(&s->pinctrl, BCM2712_PINCTRL, errp) ||
-        !bcm2712_realize_pinctrl(&s->pinctrl_aon, BCM2712_PINCTRL_AON, errp) ||
+        !bcm2712_realize_pinctrl(&s->pinctrl, BCM2712_PINCTRL,
+                                 info->pinctrl_size, errp) ||
+        !bcm2712_realize_pinctrl(&s->pinctrl_aon, BCM2712_PINCTRL_AON,
+                                 info->pinctrl_aon_size, errp) ||
         !bcm2712_realize_ddcs(s, errp) || !bcm2712_realize_sdios(s, errp) ||
         !bcm2712_realize_mips(s, errp) || !bcm2712_realize_pcie(s, errp) ||
         !bcm2712_realize_systimer(s, errp) || !bcm2712_realize_pm(s, errp) ||
@@ -1042,12 +1094,13 @@ static char *bcm2712_fdt_gpio(void *fdt, BCM2712Device dev,
 }
 
 /* In reverse, since libfdt adds each subnode first */
-static void bcm2712_fdt_gpios(void *fdt, const uint32_t *l2_phandles)
+static void bcm2712_fdt_gpios(const BCM2712SteppingInfo *info, void *fdt,
+                              const uint32_t *l2_phandles)
 {
     g_autofree char *gio_aon = NULL, *gio = NULL;
 
-    gio_aon = bcm2712_fdt_gpio(fdt, BCM2712_GIO_AON, bcm2712_gio_aon_widths,
-                               ARRAY_SIZE(bcm2712_gio_aon_widths));
+    gio_aon = bcm2712_fdt_gpio(fdt, BCM2712_GIO_AON, info->gio_aon_widths,
+                               ARRAY_SIZE(info->gio_aon_widths));
 
     gio = bcm2712_fdt_gpio(fdt, BCM2712_GIO, bcm2712_gio_widths,
                            ARRAY_SIZE(bcm2712_gio_widths));
@@ -1062,20 +1115,28 @@ static void bcm2712_fdt_gpios(void *fdt, const uint32_t *l2_phandles)
  * The pin controllers, as bcm2712.dtsi has them, in reverse since libfdt
  * adds each subnode first. The phandles are for the board's pin states.
  */
-static void bcm2712_fdt_pinctrls(void *fdt)
+static void bcm2712_fdt_pinctrls(const BCM2712SteppingInfo *info, void *fdt)
 {
-    static const char aon_compat[] = "brcm,bcm2712c0-aon-pinctrl";
-    static const char compat[] = "brcm,bcm2712c0-pinctrl";
-    g_autofree char *aon = NULL, *pinctrl = NULL;
+    const struct {
+        BCM2712Device dev;
+        const char *compat;
+        uint32_t size;
+    } blocks[] = {
+        { BCM2712_PINCTRL_AON, info->pinctrl_aon_compat,
+          info->pinctrl_aon_size },
+        { BCM2712_PINCTRL, info->pinctrl_compat, info->pinctrl_size },
+    };
 
-    aon = bcm2712_fdt_soc_node(fdt, "pinctrl", BCM2712_PINCTRL_AON,
-                               aon_compat, sizeof(aon_compat));
-    qemu_fdt_setprop_cell(fdt, aon, "phandle", qemu_fdt_alloc_phandle(fdt));
+    for (int i = 0; i < ARRAY_SIZE(blocks); i++) {
+        g_autofree char *path = bcm2712_fdt_soc_node(fdt, "pinctrl",
+            blocks[i].dev, blocks[i].compat, strlen(blocks[i].compat) + 1);
 
-    pinctrl = bcm2712_fdt_soc_node(fdt, "pinctrl", BCM2712_PINCTRL, compat,
-                                   sizeof(compat));
-    qemu_fdt_setprop_cell(fdt, pinctrl, "phandle",
-                          qemu_fdt_alloc_phandle(fdt));
+        qemu_fdt_setprop_cells(fdt, path, "reg",
+            bcm2712_fdt_bus_addr(bcm2712_memmap[blocks[i].dev].base),
+            blocks[i].size);
+        qemu_fdt_setprop_cell(fdt, path, "phandle",
+                              qemu_fdt_alloc_phandle(fdt));
+    }
 }
 
 /*
@@ -1458,8 +1519,8 @@ void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
 
     bcm2712_fdt_avs(fdt);
     bcm2712_fdt_l2_intcs(fdt, l2_phandles);
-    bcm2712_fdt_gpios(fdt, l2_phandles);
-    bcm2712_fdt_pinctrls(fdt);
+    bcm2712_fdt_gpios(bcm2712_stepping(s), fdt, l2_phandles);
+    bcm2712_fdt_pinctrls(bcm2712_stepping(s), fdt);
     bcm2712_fdt_ddcs(fdt, l2_phandles);
 
     rng = bcm2712_fdt_soc_node(fdt, "rng", BCM2712_RNG,
@@ -1491,7 +1552,8 @@ void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
     uart = bcm2712_fdt_soc_node(fdt, "serial", BCM2712_UART10, uart_compat,
                                 sizeof(uart_compat));
     qemu_fdt_setprop_cells(fdt, uart, "interrupts", GIC_FDT_IRQ_TYPE_SPI,
-                           BCM2712_SPI_UART10, GIC_FDT_IRQ_FLAGS_LEVEL_HI);
+                           bcm2712_stepping(s)->uart10_spi,
+                           GIC_FDT_IRQ_FLAGS_LEVEL_HI);
     qemu_fdt_setprop_cells(fdt, uart, "clocks", clk_uart, clk_vpu);
     qemu_fdt_setprop(fdt, uart, "clock-names", uart_clock_names,
                      sizeof(uart_clock_names));
@@ -1596,6 +1658,7 @@ void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
 static const Property bcm2712_properties[] = {
     DEFINE_PROP_UINT32("num-cpus", BCM2712State, num_cpus, BCM2712_NUM_CPUS),
     DEFINE_PROP_BOOL("has-el3", BCM2712State, has_el3, false),
+    DEFINE_PROP_UINT8("stepping", BCM2712State, stepping, BCM2712_C1),
     DEFINE_PROP_LINK("ram", BCM2712State, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };

@@ -10,11 +10,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
+from test_dtb import Qmp
 from test_hello import QEMU, ROOT, TIMEOUT
 
 SUITE = Path(os.environ.get("SUITE", ROOT / "tests/guest/build/suite.elf"))
@@ -49,6 +52,26 @@ SD_SIZE = 1 << 20
 SD_PARTITIONS = ((0x0c, 64, 960), (0x83, 1024, 1024))  # type, start, sectors
 
 
+# How long a machine stays in one QEMU, in seconds, when it moves
+MOVE_EVERY = 0.3
+
+
+def moving(count, every=MOVE_EVERY):
+    """What to put before QEMU's command line for the machine to move to a
+    new QEMU every @every seconds; the file @count gets the number of
+    moves"""
+    return [sys.executable, str(Path(__file__).with_name("moving.py")),
+            str(every), str(count)]
+
+
+def replaying(mode, log):
+    """QEMU's arguments to "record" a run in the file @log, or to "replay"
+    it from there: QEMU does both with one core. Time counts instructions,
+    64 ns each, and starts from a set date."""
+    return ["-smp", "1", "-icount", f"shift=6,rr={mode},rrfile={log}",
+            "-rtc", "base=2026-01-01T00:00:00,clock=vm"]
+
+
 def write_sd_image(path):
     """Write the card's image, blank but for its master boot record."""
     image = bytearray(SD_SIZE)
@@ -67,7 +90,7 @@ Run = collections.namedtuple("Run", "results out status timed_out")
 
 
 def run_suite(*machine_args, dtb=None, secure=False, bios=None, answer=None,
-              sd=True):
+              sd=True, moves=None, stepping="c1"):
     """Boot the suite and return its Run.
 
     @dtb is a -dtb blob, None for the built-in tree, or "none" for no tree.
@@ -75,8 +98,10 @@ def run_suite(*machine_args, dtb=None, secure=False, bios=None, answer=None,
     which starts the suite as the firmware would a kernel.
     @answer is the line to send when uart/echo asks for one.
     @sd puts a card, a fresh one each run, in the SD card slot.
+    @moves has the machine move to a new QEMU all the time (moving.py), as
+    many times as the file @moves says after.
     """
-    machine = "raspi5b"
+    machine = f"raspi5b,soc-stepping={stepping}"
     if secure or bios:
         machine += ",secure=on"
     if dtb == "none":
@@ -94,6 +119,8 @@ def run_suite(*machine_args, dtb=None, secure=False, bios=None, answer=None,
             image = Path(tmp) / "sd.img"
             write_sd_image(image)
             cmd += ["-drive", f"if=sd,format=raw,file={image}"]
+        if moves:
+            cmd = [*moving(moves), *cmd, "-rtc", "clock=vm"]
         return run_cmd(cmd, answer)
 
 
@@ -204,6 +231,96 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
                 self.check(run, skipped)
                 self.assertIn("# EL3, 4 cores", run.out)
                 self.assertIn("# smp/sgi: 4 cores", run.out)
+
+    def test_d0(self):
+        """The suite on the D0 stepping, whose console has another
+        interrupt, which the tree gives"""
+        for secure in (False, True):
+            with self.subTest(secure=secure):
+                run = run_suite(secure=secure, stepping="d0")
+                self.assertExited(run)
+                self.assertIn("END: PASS", run.out, run.out)
+                self.assertEqual(set(run.results), EXPECTED, run.out)
+
+    def test_moving(self):
+        """The suite passes as its machine moves from QEMU to QEMU: every
+        device's state is saved and restored, in the middle of anything"""
+        moves = self.tmp / "moves"
+        for secure in (False, True):
+            with self.subTest(secure=secure):
+                run = run_suite(secure=secure, moves=moves)
+                self.assertExited(run)
+                self.assertIn("END: PASS", run.out, run.out)
+                self.assertEqual(set(run.results), EXPECTED, run.out)
+                self.assertGreater(int(moves.read_text()), 3)
+
+    def test_snapshot(self):
+        """savevm in the middle of the suite, and loadvm twice, later on:
+        each time it goes on from there, and it passes in the end"""
+        # At EL3, it is saved after the last reset, while the other cores
+        # sleep in WFE until the smp tests' SEV
+        for secure, middle in ((False, "PASS: gic/"),
+                               (True, "PASS: reset/system-reset")):
+            with self.subTest(secure=secure):
+                self.snapshot(secure, middle)
+
+    def snapshot(self, secure, middle):
+        log, image = self.tmp / f"serial-{secure}", self.tmp / "sd.img"
+        write_sd_image(image)
+        log.touch()
+        # Snapshots go to the overlay that snapshot=on puts on the card
+        qemu = Qmp(self, "-M", f"raspi5b,secure={'on' if secure else 'off'}",
+                   "-kernel", str(SUITE), "-rtc", "clock=vm",
+                   "-semihosting-config", "enable=on,target=native", "-drive",
+                   f"if=sd,format=raw,file={image},snapshot=on",
+                   serial=f"file:{log}")
+
+        def wait(text, count):
+            deadline = time.monotonic() + TIMEOUT
+            while log.read_text().count(text) < count:
+                self.assertLess(time.monotonic(), deadline, log.read_text())
+                time.sleep(0.01)
+
+        def monitor(command):
+            self.assertEqual(
+                qemu.execute("human-monitor-command",
+                             **{"command-line": command}), "")
+
+        wait(middle, 1)
+        monitor("savevm middle")
+        for count in (1, 2):
+            wait("PASS: timer/el1-physical", count)
+            monitor("loadvm middle")
+        self.assertEqual(qemu.proc.wait(TIMEOUT), 0)
+        out = log.read_text().replace("\r\n", "\n")
+        self.assertEqual(out.count("PASS: timer/el1-physical\n"), 3, out)
+        self.assertIn("END: PASS", out, out)
+        self.assertNotIn("FAIL:", out, out)
+
+    def test_replay(self):
+        """A recorded run replays bit for bit: the output, with its times,
+        addresses and random numbers, is the same"""
+        image = self.tmp / "replay.img"
+        for secure in (False, True):
+            with self.subTest(secure=secure):
+                machine = "raspi5b,secure=on" if secure else "raspi5b"
+                runs = []
+                for mode in ("record", "replay"):
+                    # The card's reads and writes are synchronous, so it
+                    # needs no blkreplay driver (it hangs with one)
+                    write_sd_image(image)
+                    runs.append(run_cmd(
+                        [str(QEMU), "-M", machine, "-display", "none",
+                         "-serial", "stdio", "-monitor", "none",
+                         "-kernel", str(SUITE), "-nic", "none",
+                         "-semihosting-config", "enable=on,target=native",
+                         "-drive", f"if=sd,format=raw,file={image}",
+                         *replaying(mode, self.tmp / "replay.log")], None))
+                for run in runs:
+                    self.assertExited(run)
+                    self.assertIn("END: PASS", run.out, run.out)
+                    self.assertEqual(set(run.results), EXPECTED, run.out)
+                self.assertEqual(runs[0].out, runs[1].out)
 
     def test_dt_addresses_used(self):
         """Every device the runtime uses is found in both trees."""

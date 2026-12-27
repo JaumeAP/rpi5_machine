@@ -54,7 +54,7 @@ patch_files() {
 }
 
 overlay_list() {
-    (cd "$OVERLAY" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+    (cd "$OVERLAY" && find . -name __pycache__ -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort)
 }
 
 # Relative link target from qemu/<rel> to overlay/<rel>

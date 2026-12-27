@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] target/arm: Migrate that a CPU is asleep in a WFE
+
+A CPU's halt reason is not in its migrated state, and arm_cpu_has_work()
+looks at the Event Register only when the reason is a WFE. So a CPU that
+was asleep in a WFE slept on after a load, whatever events it was sent,
+until an interrupt: a core waiting in a spin table, or for a lock, never
+woke. Migrate it, in a subsection that is there when a CPU is asleep in a
+WFE.
+---
+ target/arm/machine.c | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/target/arm/machine.c b/target/arm/machine.c
+index 5f3f1964..5c60616d 100644
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -556,6 +556,40 @@ static const VMStateDescription vmstate_event = {
+     }
+ };
+ 
++static bool halt_wfe_needed(void *opaque)
++{
++    ARMCPU *cpu = opaque;
++
++    return cpu->env.halt_reason == HALT_WFE;
++}
++
++static int halt_wfe_post_load(void *opaque, int version_id)
++{
++    ARMCPU *cpu = opaque;
++
++    /* The power state, which comes first, has set it to NOT_HALTED */
++    if (cpu->power_state != PSCI_ON) {
++        return -EINVAL;
++    }
++    cpu->env.halt_reason = HALT_WFE;
++    return 0;
++}
++
++/*
++ * The CPU is asleep in a WFE, so an event wakes it. This has no fields: that
++ * it is there says it all. Without it, only an interrupt would wake the CPU.
++ */
++static const VMStateDescription vmstate_halt_wfe = {
++    .name = "cpu/halt-wfe",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = halt_wfe_needed,
++    .post_load = halt_wfe_post_load,
++    .fields = (const VMStateField[]) {
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ static const VMStateDescription vmstate_m = {
+     .name = "cpu/m",
+     .version_id = 4,
+@@ -1467,6 +1501,7 @@ const VMStateDescription vmstate_arm_cpu = {
+         &vmstate_syndrome64,
+         &vmstate_pstate64,
+         &vmstate_event,
++        &vmstate_halt_wfe,
+         &vmstate_fpmr,
+         &vmstate_secure_banked_regs_ok,
+         NULL

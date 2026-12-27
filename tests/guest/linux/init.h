@@ -34,6 +34,7 @@ typedef unsigned char u8;
 #define SYS_ppoll           73
 #define SYS_sync            81
 #define SYS_fsync           82
+#define SYS_exit            93
 #define SYS_nanosleep       101
 #define SYS_reboot          142
 #define SYS_socket          198

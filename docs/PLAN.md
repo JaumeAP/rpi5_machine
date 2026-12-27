@@ -13,7 +13,7 @@ patches on a pinned QEMU release, and is not submitted upstream: QEMU's
 code-provenance policy (`docs/devel/code-provenance.rst`) declines
 contributions that include or derive from AI-generated content, and most
 of this repository was written with an AI assistant. The upstream
-submission work (WS0.5's series export, WS9.7, milestone M6) is retired;
+submission work (WS0.5's series export, WS9.7) is retired;
 QEMU's coding conventions are still followed, because they keep the code
 readable to QEMU developers and make rebasing onto new releases cheap.
 
@@ -101,8 +101,8 @@ and turns provisional values into verified ones. H never gates a milestone.
 | **M2** Firmware-faithful boot | real TF-A, U-Boot and UEFI run unmodified | WS1.2, WS1.5, WS3.1, WS3.3, WS3.4 | done: upstream TF-A `rpi5` BL31 (`secure=on`) → U-Boot → Linux to the root-fs mount; EDK2 to the UEFI shell (`make check-firmware`) |
 | **M3** Linux on SD card | Raspberry Pi OS boots to a login prompt | WS2.3b–e, WS2.6, WS4.1–4.6, WS5.1, WS3.5 (WS5.2 deferred: no M3 boot needs it) | done: an unmodified Raspberry Pi OS Lite image (2026-09-15, trixie) boots from `-drive if=sd` with `scripts/rpi5-boot` to its login prompt; `reboot` and `poweroff` work (by hand: the image is not in CI) |
 | **M4** PCIe | PCIe root complexes and MSI | WS2.3f, WS6.1–6.5 | done: the stock Raspberry Pi OS kernel mounts its root file system from an NVMe drive and exchanges frames through an `igb` network card, both behind a switch on PCIe1 (`make check-firmware`; `igb` in place of virtio-net, which the kernel lacks) |
-| **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
-| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | QEMU's functional test runner boots the milestones' guests; migration and record/replay round trips pass; the fuzzer runs clean |
+| **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | done: Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
+| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | done: QEMU's functional test runner boots the milestones' guests (`make check-functional`); migration and record/replay round trips pass; the fuzzer runs clean |
 | **H** Hardware parity | provisional values verified on silicon | WS0.4, WS1.1, WS1.3, WS1.4, WS1.6, WS9.4 | golden dumps checked in; every hardware row of section 10 gone, with its `Unverified` markers; UART transcripts of the bare-metal suite identical on QEMU and hardware |
 
 ## 4. Dependency graph and execution order
@@ -2262,6 +2262,14 @@ U-Boot, NVMe and networking as the milestones land. Assets must be pinned
 by hash and publicly hosted with stable URLs (the Raspberry Pi firmware
 repository's release tags and the Raspberry Pi OS image archive qualify).
 
+*Delivered:* five tests, which QEMU's runner runs with its other thorough
+ones and `make check-functional` alone: Raspberry Pi OS's kernel to a shell
+from an initramfs, an SD card and an NVMe drive, and with the RP1's
+Ethernet and QEMU's user-mode network, each ending with `poweroff`; and TF-A
+with EDK2 to the UEFI shell. The kernel is `kernel8.img`, as the root file
+system's programs are linked for 4 KiB pages. U-Boot has no public binary
+for the board, so `make check-firmware`, which builds it, covers it.
+
 #### WS9.4 Differential validation (ongoing) — track H
 **Depends:** WS0.4.
 Run the bare-metal suite on hardware and QEMU and compare UART
@@ -2274,6 +2282,29 @@ reason.
 round trips); a test that `savevm`/`loadvm`s mid-boot and continues; a
 record/replay (`-icount shift=auto,rr=record`) run of the bare-metal
 suite that replays bit-for-bit.
+
+*Delivered:* a machine that moves. `tests/smoke/moving.py` stands in for
+QEMU and has the machine migrate to a new QEMU, through a file, several
+times a second; the bare-metal suite (EL2 and EL3), both Linux kernels, the
+RP1 tests and the NVMe and `igb` test pass as they do in one QEMU. A
+snapshot taken in the middle of the suite is loaded twice, and the suite
+passes from there each time. These found:
+
+* Linux hung after a load: QEMU did not migrate the EL2 and Secure timers,
+  and Linux's tick is EL2's (`patches/0050-*`);
+* a core asleep in a WFE slept on after a load, whatever events it was sent:
+  QEMU did not migrate why it was halted (`patches/0053-*`);
+* the RP1's USB controllers read their rings as they load, before the PCIe
+  windows were back: the root complex and the RP1 now load first.
+
+`igb` starts its link's negotiation over with each load, so its machine
+moves less often. Recorded runs of the suite, of Linux from the SD card, and
+of Linux from NVMe with `igb` replay bit for bit, KASLR and random numbers
+included. QEMU records one core only. Its NVMe controller did not replay
+(`patches/0051-*`). A device that waits for its drive cannot be recorded
+through `blkreplay`, which completes requests later: the SD card goes
+without that driver, which it does not need, as its requests are done when
+they return, and an NVMe controller's shutdown cannot be recorded.
 
 #### WS9.6 Fuzzing (S)
 Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
@@ -2295,7 +2326,19 @@ the qtest `rp1/i2c/short-address`). It also crashed libslirp 4.7.0, the
 host's user-mode network, with a single stray IP fragment; that is the
 library's to fix, and the Ethernet target now leaves it out. It cannot plug PCI devices or reach the PCI
 configuration space, for which it knows only a PC's host bridge, so
-`pcie2-preinit=on` maps the RP1. Left for M6: the SoC's own devices.
+`pcie2-preinit=on` maps the RP1.
+
+*Delivered for the SoC (in M6):* four targets: the devices that only have
+registers (GIC, timers, GPIO, resets, I2C, UARTs), the firmware's mailbox,
+the SD host controllers, and PCIe with an NVMe drive on PCIe1. They found
+three faults in QEMU's GIC-400:
+
+* a write to a core's window on its own virtual interface registers went to
+  another index, past the end of the state, and a list register one past the
+  last was accepted (`patches/0048-*`, qtest `gic/virtual-interface`);
+* a write of 0 to `GICD_SPENDSGIR` made the interrupt pending from no core,
+  and its acknowledgement aborted QEMU (`patches/0049-*`, qtest
+  `gic/spendsgir`).
 
 #### WS9.7 Upstream submission (retired)
 Retired with the upstream goal (see the introduction).
@@ -2320,7 +2363,19 @@ and differ only in:
 * GIO AON's first bank: 15 lines, not 17;
 * UART10's interrupt: SPI 120, not 121;
 * the DMA requests (`dmas`) of the two HDMI audio outputs and SPI10;
-* the VideoCore VI, `brcm,bcm2712d0-vc6` ahead of `brcm,bcm2712-vc6`.
+* the VideoCore VI, `brcm,bcm2712d0-vc6` ahead of `brcm,bcm2712-vc6`;
+* the names of the GPIO lines that the D0 lacks, which are empty.
+
+*Delivered:* `-machine raspi5b,soc-stepping=d0` has the pin controllers, the
+always-on GPIOs, UART10's interrupt and the board revision (1.1, codes
+ending in `171`) of a D0, and its built-in tree differs from the C1's in
+what the firmware's `bcm2712d0` overlay changes, among the nodes it has.
+The root ports' revision is `0x30` (*unverified* (section 10)). The audio,
+SPI10 and VideoCore differences belong to devices that are not modelled. A
+`-dtb` for the other stepping gets a warning. `scripts/rpi5-boot --stepping
+d0` applies the firmware's `bcm2712d0` overlay to the card's tree first, as
+the firmware does. The bare-metal suite passes on it at EL2 and EL3, and
+Raspberry Pi OS's kernel mounts its root from the SD card.
 
 ## 7. Decisions
 
@@ -2365,8 +2420,7 @@ UART), `serial_hd(2..7)` RP1 UART0–5.
    (e.g. seL4, a custom verified kernel, TF-A, U-Boot, EDK2)? Their boot
    protocols decide the order of WS3.2 and WS3.3 and what WS9.2 tests
    first.
-3. **Stepping:** model C1 only, or D0 from the start (WS9.8)?
-4. **Display:** is the firmware framebuffer (WS8.1) enough, or is
+3. **Display:** is the firmware framebuffer (WS8.1) enough, or is
    HDMI/KMS needed?
 
 ## 10. Provisional values and deferred work
@@ -2415,3 +2469,4 @@ pin them check the model against itself, not against silicon.
 | P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P37 | the D0 stepping's PCIe root ports: revision `0x30`, which `lspci` shows on some Pi 5 and CM5 boards and `0x21` on others, taken to be the D0s' and the C1s'; everything else in them is a C1's | `overlay/hw/arm/bcm2712.c` | `overlay/tests/qtest/raspi5b-test.c` | WS0.4 |
