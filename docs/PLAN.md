@@ -102,7 +102,7 @@ and turns provisional values into verified ones. H never gates a milestone.
 | **M3** Linux on SD card | Raspberry Pi OS boots to a login prompt | WS2.3b–e, WS2.6, WS4.1–4.6, WS5.1, WS3.5 (WS5.2 deferred: no M3 boot needs it) | done: an unmodified Raspberry Pi OS Lite image (2026-09-15, trixie) boots from `-drive if=sd` with `scripts/rpi5-boot` to its login prompt; `reboot` and `poweroff` work (by hand: the image is not in CI) |
 | **M4** PCIe | PCIe root complexes and MSI | WS2.3f, WS6.1–6.5 | done: the stock Raspberry Pi OS kernel mounts its root file system from an NVMe drive and exchanges frames through an `igb` network card, both behind a switch on PCIe1 (`make check-firmware`; `igb` in place of virtio-net, which the kernel lacks) |
 | **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | done: Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
-| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | QEMU's functional test runner boots the milestones' guests; migration and record/replay round trips pass; the fuzzer runs clean |
+| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | QEMU's functional test runner boots the milestones' guests (`make check-functional`); migration and record/replay round trips pass; the fuzzer runs clean |
 | **H** Hardware parity | provisional values verified on silicon | WS0.4, WS1.1, WS1.3, WS1.4, WS1.6, WS9.4 | golden dumps checked in; every hardware row of section 10 gone, with its `Unverified` markers; UART transcripts of the bare-metal suite identical on QEMU and hardware |
 
 ## 4. Dependency graph and execution order
@@ -2261,6 +2261,14 @@ with and without `-dtb`; the transcript format is documented in
 U-Boot, NVMe and networking as the milestones land. Assets must be pinned
 by hash and publicly hosted with stable URLs (the Raspberry Pi firmware
 repository's release tags and the Raspberry Pi OS image archive qualify).
+
+*Delivered:* five tests, which QEMU's runner runs with its other thorough
+ones and `make check-functional` alone: Raspberry Pi OS's kernel to a shell
+from an initramfs, an SD card and an NVMe drive, and with the RP1's
+Ethernet and QEMU's user-mode network, each ending with `poweroff`; and TF-A
+with EDK2 to the UEFI shell. The kernel is `kernel8.img`, as the root file
+system's programs are linked for 4 KiB pages. U-Boot has no public binary
+for the board, so `make check-firmware`, which builds it, covers it.
 
 #### WS9.4 Differential validation (ongoing) — track H
 **Depends:** WS0.4.

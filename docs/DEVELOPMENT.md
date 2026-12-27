@@ -130,7 +130,7 @@ rebases cleanly onto new releases:
 | Random accesses to the SoC's devices and the RP1's peripherals, and random data for their DMA, with ASan and UBSan; what a failure finds is fixed with a qtest that has it | `generic-fuzz-raspi5b-*` in QEMU's `tests/qtest/fuzz/generic_fuzz_configs.h` | `make fuzz` |
 | Save and restore: the suite and Linux while the machine moves from QEMU to QEMU (`moving.py`), and back to a snapshot | `test_moving*`, `test_devices_moving`, `test_snapshot` in `tests/smoke/test_suite.py` and `test_firmware.py` | `make check-smoke`, `make check-firmware` |
 | Record and replay: a recorded run of the suite and of Linux replays bit for bit | `test_replay` in the same files | `make check-smoke`, `make check-firmware` |
-| Linux / firmware boots in QEMU's own test runner | `overlay/tests/functional/aarch64/` (planned, WS9.3) | QEMU functional test runner |
+| Linux and UEFI firmware in QEMU's own test runner, with public images pinned by hash | `overlay/tests/functional/aarch64/test_raspi5b.py` | `make check-functional` |
 
 Each new device lands with a qtest for its registers and reset values. The
 bare-metal guests are built with `clang --target=aarch64-none-elf` and `lld`,

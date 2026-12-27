@@ -95,6 +95,15 @@ jobs:
       - name: Boot real firmware
         run: make check-firmware
 
+      - name: Restore the functional tests' images
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/qemu/download
+          key: functional-${{ hashFiles('overlay/tests/functional/aarch64/test_raspi5b.py') }}
+
+      - name: Boot in QEMU's functional test runner
+        run: make check-functional
+
       - name: Compiler cache statistics
         run: ccache --show-stats
 

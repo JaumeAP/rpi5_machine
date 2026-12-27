@@ -23,7 +23,7 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        fuzz fuzz-build lint run-hello \
+        check-functional fuzz fuzz-build lint run-hello \
         clean distclean
 
 help:
@@ -39,6 +39,7 @@ help:
 	@echo 'check-dt     validate the built-in device tree (needs dtschema, network)'
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
+	@echo 'check-functional boot in QEMU'\''s functional test runner (network)'
 	@echo 'fuzz         fuzz the devices, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
 	@echo 'run-hello    boot the hello guest interactively'
@@ -202,6 +203,18 @@ check-firmware: build guest firmware
 		DTMERGE=$(abspath $(DTMERGE)) \
 		PYTHONPATH=$(CURDIR)/tests/smoke$${PYTHONPATH:+:$$PYTHONPATH} \
 		$(PYTHON) -m unittest -v test_firmware test_rpi5_boot
+
+# The board's boot tests for QEMU's functional test runner, run as the
+# runner runs them, each by itself. The runner downloads the images they
+# boot, pinned by hash, to ~/.cache/qemu/download (QEMU_TEST_CACHE_DIR
+# overrides it); each test's console log is under
+# $(BUILD_DIR)/tests/functional/aarch64/.
+check-functional: build
+	cd $(BUILD_DIR) && MESON_BUILD_ROOT="$$PWD" \
+		QEMU_TEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) \
+		PYTHONPATH=$(CURDIR)/qemu/python:$(CURDIR)/qemu/tests/functional \
+		pyvenv/bin/python3 -B \
+		$(CURDIR)/qemu/tests/functional/aarch64/test_raspi5b.py
 
 # QEMU's generic fuzzer (tests/qtest/fuzz) on the machine's devices, with
 # ASan and UBSan and no devices but those the targets use. Each target reads
