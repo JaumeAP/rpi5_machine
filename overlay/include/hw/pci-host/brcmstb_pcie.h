@@ -39,6 +39,7 @@ struct BrcmstbPCIeRootPortState {
     PCIESlot parent_obj;
 
     bool l1ss;                  /* has the L1 PM Substates capability */
+    uint8_t revision;           /* its Revision ID */
 };
 
 struct BrcmstbPCIeRootPortClass {
@@ -102,6 +103,7 @@ struct BrcmstbPCIeHostState {
     bool l1ss;                  /* L1 PM Substates */
     bool preinit;               /* start as the boot firmware leaves it */
     uint32_t hw_revision;       /* MISC_REVISION */
+    uint8_t root_port_revision;
     MemoryRegion *dma_mr;
 
     char root_bus_path[16];     /* "dddd:00" */

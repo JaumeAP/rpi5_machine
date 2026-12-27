@@ -90,7 +90,7 @@ Run = collections.namedtuple("Run", "results out status timed_out")
 
 
 def run_suite(*machine_args, dtb=None, secure=False, bios=None, answer=None,
-              sd=True, moves=None):
+              sd=True, moves=None, stepping="c1"):
     """Boot the suite and return its Run.
 
     @dtb is a -dtb blob, None for the built-in tree, or "none" for no tree.
@@ -101,7 +101,7 @@ def run_suite(*machine_args, dtb=None, secure=False, bios=None, answer=None,
     @moves has the machine move to a new QEMU all the time (moving.py), as
     many times as the file @moves says after.
     """
-    machine = "raspi5b"
+    machine = f"raspi5b,soc-stepping={stepping}"
     if secure or bios:
         machine += ",secure=on"
     if dtb == "none":
@@ -231,6 +231,16 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
                 self.check(run, skipped)
                 self.assertIn("# EL3, 4 cores", run.out)
                 self.assertIn("# smp/sgi: 4 cores", run.out)
+
+    def test_d0(self):
+        """The suite on the D0 stepping, whose console has another
+        interrupt, which the tree gives"""
+        for secure in (False, True):
+            with self.subTest(secure=secure):
+                run = run_suite(secure=secure, stepping="d0")
+                self.assertExited(run)
+                self.assertIn("END: PASS", run.out, run.out)
+                self.assertEqual(set(run.results), EXPECTED, run.out)
 
     def test_moving(self):
         """The suite passes as its machine moves from QEMU to QEMU: every

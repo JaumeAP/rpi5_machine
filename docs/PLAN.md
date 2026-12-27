@@ -13,7 +13,7 @@ patches on a pinned QEMU release, and is not submitted upstream: QEMU's
 code-provenance policy (`docs/devel/code-provenance.rst`) declines
 contributions that include or derive from AI-generated content, and most
 of this repository was written with an AI assistant. The upstream
-submission work (WS0.5's series export, WS9.7, milestone M6) is retired;
+submission work (WS0.5's series export, WS9.7) is retired;
 QEMU's coding conventions are still followed, because they keep the code
 readable to QEMU developers and make rebasing onto new releases cheap.
 
@@ -102,7 +102,7 @@ and turns provisional values into verified ones. H never gates a milestone.
 | **M3** Linux on SD card | Raspberry Pi OS boots to a login prompt | WS2.3b–e, WS2.6, WS4.1–4.6, WS5.1, WS3.5 (WS5.2 deferred: no M3 boot needs it) | done: an unmodified Raspberry Pi OS Lite image (2026-09-15, trixie) boots from `-drive if=sd` with `scripts/rpi5-boot` to its login prompt; `reboot` and `poweroff` work (by hand: the image is not in CI) |
 | **M4** PCIe | PCIe root complexes and MSI | WS2.3f, WS6.1–6.5 | done: the stock Raspberry Pi OS kernel mounts its root file system from an NVMe drive and exchanges frames through an `igb` network card, both behind a switch on PCIe1 (`make check-firmware`; `igb` in place of virtio-net, which the kernel lacks) |
 | **M5** RP1 | 40-pin header, Ethernet, USB | WS7.1–7.12 | done: Linux networking over RP1 Ethernet, USB keyboard and mass storage, GPIO/I²C/SPI/UART qtests; bare-metal RP1 UART0 at `0x1f_0003_0000` |
-| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | QEMU's functional test runner boots the milestones' guests (`make check-functional`); migration and record/replay round trips pass; the fuzzer runs clean |
+| **M6** Hardening | functional tests, migration, fuzzing, steppings | WS9.3, WS9.5, WS9.6, WS9.8 | done: QEMU's functional test runner boots the milestones' guests (`make check-functional`); migration and record/replay round trips pass; the fuzzer runs clean |
 | **H** Hardware parity | provisional values verified on silicon | WS0.4, WS1.1, WS1.3, WS1.4, WS1.6, WS9.4 | golden dumps checked in; every hardware row of section 10 gone, with its `Unverified` markers; UART transcripts of the bare-metal suite identical on QEMU and hardware |
 
 ## 4. Dependency graph and execution order
@@ -2361,7 +2361,19 @@ and differ only in:
 * GIO AON's first bank: 15 lines, not 17;
 * UART10's interrupt: SPI 120, not 121;
 * the DMA requests (`dmas`) of the two HDMI audio outputs and SPI10;
-* the VideoCore VI, `brcm,bcm2712d0-vc6` ahead of `brcm,bcm2712-vc6`.
+* the VideoCore VI, `brcm,bcm2712d0-vc6` ahead of `brcm,bcm2712-vc6`;
+* the names of the GPIO lines that the D0 lacks, which are empty.
+
+*Delivered:* `-machine raspi5b,soc-stepping=d0` has the pin controllers, the
+always-on GPIOs, UART10's interrupt and the board revision (1.1, codes
+ending in `171`) of a D0, and its built-in tree differs from the C1's in
+what the firmware's `bcm2712d0` overlay changes, among the nodes it has.
+The root ports' revision is `0x30` (*unverified* (section 10)). The audio,
+SPI10 and VideoCore differences belong to devices that are not modelled. A
+`-dtb` for the other stepping gets a warning. `scripts/rpi5-boot --stepping
+d0` applies the firmware's `bcm2712d0` overlay to the card's tree first, as
+the firmware does. The bare-metal suite passes on it at EL2 and EL3, and
+Raspberry Pi OS's kernel mounts its root from the SD card.
 
 ## 7. Decisions
 
@@ -2406,8 +2418,7 @@ UART), `serial_hd(2..7)` RP1 UART0–5.
    (e.g. seL4, a custom verified kernel, TF-A, U-Boot, EDK2)? Their boot
    protocols decide the order of WS3.2 and WS3.3 and what WS9.2 tests
    first.
-3. **Stepping:** model C1 only, or D0 from the start (WS9.8)?
-4. **Display:** is the firmware framebuffer (WS8.1) enough, or is
+3. **Display:** is the firmware framebuffer (WS8.1) enough, or is
    HDMI/KMS needed?
 
 ## 10. Provisional values and deferred work
@@ -2456,3 +2467,4 @@ pin them check the model against itself, not against silicon.
 | P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P37 | the D0 stepping's PCIe root ports: revision `0x30`, which `lspci` shows on some Pi 5 and CM5 boards and `0x21` on others, taken to be the D0s' and the C1s'; everything else in them is a C1's | `overlay/hw/arm/bcm2712.c` | `overlay/tests/qtest/raspi5b-test.c` | WS0.4 |

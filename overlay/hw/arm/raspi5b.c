@@ -80,6 +80,7 @@ struct Raspi5bMachineState {
     /* The size of the image -bios loaded, which the built-in tree reserves */
     uint64_t armstub_size;
     bool secure;
+    BCM2712Stepping stepping;
     bool builtin_dtb;
     bool pcie2_preinit;
     /*
@@ -259,11 +260,12 @@ FIELD(REV_CODE, STYLE,         23, 1)
 #define REV_PROCESSOR_BCM2712   4
 #define REV_MANUFACTURER_SONY   0
 
-static uint32_t raspi5b_board_rev(uint64_t ram_size)
+/* Boards with a D0 are revision 1.1, those with a C1 1.0 */
+static uint32_t raspi5b_board_rev(uint64_t ram_size, BCM2712Stepping stepping)
 {
     uint32_t rev = 0;
 
-    rev = FIELD_DP32(rev, REV_CODE, REVISION, 0);        /* 1.0 */
+    rev = FIELD_DP32(rev, REV_CODE, REVISION, stepping == BCM2712_D0);
     rev = FIELD_DP32(rev, REV_CODE, TYPE, REV_TYPE_5B);
     rev = FIELD_DP32(rev, REV_CODE, PROCESSOR, REV_PROCESSOR_BCM2712);
     rev = FIELD_DP32(rev, REV_CODE, MANUFACTURER, REV_MANUFACTURER_SONY);
@@ -394,10 +396,28 @@ static const char raspi5b_gio_line_names[] =
     "WL_ON\0" "BT_ON\0" "WIFI_SDIO_CLK\0" "WIFI_SDIO_CMD\0" "WIFI_SDIO_D0\0"
     "WIFI_SDIO_D1\0" "WIFI_SDIO_D2\0" "WIFI_SDIO_D3";
 
+/* The D0 stepping has GPIO 1-4, 10-15 and 18-35 */
+static const char raspi5b_gio_line_names_d0[] =
+    "\0" "2712_BOOT_CS_N\0" "2712_BOOT_MISO\0" "2712_BOOT_MOSI\0"
+    "2712_BOOT_SCLK\0" "\0" "\0" "\0" "\0" "\0" "-\0" "-\0" "-\0" "-\0"
+    "PCIE_SDA\0" "PCIE_SCL\0" "\0" "\0" "-\0" "-\0" "PWR_GPIO\0"
+    "2712_G21_FS\0" "-\0" "-\0" "BT_RTS\0" "BT_CTS\0" "BT_TXD\0" "BT_RXD\0"
+    "WL_ON\0" "BT_ON\0" "WIFI_SDIO_CLK\0" "WIFI_SDIO_CMD\0" "WIFI_SDIO_D0\0"
+    "WIFI_SDIO_D1\0" "WIFI_SDIO_D2\0" "WIFI_SDIO_D3";
+
 static const char raspi5b_gio_aon_line_names[] =
     "RP1_SDA\0" "RP1_SCL\0" "RP1_RUN\0" "SD_IOVDD_SEL\0" "SD_PWR_ON\0"
     "SD_CDET_N\0" "SD_FLG_N\0" "-\0" "2712_WAKE\0" "2712_STAT_LED\0" "-\0"
     "-\0" "PMIC_INT\0" "UART_TX_FS\0" "UART_RX_FS\0" "-\0" "-\0" "\0" "\0"
+    "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0"
+    "HDMI0_SCL\0" "HDMI0_SDA\0" "HDMI1_SCL\0" "HDMI1_SDA\0" "PMIC_SCL\0"
+    "PMIC_SDA";
+
+/* The D0 stepping has no always-on GPIO 7, 10, 11, 15 and 16 */
+static const char raspi5b_gio_aon_line_names_d0[] =
+    "RP1_SDA\0" "RP1_SCL\0" "RP1_RUN\0" "SD_IOVDD_SEL\0" "SD_PWR_ON\0"
+    "SD_CDET_N\0" "SD_FLG_N\0" "\0" "2712_WAKE\0" "2712_STAT_LED\0" "\0"
+    "\0" "PMIC_INT\0" "UART_TX_FS\0" "UART_RX_FS\0" "\0" "\0" "\0" "\0"
     "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0" "\0"
     "HDMI0_SCL\0" "HDMI0_SDA\0" "HDMI1_SCL\0" "HDMI1_SDA\0" "PMIC_SCL\0"
     "PMIC_SDA";
@@ -410,7 +430,7 @@ static const char raspi5b_gio_aon_line_names[] =
  * accept. The power LED hangs off RP1: it is left out, because Linux's LED
  * driver would then keep the activity LED waiting for RP1's too.
  */
-static void raspi5b_fdt_gpio_users(void *fdt)
+static void raspi5b_fdt_gpio_users(void *fdt, BCM2712Stepping stepping)
 {
     g_autofree char *gio = bcm2712_fdt_node_path(fdt, BCM2712_GIO);
     g_autofree char *gio_aon = bcm2712_fdt_node_path(fdt, BCM2712_GIO_AON);
@@ -426,11 +446,20 @@ static void raspi5b_fdt_gpio_users(void *fdt)
 
     qemu_fdt_setprop(fdt, gio, "brcm,gpio-bank-widths", gio_widths,
                      sizeof(gio_widths));
-    qemu_fdt_setprop(fdt, gio, "gpio-line-names", raspi5b_gio_line_names,
-                     sizeof(raspi5b_gio_line_names));
-    qemu_fdt_setprop(fdt, gio_aon, "gpio-line-names",
-                     raspi5b_gio_aon_line_names,
-                     sizeof(raspi5b_gio_aon_line_names));
+    if (stepping == BCM2712_D0) {
+        qemu_fdt_setprop(fdt, gio, "gpio-line-names",
+                         raspi5b_gio_line_names_d0,
+                         sizeof(raspi5b_gio_line_names_d0));
+        qemu_fdt_setprop(fdt, gio_aon, "gpio-line-names",
+                         raspi5b_gio_aon_line_names_d0,
+                         sizeof(raspi5b_gio_aon_line_names_d0));
+    } else {
+        qemu_fdt_setprop(fdt, gio, "gpio-line-names", raspi5b_gio_line_names,
+                         sizeof(raspi5b_gio_line_names));
+        qemu_fdt_setprop(fdt, gio_aon, "gpio-line-names",
+                         raspi5b_gio_aon_line_names,
+                         sizeof(raspi5b_gio_aon_line_names));
+    }
 
     qemu_fdt_add_subnode(fdt, button_pin);
     qemu_fdt_setprop_string(fdt, button_pin, "function", "gpio");
@@ -661,7 +690,7 @@ static void *raspi5b_get_dtb(const struct arm_boot_info *info, int *size)
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 2);
 
     bcm2712_fdt_populate(&s->soc, fdt);
-    raspi5b_fdt_gpio_users(fdt);
+    raspi5b_fdt_gpio_users(fdt, s->soc.stepping);
     raspi5b_fdt_sd_slot(fdt);
     raspi5b_fdt_rp1(fdt);
 
@@ -945,6 +974,28 @@ static void raspi5b_fdt_spi_dma(void *fdt)
     }
 }
 
+static const char *const raspi5b_steppings[BCM2712_NUM_STEPPINGS] = {
+    [BCM2712_C1] = "c1",
+    [BCM2712_D0] = "d0",
+};
+
+/*
+ * A tree for the other stepping boots, but with UART10's interrupt and pin
+ * settings that go nowhere: say so
+ */
+static void raspi5b_check_stepping(BCM2712Stepping stepping, const void *fdt)
+{
+    const char *other = stepping == BCM2712_D0 ? "brcm,bcm2712c0-pinctrl"
+                                               : "brcm,bcm2712d0-pinctrl";
+
+    if (fdt_node_offset_by_compatible(fdt, -1, other) >= 0) {
+        warn_report("the device tree is for the BCM2712's %s stepping, "
+                    "not soc-stepping=%s",
+                    raspi5b_steppings[!stepping],
+                    raspi5b_steppings[stepping]);
+    }
+}
+
 /*
  * What the firmware changes in the tree before it starts the OS, for any
  * tree: the built-in one (see raspi5b_get_dtb()) or a -dtb blob. The rest
@@ -955,6 +1006,7 @@ static void raspi5b_modify_dtb(const struct arm_boot_info *info, void *fdt)
     const Raspi5bMachineState *s =
         container_of(info, Raspi5bMachineState, binfo);
 
+    raspi5b_check_stepping(s->stepping, fdt);
     raspi5b_fdt_identity(s, fdt);
     raspi5b_fdt_bootargs(s, fdt, info->dtb_filename);
     raspi5b_fdt_chosen(s, fdt, info->ram_size);
@@ -1512,7 +1564,7 @@ static void raspi5b_machine_init(MachineState *machine)
                      BCM2712_VC_RAM_BASE);
         exit(EXIT_FAILURE);
     }
-    s->board_rev = raspi5b_board_rev(machine->ram_size);
+    s->board_rev = raspi5b_board_rev(machine->ram_size, s->stepping);
 
     memory_region_add_subregion(get_system_memory(), BCM2712_RAM_BASE,
                                 machine->ram);
@@ -1521,6 +1573,7 @@ static void raspi5b_machine_init(MachineState *machine)
     soc = DEVICE(&s->soc);
     qdev_prop_set_uint32(soc, "num-cpus", machine->smp.cpus);
     qdev_prop_set_bit(soc, "has-el3", s->secure);
+    qdev_prop_set_uint8(soc, "stepping", s->stepping);
     qdev_prop_set_bit(soc, "pcie2-preinit", s->pcie2_preinit);
     object_property_set_link(OBJECT(soc), "ram", OBJECT(machine->ram),
                              &error_abort);
@@ -1567,6 +1620,22 @@ static void raspi5b_machine_init(MachineState *machine)
     }
     qemu_register_reset_nosnapshotload(raspi5b_bootloader, s);
     vmstate_register(NULL, 0, &vmstate_raspi5b, s);
+}
+
+static char *raspi5b_get_stepping(Object *obj, Error **errp)
+{
+    return g_strdup(raspi5b_steppings[RASPI5B_MACHINE(obj)->stepping]);
+}
+
+static void raspi5b_set_stepping(Object *obj, const char *value, Error **errp)
+{
+    for (int i = 0; i < ARRAY_SIZE(raspi5b_steppings); i++) {
+        if (!strcmp(value, raspi5b_steppings[i])) {
+            RASPI5B_MACHINE(obj)->stepping = i;
+            return;
+        }
+    }
+    error_setg(errp, "soc-stepping must be c1 or d0, not '%s'", value);
 }
 
 static bool raspi5b_get_secure(Object *obj, Error **errp)
@@ -1799,6 +1868,14 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
         "firmware's TF-A BL31, which -bios loads when on. A Linux "
         "Image given with -kernel starts at EL2 either way; EL3 "
         "needs -bios or an ELF -kernel");
+
+    object_class_property_add_str(oc, "soc-stepping", raspi5b_get_stepping,
+                                  raspi5b_set_stepping);
+    object_class_property_set_description(oc, "soc-stepping",
+        "The BCM2712's stepping: c1 (the default), of the first boards, or "
+        "d0, of later ones, which are board revision 1.1. A -dtb must be "
+        "for the same one: the firmware's bcm2712-rpi-5-b.dtb is for a C1, "
+        "its bcm2712d0-rpi-5-b.dtb for a D0");
 
     object_class_property_add_bool(oc, "builtin-dtb",
                                    raspi5b_get_builtin_dtb,

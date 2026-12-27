@@ -809,6 +809,75 @@ def config(text, files=None, partition=1, verbose=False, requested=0,
     return result, logs
 
 
+@unittest.skipUnless(HAVE_DTMERGE, "needs dtc, fdtget, fdtput and dtmerge "
+                     "(make build)")
+class SteppingTest(unittest.TestCase):
+    """A D0 stepping's device tree: the C1's with the firmware's overlay"""
+
+    def tree(self, files, config="", stepping="d0"):
+        fs = FakeFs({"config.txt": config, "kernel_2712.img": b"kernel",
+                     **files})
+        with Logs() as logs:
+            boot = rb.Boot(fs, rb.Config(fs, "config.txt", rb.BootVars(1),
+                                         False))
+            rb.choose_files(boot, False)
+            rb.compose_tree(boot, False, str(DTMERGE), stepping)
+        return fdt.parse(boot.tree), logs
+
+    def test_overlay(self):
+        """The overlay goes first, on a D0 only"""
+        files = {"bcm2712-rpi-5-b.dtb": dtc(BASE_DTS),
+                 "overlays/bcm2712d0.dtbo": dtc(OVERLAY_DTS)}
+        tree, logs = self.tree(files)
+        self.assertEqual(logs, [])
+        self.assertIn("/rtc@68", tree)
+        tree, logs = self.tree(files, stepping="c1")
+        self.assertEqual(logs, [])
+        self.assertNotIn("/rtc@68", tree)
+
+    def test_missing(self):
+        """Without the overlay, the C1's tree, and a word about it"""
+        _, logs = self.tree({"bcm2712-rpi-5-b.dtb": dtc(BASE_DTS)})
+        self.assertEqual(len(logs), 1)
+        self.assertIn("failed to load overlay 'bcm2712d0'", logs[0])
+
+    def test_own_tree(self):
+        """A tree made for the D0 gets no overlay"""
+        _, logs = self.tree({"bcm2712d0-rpi-5-b.dtb": dtc(BASE_DTS)},
+                            "device_tree=bcm2712d0-rpi-5-b.dtb\n")
+        self.assertEqual(logs, [])
+
+    def test_machine(self):
+        """QEMU gets the stepping"""
+        for options, expected in (((), False), (("--stepping", "d0"), True)):
+            with self.subTest(options=options), \
+                 tempfile.TemporaryDirectory() as tmp:
+                image = Path(tmp) / "card.img"
+                make_card(image, {"config.txt": "device_tree=\n",
+                                  "kernel8.img": b"kernel"})
+                args = rb.parse_args([*options, str(image)])
+                with Logs():
+                    boot = rb.prepare(str(image), args, rb.Reset())
+                cmd = rb.qemu_command(args, str(image), boot,
+                                      {"kernel": "kernel"}, rb.Reset())
+                self.assertEqual("soc-stepping=d0" in " ".join(cmd), expected)
+
+    @unittest.skipUnless(OVERLAYS.exists() and FIRMWARE_DTB.exists(),
+                         "run through 'make check-firmware'")
+    def test_firmware(self):
+        """The firmware release's own overlay and tree"""
+        tree, logs = self.tree({
+            "bcm2712-rpi-5-b.dtb": FIRMWARE_DTB.read_bytes(),
+            "overlays/bcm2712d0.dtbo":
+                (OVERLAYS / "bcm2712d0.dtbo").read_bytes()})
+        self.assertEqual(logs, [])
+        soc = "/soc@107c000000"
+        self.assertEqual(tree[f"{soc}/pinctrl@7d504100"]["compatible"],
+                         b"brcm,bcm2712d0-pinctrl\0")
+        self.assertEqual(tree[f"{soc}/serial@7d001000"]["interrupts"],
+                         struct.pack(">3I", 0, 120, 4))
+
+
 def boot_files(text, files, verbose=False):
     """The files a boot loads, as config.txt @text chooses them from
     @files: (the Boot, what was logged)"""

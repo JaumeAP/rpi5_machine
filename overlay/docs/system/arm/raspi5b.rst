@@ -196,6 +196,20 @@ an ELF file (entered at its entry point). With ``secure=on`` and no
 boards, and the device tree of an ELF file goes at the base of RAM if it
 fits below the image.
 
+BCM2712 steppings
+-----------------
+
+The first boards have the C1 stepping of the BCM2712, which the machine
+models by default, and later ones the D0. ``-machine
+raspi5b,soc-stepping=d0`` models a D0: the debug UART interrupts on SPI 120
+instead of 121, the pin controllers are smaller with other registers, the
+always-on GPIO block has no lines 15 and 16, and the board is revision 1.1.
+
+Software finds these in the device tree, so a tree given with ``-dtb`` must
+be for the same stepping: from Raspberry Pi's firmware,
+``bcm2712-rpi-5-b.dtb`` for a C1 and ``bcm2712d0-rpi-5-b.dtb`` for a D0. The
+machine warns when it is not. The built-in tree follows ``soc-stepping``.
+
 Booting firmware with ``-bios``
 -------------------------------
 

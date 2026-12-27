@@ -31,8 +31,9 @@ raspi5b: PSCI SYSTEM_OFF
 
 Milestones M1 (bare-metal and microkernel bring-up), M2 (the Pi's own
 boot chain: TF-A, U-Boot and UEFI run unmodified), M3 (Raspberry Pi OS
-Lite boots from an SD card to its login prompt) and M4 (PCI Express, with
-an NVMe root file system) are done; M5 (RP1) is under way.
+Lite boots from an SD card to its login prompt), M4 (PCI Express, with an
+NVMe root file system), M5 (RP1, with Ethernet, USB and the 40-pin header)
+and M6 (fuzzing, save and restore, record/replay, both steppings) are done.
 
 | Area | State |
 | --- | --- |
@@ -59,6 +60,7 @@ an NVMe root file system) are done; M5 (RP1) is under way.
 | Linux: stock Raspberry Pi OS kernel mounts its root file system from an SD card, on the built-in device tree or `bcm2712-rpi-5-b.dtb`, started directly or by U-Boot from the card | smoke-tested |
 | SD card images booted as a Pi 5's firmware boots them (`scripts/rpi5-boot`): `config.txt` with its filters, the kernel, device tree, overlays and parameters (applied with the firmware's own code, `dtmerge`), initramfs and command line it names, the card read again at each reboot with what the reboot left (tryboot, the boot count, the partition asked for) | done: Raspberry Pi OS Lite (2026-09-15 and 2026-12-24, trixie) boots to its login prompt, and `reboot` and `poweroff` work (by hand); smoke-tested in CI with Raspberry Pi OS's kernel, overlays and boot files |
 | VideoCore mailbox and firmware property channel: BCM283x tag set, board and firmware identity, and the Pi 5's own answers: its clocks (cpufreq), power domains, reboot flags (tryboot), real-time clock (`hwclock`) and the SoC's temperature (`GET_TEMPERATURE`), and `vcgencmd`'s text commands for them (`measure_temp`, `measure_clock`, `get_config`, `get_throttled`, `version`); the framebuffer, the machine's display, within the VideoCore's 4 MiB | done |
+| Both steppings of the BCM2712: C1, and D0 with `-machine soc-stepping=d0` | done |
 | Snapshots, migration, and record/replay with one core: the suite and Linux go on through dozens of moves from one QEMU to the next, and recorded runs replay bit for bit | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |

@@ -435,6 +435,15 @@ class SdBootTest(unittest.TestCase):
                 self.assertRootMounted(*converse(args,
                                                  [(ROOT_MOUNTED, None, None)]))
 
+    def test_linux_d0(self):
+        """The same on the D0 stepping"""
+        reached, out = converse(["-M", "raspi5b,soc-stepping=d0",
+                                 "-kernel", str(KERNEL),
+                                 "-append", SD_CMDLINE, *self.sd_args()],
+                                [(ROOT_MOUNTED, None, None)])
+        self.assertRootMounted(reached, out)
+        self.assertIn("Machine model: Raspberry Pi 5 Model B Rev 1.1", out)
+
     def test_replay(self):
         """A recorded boot from the card, to the panic at the lack of an
         init, replays bit for bit"""

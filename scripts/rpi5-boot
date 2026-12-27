@@ -59,6 +59,8 @@ DEFAULT_DTB = "bcm2712-rpi-5-b.dtb"
 DEFAULT_KERNELS = ("kernel_2712.img", "kernel8.img")
 PLATFORM = "bcm2712"
 BOARD_TYPE = 0x17
+# The overlay it applies first to DEFAULT_DTB, a C1 stepping's, on a D0
+D0_OVERLAY = "bcm2712d0"
 # The raspi5b machine's serial number unless "serial=" sets another
 MACHINE_SERIAL = 0x0123456789abcdef
 # The firmware's reboot flag that makes the next boot a tryboot
@@ -905,14 +907,15 @@ def overlay_files(boot, overlays, map_file, name):
     return True
 
 
-def compose_tree(boot, verbose, dtmerge=None):
+def compose_tree(boot, verbose, dtmerge=None, stepping="c1"):
     """The device tree with config.txt's overlays and parameters applied,
     in order, as the firmware applies them: a dtparam line sets the open
     overlay's parameter of that name, or else the base tree's, and the
     overlay is merged when the next dtoverlay line (or the end) closes
     it. Each is applied by dtmerge; a parameter or overlay that fails is
     skipped, as the firmware skips it (Raspberry Pi OS's config.txt sets
-    "audio", which a Pi 5's tree lacks)."""
+    "audio", which a Pi 5's tree lacks). For a D0 @stepping, the overlay
+    with its differences comes first."""
     fs = boot.fs
     with tempfile.TemporaryDirectory(prefix=f"{PROG}-") as tmp:
         tree = os.path.join(tmp, "tree.dtb")
@@ -969,6 +972,21 @@ def compose_tree(boot, verbose, dtmerge=None):
                 else:
                     report(param, said)
             os.replace(base, tree)
+
+        # A tree made for the D0 (named by device_tree=) needs none
+        if stepping == "d0" and "d0-" not in os.path.basename(boot.dtb):
+            path = os.path.join(overlays, D0_OVERLAY + ".dtbo")
+            if overlay_files(boot, overlays, map_file, D0_OVERLAY):
+                ok, said = merge.run(path, [], cand)
+            else:
+                ok, said = False, ["not an overlay's name"]
+            if ok:
+                os.replace(cand, tree)
+                if verbose:
+                    log(f"loaded overlay '{D0_OVERLAY}'")
+            else:
+                log(f"failed to load overlay '{D0_OVERLAY}': "
+                    f"{'; '.join(said) or 'dtmerge failed'}")
 
         overlay = None              # the open overlay: [path, params]
 
@@ -1137,7 +1155,7 @@ def prepare(image, args, reset):
     boot = Boot(fs, config, part.number)
     choose_files(boot, verbose)
     if boot.dtb:
-        compose_tree(boot, verbose, args.dtmerge)
+        compose_tree(boot, verbose, args.dtmerge, args.stepping)
     kernel_cmdline(boot, args.root, args.append)
     for name, default, why in (
             ("arm_64bit", 1, "a Pi 5 runs only 64-bit kernels"),
@@ -1205,6 +1223,8 @@ def qemu_command(args, image, boot, files, reset):
     the machine reports the partition the files come from, and starts
     with what the reset left"""
     machine = ["raspi5b"]
+    if args.stepping != "c1":
+        machine.append(f"soc-stepping={args.stepping}")
     if boot.armstub:
         machine.append("secure=on")
     # Where the firmware loads the kernel and writes the tree, with the
@@ -1379,6 +1399,11 @@ def parse_args(argv):
                         "root=DEVICE, such as /dev/mmcblk0p2")
     parser.add_argument("--append", metavar="ARGS", default="",
                         help="add ARGS to the kernel's command line")
+    parser.add_argument("--stepping", choices=("c1", "d0"), default="c1",
+                        help="the BCM2712's stepping: c1, of the first "
+                        "boards, or d0, of later ones, for which the "
+                        "device tree gets the bcm2712d0 overlay (default: "
+                        "%(default)s)")
     parser.add_argument("--graphics", action="store_true",
                         help="keep QEMU's display, and its default serial "
                         "and monitor, instead of -nographic")
