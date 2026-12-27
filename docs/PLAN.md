@@ -2292,6 +2292,8 @@ passes from there each time. These found:
 
 * Linux hung after a load: QEMU did not migrate the EL2 and Secure timers,
   and Linux's tick is EL2's (`patches/0050-*`);
+* a core asleep in a WFE slept on after a load, whatever events it was sent:
+  QEMU did not migrate why it was halted (`patches/0053-*`);
 * the RP1's USB controllers read their rings as they load, before the PCIe
   windows were back: the root complex and the RP1 now load first.
 

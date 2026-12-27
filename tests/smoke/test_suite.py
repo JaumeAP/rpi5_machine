@@ -257,12 +257,21 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
     def test_snapshot(self):
         """savevm in the middle of the suite, and loadvm twice, later on:
         each time it goes on from there, and it passes in the end"""
-        log, image = self.tmp / "serial", self.tmp / "sd.img"
+        # At EL3, it is saved after the last reset, while the other cores
+        # sleep in WFE until the smp tests' SEV
+        for secure, middle in ((False, "PASS: gic/"),
+                               (True, "PASS: reset/system-reset")):
+            with self.subTest(secure=secure):
+                self.snapshot(secure, middle)
+
+    def snapshot(self, secure, middle):
+        log, image = self.tmp / f"serial-{secure}", self.tmp / "sd.img"
         write_sd_image(image)
         log.touch()
         # Snapshots go to the overlay that snapshot=on puts on the card
-        qemu = Qmp(self, "-M", "raspi5b", "-kernel", str(SUITE),
-                   "-rtc", "clock=vm", "-drive",
+        qemu = Qmp(self, "-M", f"raspi5b,secure={'on' if secure else 'off'}",
+                   "-kernel", str(SUITE), "-rtc", "clock=vm",
+                   "-semihosting-config", "enable=on,target=native", "-drive",
                    f"if=sd,format=raw,file={image},snapshot=on",
                    serial=f"file:{log}")
 
@@ -277,7 +286,7 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
                 qemu.execute("human-monitor-command",
                              **{"command-line": command}), "")
 
-        wait("PASS: gic/", 1)
+        wait(middle, 1)
         monitor("savevm middle")
         for count in (1, 2):
             wait("PASS: timer/el1-physical", count)
