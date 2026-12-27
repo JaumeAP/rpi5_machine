@@ -118,7 +118,9 @@ struct Raspi5bMachineState {
  * GPIO 9 lights the green activity LED while driven low. Both lines are
  * pulled up. So is AON GPIO 5 (SD_CDET_N), which the SD card slot's
  * switch pulls low while a card is in; AON GPIO 4 switches the card's
- * supply on, and AON GPIO 3 its signalling from 3.3 V to 1.8 V.
+ * supply on, and AON GPIO 3 its signalling from 3.3 V to 1.8 V. The
+ * firmware leaves the supply on for the OS, so AON GPIO 4 is held high
+ * until the guest drives it.
  */
 #define RASPI5B_GIO_PWR_BUTTON          20
 #define RASPI5B_AON_GPIO_SD_IO_1V8      3
@@ -1482,6 +1484,7 @@ static void raspi5b_wire_gpio(Raspi5bMachineState *s)
     qdev_connect_gpio_out(DEVICE(&s->rp1.gpio), RASPI5B_RP1_GPIO_PWR_LED,
                           qdev_get_gpio_in(DEVICE(pwr_led), 0));
 
+    qemu_set_irq(qdev_get_gpio_in(gio_aon, RASPI5B_AON_GPIO_SD_VCC), 1);
     qdev_connect_gpio_out_named(DEVICE(&s->soc.sdio[0]), "card-inserted", 0,
         qemu_irq_invert(qdev_get_gpio_in(gio_aon,
                                           RASPI5B_AON_GPIO_SD_CDET_N)));
@@ -1490,12 +1493,15 @@ static void raspi5b_wire_gpio(Raspi5bMachineState *s)
 /*
  * The card in the SD card slot, from -drive if=sd. Without one, QEMU's
  * default drive stands in, a slot without a card until the monitor's
- * "change sd0" inserts one; with -nodefaults, the slot stays empty.
+ * "change sd0" inserts one; with -nodefaults, the slot stays empty. The
+ * lines that switch the slot's supply and its signals to 1.8 V go to the
+ * card, which heeds them if it has "uhs-i" set.
  */
 static void raspi5b_sd_card(Raspi5bMachineState *s)
 {
     DriveInfo *di = drive_get(IF_SD, 0, 0);
     BusState *bus = qdev_get_child_bus(DEVICE(&s->soc), "sd-bus");
+    DeviceState *gio_aon = DEVICE(&s->soc.gio_aon);
     DeviceState *card;
 
     if (!di) {
@@ -1507,6 +1513,10 @@ static void raspi5b_sd_card(Raspi5bMachineState *s)
     qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(di),
                             &error_fatal);
     qdev_realize_and_unref(card, bus, &error_fatal);
+    qdev_connect_gpio_out(gio_aon, RASPI5B_AON_GPIO_SD_VCC,
+                          qdev_get_gpio_in_named(card, "supply", 0));
+    qdev_connect_gpio_out(gio_aon, RASPI5B_AON_GPIO_SD_IO_1V8,
+                          qdev_get_gpio_in_named(card, "signal-1v8", 0));
 }
 
 /*

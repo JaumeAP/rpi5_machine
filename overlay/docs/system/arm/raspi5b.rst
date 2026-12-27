@@ -564,6 +564,15 @@ empty.
 
 QEMU's cards move data 512 bytes at a time, at a few MB/s.
 
+``-global sd-card.uhs-i=on`` gives a card above 2 GiB a UHS-I interface:
+it takes 1.8 V signals and the modes SDR50 and SDR104, tuning included.
+The guest then has to switch the slot as on the board: GIO AON 3
+(``SD_IOVDD_SEL``) high for signals at 1.8 V, and GIO AON 4
+(``SD_PWR_ON``) low to cut the card's supply, without which a card at
+1.8 V does not go back to 3.3 V. The clock has no effect on the card, and
+tuning succeeds at once, so a guest that passes here can still fail on a
+board.
+
 Device tree
 -----------
 

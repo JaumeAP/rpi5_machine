@@ -2642,13 +2642,16 @@ typedef struct Gio {
 /* The board's use of the lines (raspi5b.c) */
 #define PWR_BUTTON_GIO          20      /* low while pressed */
 #define PWR_BUTTON_PRESS_NS     (200 * SCALE_MS)
+#define SD_IO_1V8_AON_GPIO      3       /* the card's signals at 1.8 V */
+#define SD_VCC_AON_GPIO         4       /* the card's supply */
 #define SD_CDET_AON_GPIO        5       /* low while a card is in */
 #define ACT_LED_AON_GPIO        9       /* lit while low */
 
 static const Gio gios[] = {
     { "gio",        0x107d508500ULL, { 32, 22 }, { BIT(PWR_BUTTON_GIO) } },
     { "gio-aon",    0x107d517c00ULL, { 17, 6 },
-      { BIT(SD_CDET_AON_GPIO) | BIT(ACT_LED_AON_GPIO) } },
+      { BIT(SD_VCC_AON_GPIO) | BIT(SD_CDET_AON_GPIO) |
+        BIT(ACT_LED_AON_GPIO) } },
 };
 
 #define GIO             (&gios[0])
@@ -4048,6 +4051,7 @@ static const Sdio sdios[] = {
 #define SDHCI_INT_STATUS        0x30
 #define SDHCI_INT_ENABLE        0x34
 #define SDHCI_SIGNAL_ENABLE     0x38
+#define SDHCI_HOST_CONTROL2     0x3e
 #define SDHCI_CAPABILITIES      0x40
 #define SDHCI_CAPABILITIES_1    0x44
 #define SDHCI_ADMA_ADDRESS      0x58
@@ -4070,6 +4074,11 @@ static const Sdio sdios[] = {
 #define SDHCI_CMD_R1B           (SDHCI_CMD_RESP_SHORT_BUSY | SDHCI_CMD_CRC | \
                                  SDHCI_CMD_INDEX)
 #define SDHCI_CARD_PRESENT      BIT(16)
+#define SDHCI_DATA_LVL_MASK     0x00f00000
+#define SDHCI_CTRL_UHS_SDR104   0x0003
+#define SDHCI_CTRL_VDD_180      0x0008
+#define SDHCI_CTRL_EXEC_TUNING  0x0040
+#define SDHCI_CTRL_TUNED_CLK    0x0080
 #define SDHCI_CTRL_ADMA64       0x18
 #define SDHCI_POWER_ON          0x01
 #define SDHCI_POWER_330         0x0e
@@ -4109,10 +4118,13 @@ static const Sdio sdios[] = {
 #define SD_GO_IDLE_STATE        0
 #define SD_ALL_SEND_CID         2
 #define SD_SEND_RELATIVE_ADDR   3
+#define SD_SWITCH               6
 #define SD_SELECT_CARD          7
 #define SD_SEND_IF_COND         8
+#define SD_SWITCH_VOLTAGE       11
 #define SD_READ_SINGLE_BLOCK    17
 #define SD_READ_MULTIPLE_BLOCK  18
+#define SD_SEND_TUNING_BLOCK    19
 #define SD_WRITE_SINGLE_BLOCK   24
 #define SD_WRITE_MULTIPLE_BLOCK 25
 #define SD_SET_WRITE_PROT       28
@@ -4123,6 +4135,7 @@ static const Sdio sdios[] = {
 #define SD_APP_CMD              55
 #define SD_IF_COND_CHECK        0x1aa           /* 2.7-3.6 V, check pattern */
 #define SD_OCR_VDD_32_34        (BIT(20) | BIT(21))
+#define SD_OCR_S18              BIT(24)         /* S18R and S18A */
 #define SD_OCR_HCS              BIT(30)
 #define SD_OCR_BUSY             BIT(31)         /* set once powered up */
 #define SD_CSR_WP_ERASE_SKIP    BIT(15)         /* card status, in R1 */
@@ -4886,6 +4899,166 @@ static void test_sdio_migrate(void)
     sd_check_block(buf, 9);
     sd_read_pio(dst, 10, buf);
     sd_check_block(buf, 10);
+
+    qtest_quit(dst);
+    unlink(file);
+    unlink(image);
+}
+
+/* Switch the card's supply, and its signals between 3.3 V and 1.8 V */
+static void sd_slot_lines(QTestState *qts, bool supply, bool low)
+{
+    gio_writel(qts, GIO_AON, 0, GIO_DATA, supply << SD_VCC_AON_GPIO |
+               low << SD_IO_1V8_AON_GPIO);
+    gio_writel(qts, GIO_AON, 0, GIO_IODIR,
+               ~(uint32_t)(BIT(SD_VCC_AON_GPIO) | BIT(SD_IO_1V8_AON_GPIO)));
+}
+
+/* The card does not hear this command */
+static void sd_silent(QTestState *qts, int index, uint32_t arg)
+{
+    sdio_issue(qts, SDIO1, index, arg, SDHCI_CMD_R1);
+    g_assert_cmphex(sdio_readl(qts, SDIO1, SDHCI_INT_STATUS) &
+                    SDHCI_INT_TIMEOUT, ==, SDHCI_INT_TIMEOUT);
+    sdio_writel(qts, SDIO1, SDHCI_INT_STATUS, UINT32_MAX);
+}
+
+/* Start a card that asks for 1.8 V; returns the answer to ACMD41 */
+static uint32_t sd_card_op_cond(QTestState *qts)
+{
+    const Sdio *sdio = SDIO1;
+
+    sdio_start(qts, sdio);
+    sdio_command(qts, sdio, SD_GO_IDLE_STATE, 0, SDHCI_CMD_RESP_NONE);
+    sdio_command(qts, sdio, SD_SEND_IF_COND, SD_IF_COND_CHECK, SDHCI_CMD_R1);
+    sdio_command(qts, sdio, SD_APP_CMD, 0, SDHCI_CMD_R1);
+    return sdio_command(qts, sdio, SD_APP_OP_COND,
+                        SD_OCR_HCS | SD_OCR_S18 | SD_OCR_VDD_32_34,
+                        SDHCI_CMD_RESP_SHORT);
+}
+
+/* CMD6 with @arg: returns byte @at of the 64 */
+static uint8_t sd_switch(QTestState *qts, uint32_t arg, int at)
+{
+    uint8_t status[64];
+
+    sdio_writew(qts, SDIO1, SDHCI_BLOCK_SIZE, sizeof(status));
+    sdio_writew(qts, SDIO1, SDHCI_BLOCK_COUNT, 1);
+    sdio_writew(qts, SDIO1, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+    sdio_command(qts, SDIO1, SD_SWITCH, arg, SDHCI_CMD_R1 | SDHCI_CMD_DATA);
+    sd_read_words(qts, status, sizeof(status));
+    sd_transfer_end(qts, SDIO1);
+    return status[at];
+}
+
+/* Read block @block of a card above 2 GiB, which takes block addresses */
+static void sd_read_high_capacity(QTestState *qts, uint32_t block)
+{
+    uint8_t buf[SD_BLOCK_SIZE];
+
+    sdio_writew(qts, SDIO1, SDHCI_BLOCK_SIZE, SD_BLOCK_SIZE);
+    sdio_writew(qts, SDIO1, SDHCI_BLOCK_COUNT, 1);
+    sdio_writew(qts, SDIO1, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+    sdio_command(qts, SDIO1, SD_READ_SINGLE_BLOCK, block,
+                 SDHCI_CMD_R1 | SDHCI_CMD_DATA);
+    sd_read_words(qts, buf, sizeof(buf));
+    sd_transfer_end(qts, SDIO1);
+    sd_check_block(buf, block);
+}
+
+/* From the answer to ACMD41 on: go to 1.8 V as Linux does, and select */
+static void sd_card_to_1v8(QTestState *qts)
+{
+    const Sdio *sdio = SDIO1;
+    uint32_t rca;
+
+    sdio_command(qts, sdio, SD_SWITCH_VOLTAGE, 0, SDHCI_CMD_R1);
+    g_assert_cmphex(sdio_readl(qts, sdio, SDHCI_PRESENT_STATE) &
+                    SDHCI_DATA_LVL_MASK, ==, 0);
+    sd_silent(qts, SD_APP_CMD, 0);
+    sd_slot_lines(qts, true, true);
+    sdio_writew(qts, sdio, SDHCI_HOST_CONTROL2, SDHCI_CTRL_VDD_180);
+    g_assert_cmphex(sdio_readl(qts, sdio, SDHCI_PRESENT_STATE) &
+                    SDHCI_DATA_LVL_MASK, ==, SDHCI_DATA_LVL_MASK);
+    sdio_command(qts, sdio, SD_ALL_SEND_CID, 0,
+                 SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC);
+    rca = sdio_command(qts, sdio, SD_SEND_RELATIVE_ADDR, 0,
+                       SDHCI_CMD_R1) >> 16;
+    sdio_command(qts, sdio, SD_SELECT_CARD, rca << 16, SDHCI_CMD_R1B);
+}
+
+/*
+ * A card with uhs-i goes to 1.8 V and SDR104 and is tuned, survives a
+ * migration there, and goes back to 3.3 V when its supply is cut and not
+ * before. Without uhs-i, a card does not offer 1.8 V.
+ */
+static void test_sdio_uhs(void)
+{
+    g_autofree char *image = sd_image_window(4 * GiB, 0, 1 * MiB);
+    g_autofree char *file = g_strdup_printf("%s/raspi5b-uhs-%d.mig",
+                                            g_get_tmp_dir(), getpid());
+    g_autofree char *out = g_strdup_printf("exec:cat > %s", file);
+    g_autofree char *in = g_strdup_printf("exec:cat %s", file);
+    g_autofree char *args = g_strdup_printf(
+        "-machine raspi5b -m 1G -drive if=sd,file=%s,format=raw", image);
+    const uint32_t ready = SD_OCR_BUSY | SD_OCR_HCS;
+    QTestState *qts = qtest_init(args), *dst;
+
+    g_assert_cmphex(sd_card_op_cond(qts) & (ready | SD_OCR_S18), ==, ready);
+    qtest_quit(qts);
+
+    qts = qtest_initf("%s -global sd-card.uhs-i=on", args);
+    g_assert_cmphex(sd_card_op_cond(qts) & (ready | SD_OCR_S18), ==,
+                    ready | SD_OCR_S18);
+    sd_card_to_1v8(qts);
+    /* SDR12 to SDR104 are there, and there is no DDR50 */
+    g_assert_cmphex(sd_switch(qts, 0x00fffff3, 13), ==, 0x0f);
+    g_assert_cmphex(sd_switch(qts, 0x80fffff4, 16), ==, 0x0f);
+    g_assert_cmphex(sd_switch(qts, 0x80fffff3, 16), ==, 0x03);
+
+    /* Tuning takes one block, and the card goes on */
+    sdio_writew(qts, SDIO1, SDHCI_HOST_CONTROL2, SDHCI_CTRL_VDD_180 |
+                SDHCI_CTRL_UHS_SDR104 | SDHCI_CTRL_EXEC_TUNING);
+    sdio_writew(qts, SDIO1, SDHCI_BLOCK_SIZE, 64);
+    sdio_writew(qts, SDIO1, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+    sdio_issue(qts, SDIO1, SD_SEND_TUNING_BLOCK, 0,
+               SDHCI_CMD_R1 | SDHCI_CMD_DATA);
+    g_assert_cmphex(sdio_readl(qts, SDIO1, SDHCI_INT_STATUS), ==,
+                    SDHCI_INT_RESPONSE | SDHCI_INT_DATA_AVAIL);
+    sdio_writel(qts, SDIO1, SDHCI_INT_STATUS, UINT32_MAX);
+    g_assert_cmphex(qtest_readw(qts, SDIO1->base + SDHCI_HOST_CONTROL2), ==,
+                    SDHCI_CTRL_VDD_180 | SDHCI_CTRL_UHS_SDR104 |
+                    SDHCI_CTRL_TUNED_CLK);
+    sd_read_high_capacity(qts, 9);
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'migrate',"
+                             "  'arguments': { 'uri': %s } }", out);
+    wait_for_migration(qts);
+    qtest_quit(qts);
+    dst = qtest_initf("%s -global sd-card.uhs-i=on -incoming defer", args);
+    qtest_qmp_assert_success(dst, "{ 'execute': 'migrate-incoming',"
+                             "  'arguments': { 'uri': %s } }", in);
+    wait_for_migration(dst);
+    sd_read_high_capacity(dst, 10);
+
+    /* CMD0 leaves the card at 1.8 V, where it does not offer it again */
+    g_assert_cmphex(sd_card_op_cond(dst) & (ready | SD_OCR_S18), ==, ready);
+    /* Nor does it hear a host that is back at 3.3 V */
+    sd_slot_lines(dst, true, false);
+    sd_silent(dst, SD_APP_CMD, 0);
+    /* Cutting the supply helps */
+    sd_slot_lines(dst, false, false);
+    sd_silent(dst, SD_APP_CMD, 0);
+    sd_slot_lines(dst, true, false);
+    g_assert_cmphex(sd_card_op_cond(dst) & (ready | SD_OCR_S18), ==,
+                    ready | SD_OCR_S18);
+    sd_card_to_1v8(dst);
+    sd_read_high_capacity(dst, 11);
+
+    /* So does a reset of the machine, which lets go of the lines */
+    qtest_system_reset(dst);
+    g_assert_cmphex(sd_card_op_cond(dst) & (ready | SD_OCR_S18), ==,
+                    ready | SD_OCR_S18);
 
     qtest_quit(dst);
     unlink(file);
@@ -6419,6 +6592,7 @@ int main(int argc, char **argv)
     qtest_add_func("/raspi5b/sdio/sdma", test_sdio_sdma);
     qtest_add_func("/raspi5b/sdio/reset", test_sdio_reset);
     qtest_add_func("/raspi5b/sdio/migrate", test_sdio_migrate);
+    qtest_add_func("/raspi5b/sdio/uhs", test_sdio_uhs);
     qtest_add_func("/raspi5b/pcie/reset-values", test_pcie_reset_values);
     qtest_add_func("/raspi5b/pcie/private-regs", test_pcie_private_regs);
     qtest_add_func("/raspi5b/pcie/link", test_pcie_link);

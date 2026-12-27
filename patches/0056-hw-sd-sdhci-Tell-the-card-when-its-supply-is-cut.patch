@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 06:26:26 +0000
+Subject: [PATCH] hw/sd/sdhci: Tell the card when its supply is cut
+
+SD Bus Power in the Power Control register switches the card's supply. A
+card whose signals are at 1.8 V goes back to 3.3 V only that way, so the
+card has to hear of it: tell it with sdbus_set_voltage(), 0 for no
+supply, whenever Power Control or Host Control 2 changes, a reset of the
+host included. Only cards with uhs-i take notice.
+
+Boards such as the Raspberry Pi 5 have the slot's supply and the level of
+its signals on regulators that GPIOs switch, which the host does not
+know of. The property external-supply keeps the host from telling the
+card anything, for boards to wire these lines to the card's own inputs.
+---
+ hw/sd/sdhci-internal.h |  1 +
+ hw/sd/sdhci.c          | 30 ++++++++++++++++++++++--------
+ include/hw/sd/sdhci.h  |  2 ++
+ 3 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/hw/sd/sdhci-internal.h b/hw/sd/sdhci-internal.h
+index 9bc6f302b6..f4e01a59e6 100644
+--- a/hw/sd/sdhci-internal.h
++++ b/hw/sd/sdhci-internal.h
+@@ -311,6 +311,7 @@ extern const VMStateDescription sdhci_vmstate;
+ #define DEFINE_SDHCI_COMMON_PROPERTIES(_state) \
+     DEFINE_PROP_UINT8("sd-spec-version", _state, sd_spec_version, 2), \
+     DEFINE_PROP_UINT8("uhs", _state, uhs_mode, UHS_NOT_SUPPORTED), \
++    DEFINE_PROP_BOOL("external-supply", _state, external_supply, false), \
+     \
+     /* Capabilities registers provide information on supported
+      * features of this specific host controller implementation */ \
+diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
+index 1aa614a7d4..07f9ae3b7a 100644
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -304,6 +304,25 @@ static void sdhci_set_readonly(DeviceState *dev, bool level)
+     }
+ }
+ 
++/*
++ * The card's supply and the level of its signals follow Power Control and
++ * Host Control 2, unless the board has them on other lines
++ */
++static void sdhci_update_supply(SDHCIState *s)
++{
++    uint16_t millivolts = SD_VOLTAGE_3_3V;
++
++    if (s->external_supply) {
++        return;
++    }
++    if (!(s->pwrcon & SDHC_POWER_ON)) {
++        millivolts = 0;
++    } else if (FIELD_EX32(s->hostctl2, SDHC_HOSTCTL2, V18_ENA)) {
++        millivolts = SD_VOLTAGE_1_8V;
++    }
++    sdbus_set_voltage(&s->sdbus, millivolts);
++}
++
+ static void sdhci_reset(SDHCIState *s)
+ {
+     DeviceState *dev = DEVICE(s);
+@@ -321,6 +340,7 @@ static void sdhci_reset(SDHCIState *s)
+     /* Reset other state based on current card insertion/readonly status */
+     sdhci_set_inserted(dev, sdbus_get_inserted(&s->sdbus));
+     sdhci_set_readonly(dev, sdbus_get_readonly(&s->sdbus));
++    sdhci_update_supply(s);
+ 
+     s->data_count = 0;
+     s->stopped_state = sdhc_not_stopped;
+@@ -1370,6 +1390,7 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
+                 !(s->capareg & (1 << (31 - ((s->pwrcon >> 1) & 0x7))))) {
+             s->pwrcon &= ~SDHC_POWER_ON;
+         }
++        sdhci_update_supply(s);
+         break;
+     case SDHC_CLKCON:
+         if (!(mask & 0xFF000000)) {
+@@ -1474,14 +1495,7 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
+             hostctl2_value &= independent;
+         }
+         MASKED_WRITE(s->hostctl2, hostctl2_mask, hostctl2_value);
+-
+-        if (s->uhs_mode >= UHS_I) {
+-            if (FIELD_EX32(s->hostctl2, SDHC_HOSTCTL2, V18_ENA)) {
+-                sdbus_set_voltage(&s->sdbus, SD_VOLTAGE_1_8V);
+-            } else {
+-                sdbus_set_voltage(&s->sdbus, SD_VOLTAGE_3_3V);
+-            }
+-        }
++        sdhci_update_supply(s);
+         break;
+     }
+ 
+diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
+index 0a807d3493..253f8314ca 100644
+--- a/include/hw/sd/sdhci.h
++++ b/include/hw/sd/sdhci.h
+@@ -99,6 +99,8 @@ struct SDHCIState {
+     uint32_t quirks;
+     uint8_t sd_spec_version;
+     uint8_t uhs_mode;
++    /* The board switches the card's supply and signal level, not the host */
++    bool external_supply;
+     /*
+      * Write Protect pin default active low for detecting SD card
+      * to be protected. Set wp_inverted to invert the signal.
