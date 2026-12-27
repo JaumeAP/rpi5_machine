@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 06:26:25 +0000
+Subject: [PATCH] hw/sd/sdcard: Let cards take 1.8 V signals and the UHS-I
+ modes
+
+An SDHC or SDXC card with a UHS-I interface answers the host's request
+for 1.8 V in ACMD41, switches its signals with CMD11, and then has the
+bus speed modes SDR50 and SDR104 beside the ones it has at 3.3 V. QEMU's
+cards never offered 1.8 V, so a guest's code for the switch, the modes,
+the tuning (CMD19) and the way back never ran.
+
+Model it behind a new property, uhs-i, which is off by default: cards are
+then as before. With it, a card
+
+* sets S18A if the host set S18R, the card is above 2 GiB and its signals
+  are not at 1.8 V yet;
+* answers CMD11 in the ready state, and holds CMD and DAT[3:0] low until
+  the host's signals are at 1.8 V;
+* reports and selects the functions that it has in CMD6, and refuses the
+  others as the specification says;
+* goes back to 3.3 V only when its supply is cut, not with CMD0;
+* hears nothing without a supply, in the middle of its switch, or when
+  the host signals at another level than the card.
+
+The host tells the level through the bus's set_voltage, where 0 now
+stands for a supply that is cut. Boards that switch the supply or the
+level with GPIOs have the inputs "supply" and "signal-1v8".
+
+The card does not look at the clock: any rate works in any mode.
+---
+ hw/sd/sd.c         | 189 ++++++++++++++++++++++++++++++++++++++++++++-
+ hw/sd/trace-events |   1 +
+ 2 files changed, 186 insertions(+), 4 deletions(-)
+
+diff --git a/hw/sd/sd.c b/hw/sd/sd.c
+index f80c036422..4f4c4c8ba1 100644
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -162,6 +162,7 @@ struct SDState {
+     /* Static properties */
+ 
+     uint8_t spec_version;
++    bool uhs_i;
+     uint64_t boot_part_size;
+     uint64_t rpmb_part_size;
+     BlockBackend *blk;
+@@ -205,6 +206,13 @@ struct SDState {
+     QEMUTimer *ocr_power_timer;
+     uint8_t dat_lines;
+     bool cmd_line;
++    /*
++     * With uhs-i: whether the slot supplies the card, whether the host
++     * signals at 1.8 V, and whether the card does
++     */
++    bool supplied;
++    bool host_1v8;
++    bool signal_1v8;
+     char *preset_auth_key;
+ };
+ 
+@@ -330,14 +338,47 @@ static bool sd_get_cmd_line(SDState *sd)
+     return sd->cmd_line;
+ }
+ 
++/* Whether a UHS-I card has answered CMD11 and waits for 1.8 V signals */
++static bool sd_is_switching(SDState *sd)
++{
++    return sd->dat_lines == 0;
++}
++
++/*
++ * The host's signals change to 1.8 V, or back to 3.3 V. A card follows
++ * the first once it was told with CMD11, and never follows the second.
++ */
++static void sd_set_signal(SDState *sd, bool low)
++{
++    sd->host_1v8 = low;
++    if (low && sd_is_switching(sd)) {
++        sd->signal_1v8 = true;
++        sd->dat_lines = 0xf;
++        sd->cmd_line = true;
++    }
++}
++
++static void sd_set_supply(SDState *sd, bool on);
++
++/* The voltage of the host's signals, or 0 while it cuts the card's supply */
+ static void sd_set_voltage(SDState *sd, uint16_t millivolts)
+ {
+     trace_sdcard_set_voltage(millivolts);
++    sd_set_supply(sd, millivolts != 0);
+ 
+     switch (millivolts) {
++    case 0:
++        break;
+     case 3001 ... 3600: /* SD_VOLTAGE_3_3V */
+     case 2001 ... 3000: /* SD_VOLTAGE_3_0V */
++        sd_set_signal(sd, false);
+         break;
++    case 1700 ... 1950: /* SD_VOLTAGE_1_8V */
++        if (sd->uhs_i) {
++            sd_set_signal(sd, true);
++            break;
++        }
++        /* fall through */
+     default:
+         qemu_log_mask(LOG_GUEST_ERROR, "SD card voltage not supported: %.3fV",
+                       millivolts / 1000.f);
+@@ -958,6 +999,36 @@ static void sd_reset(DeviceState *dev)
+     sd->multi_blk_cnt = 0;
+ }
+ 
++/* The card starts from nothing, and so at 3.3 V: CMD0 does not do that */
++static void sd_power_cycle(DeviceState *dev)
++{
++    SDMMC_COMMON(dev)->signal_1v8 = false;
++    sd_reset(dev);
++}
++
++static void sd_set_supply(SDState *sd, bool on)
++{
++    if (sd->supplied != on) {
++        sd->supplied = on;
++        trace_sdcard_set_supply(on);
++        if (sd->uhs_i) {
++            sd_power_cycle(DEVICE(sd));
++        }
++    }
++}
++
++/* The slot's supply, for boards that switch it */
++static void sd_supply_handler(void *opaque, int n, int level)
++{
++    sd_set_supply(opaque, level);
++}
++
++/* The level of the host's signals, for boards that switch it */
++static void sd_signal_1v8_handler(void *opaque, int n, int level)
++{
++    sd_set_signal(opaque, level);
++}
++
+ static bool sd_get_inserted(SDState *sd)
+ {
+     return sd->blk && blk_is_inserted(sd->blk);
+@@ -978,7 +1049,7 @@ static void sd_cardchange(void *opaque, bool load, Error **errp)
+ 
+     if (inserted) {
+         trace_sdcard_inserted(readonly);
+-        sd_reset(dev);
++        sd_power_cycle(dev);
+     } else {
+         trace_sdcard_ejected();
+     }
+@@ -1014,6 +1085,30 @@ static const VMStateDescription sd_ocr_vmstate = {
+     },
+ };
+ 
++static bool sd_uhs_vmstate_needed(void *opaque)
++{
++    SDState *sd = opaque;
++
++    return sd->uhs_i;
++}
++
++static const VMStateDescription sd_uhs_vmstate = {
++    .name = "sd-card/uhs-state",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = sd_uhs_vmstate_needed,
++    .fields = (const VMStateField[]) {
++        /* The accepted switch, which the OCR state above leaves out */
++        VMSTATE_UINT32(ocr, SDState),
++        VMSTATE_UINT8(dat_lines, SDState),
++        VMSTATE_BOOL(cmd_line, SDState),
++        VMSTATE_BOOL(supplied, SDState),
++        VMSTATE_BOOL(host_1v8, SDState),
++        VMSTATE_BOOL(signal_1v8, SDState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
+ static bool vmstate_needed_for_rpmb(void *opaque)
+ {
+     SDState *sd = opaque;
+@@ -1123,6 +1218,7 @@ static const VMStateDescription sd_vmstate = {
+     },
+     .subsections = (const VMStateDescription * const []) {
+         &sd_ocr_vmstate,
++        &sd_uhs_vmstate,
+         &emmc_extcsd_vmstate,
+         &emmc_rpmb_vmstate,
+         NULL
+@@ -1492,6 +1588,44 @@ static void emmc_function_switch(SDState *sd, uint32_t arg)
+     sd->ext_csd[index] = b;
+ }
+ 
++/*
++ * CMD6 of a UHS-I card, after the functions of the groups 2 to 6: at 1.8 V
++ * the bus speed modes SDR12, SDR25, SDR50 and SDR104 (0 to 3 in group 1),
++ * and at 3.3 V the first two. The other groups have only function 0. If
++ * one function is not there, none changes (Physical Layer Simplified
++ * Specification, "Switch Function Command").
++ */
++static void sd_uhs_function_switch(SDState *sd, uint32_t arg)
++{
++    uint8_t result[6];
++    bool good = true;
++
++    if (sd->signal_1v8) {
++        sd->data[13] = 0x0f;
++    }
++    for (int i = 0; i < 6; i++) {
++        uint8_t wanted = extract32(arg, i * 4, 4);
++        uint16_t supported = i ? 0x8001 : 0x8000 | sd->data[13];
++
++        if (wanted == 0xf) {
++            result[i] = sd->function_group[i];
++        } else if (supported & BIT(wanted)) {
++            result[i] = wanted;
++        } else {
++            result[i] = 0xf;
++            good = false;
++        }
++    }
++    if (good && extract32(arg, 31, 1)) {
++        memcpy(sd->function_group, result, sizeof(result));
++    }
++    sd->data[11] = 0x01;
++    memset(&sd->data[14], 0, 50);
++    for (int i = 0; i < 6; i++) {
++        sd->data[16 - (i >> 1)] |= result[i] << ((i % 2) * 4);
++    }
++}
++
+ static void sd_function_switch(SDState *sd, uint32_t arg)
+ {
+     int i, mode, new_func;
+@@ -1512,6 +1646,11 @@ static void sd_function_switch(SDState *sd, uint32_t arg)
+     sd->data[12] = 0x80;    /* Supported group 1 functions */
+     sd->data[13] = 0x03;
+ 
++    if (sd->uhs_i) {
++        sd_uhs_function_switch(sd, arg);
++        return;
++    }
++
+     memset(&sd->data[14], 0, 3);
+     for (i = 0; i < 6; i ++) {
+         new_func = (arg >> (i * 4)) & 0x0f;
+@@ -2037,10 +2176,29 @@ static sd_rsp_type_t sd_cmd_READ_SINGLE_BLOCK(SDState *sd, SDRequest req)
+     return sd_cmd_to_sendingdata(sd, req, addr, NULL, blk_len);
+ }
+ 
++/* CMD11 */
++static sd_rsp_type_t sd_cmd_VOLTAGE_SWITCH(SDState *sd, SDRequest req)
++{
++    if (!sd->uhs_i) {
++        return sd_cmd_optional(sd, req);
++    }
++    /* Only after the ACMD41 that the card answered with S18A */
++    if (sd->state != sd_ready_state || sd->signal_1v8 ||
++        !FIELD_EX32(sd->ocr, OCR, ACCEPT_SWITCH_1V8)) {
++        return sd_invalid_state_for_cmd(sd, req);
++    }
++
++    /* The card holds the lines low until the signals are at 1.8 V */
++    sd->dat_lines = 0;
++    sd->cmd_line = false;
++    return sd_r1;
++}
++
+ /* CMD19 */
+ static sd_rsp_type_t sd_cmd_SEND_TUNING_BLOCK(SDState *sd, SDRequest req)
+ {
+-    if (sd->spec_version < SD_PHY_SPECv3_01_VERS) {
++    if (sd->spec_version < SD_PHY_SPECv3_01_VERS ||
++        (sd->uhs_i && !sd->signal_1v8)) {
+         return sd_cmd_illegal(sd, req);
+     }
+ 
+@@ -2358,6 +2516,12 @@ static sd_rsp_type_t sd_cmd_SEND_OP_COND(SDState *sd, SDRequest req)
+              * unless it's an enquiry ACMD41 (bits 23:0 == 0).
+              */
+             sd->state = sd_ready_state;
++            /* S18A answers S18R: the card can go to 1.8 V, and has not */
++            sd->ocr = FIELD_DP32(sd->ocr, OCR, ACCEPT_SWITCH_1V8,
++                                 sd->uhs_i && !sd->signal_1v8 &&
++                                 FIELD_EX32(sd->ocr, OCR, CARD_CAPACITY) &&
++                                 FIELD_EX32(req.arg, OCR,
++                                            ACCEPT_SWITCH_1V8));
+         }
+         return sd_r3;
+     }
+@@ -2548,6 +2712,16 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
+         return 0;
+     }
+ 
++    /* Without supply, or at another level than the host, it hears nothing */
++    if (sd->uhs_i && (!sd->supplied || sd_is_switching(sd) ||
++                      sd->host_1v8 != sd->signal_1v8)) {
++        qemu_log_mask(LOG_GUEST_ERROR, "SD: CMD%u to a card %s\n", req->cmd,
++                      !sd->supplied ? "without supply" :
++                      sd_is_switching(sd) ? "in its voltage switch" :
++                      "at another signal voltage");
++        return 0;
++    }
++
+     if (sd->state == sd_inactive_state) {
+         rtype = sd_illegal;
+         goto send_response;
+@@ -3024,7 +3198,7 @@ static const SDProto sd_proto_sd = {
+         [8]  = {0,  sd_bcr,  "SEND_IF_COND", sd_cmd_SEND_IF_COND},
+         [9]  = {0,  sd_ac,   "SEND_CSD", sd_cmd_SEND_CSD},
+         [10] = {0,  sd_ac,   "SEND_CID", sd_cmd_SEND_CID},
+-        [11] = {0,  sd_ac,   "VOLTAGE_SWITCH", sd_cmd_optional},
++        [11] = {0,  sd_ac,   "VOLTAGE_SWITCH", sd_cmd_VOLTAGE_SWITCH},
+         [12] = {0,  sd_ac,   "STOP_TRANSMISSION", sd_cmd_STOP_TRANSMISSION},
+         [13] = {0,  sd_ac,   "SEND_STATUS", sd_cmd_SEND_STATUS},
+         [15] = {0,  sd_ac,   "GO_INACTIVE_STATE", sd_cmd_GO_INACTIVE_STATE},
+@@ -3125,6 +3299,11 @@ static void sd_instance_init(Object *obj)
+     sd->proto = sc->proto;
+     sd->last_cmd_name = "UNSET";
+     sd->ocr_power_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sd_ocr_powerup, sd);
++    /* The slot is powered, unless the board or the host says otherwise */
++    sd->supplied = true;
++    qdev_init_gpio_in_named(DEVICE(obj), sd_supply_handler, "supply", 1);
++    qdev_init_gpio_in_named(DEVICE(obj), sd_signal_1v8_handler,
++                            "signal-1v8", 1);
+ }
+ 
+ static void sd_instance_finalize(Object *obj)
+@@ -3269,6 +3448,8 @@ static const Property sdmmc_common_properties[] = {
+ static const Property sd_properties[] = {
+     DEFINE_PROP_UINT8("spec_version", SDState,
+                       spec_version, SD_PHY_SPECv3_01_VERS),
++    /* Takes 1.8 V signals and the modes up to SDR104, if above 2 GiB */
++    DEFINE_PROP_BOOL("uhs-i", SDState, uhs_i, false),
+ };
+ 
+ static const Property emmc_properties[] = {
+@@ -3285,7 +3466,7 @@ static void sdmmc_common_class_init(ObjectClass *klass, const void *data)
+ 
+     device_class_set_props(dc, sdmmc_common_properties);
+     dc->vmsd = &sd_vmstate;
+-    device_class_set_legacy_reset(dc, sd_reset);
++    device_class_set_legacy_reset(dc, sd_power_cycle);
+     dc->bus_type = TYPE_SD_BUS;
+     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
+ 
+diff --git a/hw/sd/trace-events b/hw/sd/trace-events
+index c90e4eb113..b618fe8422 100644
+--- a/hw/sd/trace-events
++++ b/hw/sd/trace-events
+@@ -58,6 +58,7 @@ sdcard_erase_blocks(uint64_t addr, uint64_t len) "addr 0x%" PRIx64 " size 0x%" P
+ sdcard_write_data(const char *proto, const char *cmd_desc, uint8_t cmd, uint32_t offset, const char *hexdump) "%s %20s/ CMD%02d ofs %"PRIu32" data %s"
+ sdcard_read_data(const char *proto, const char *cmd_desc, uint8_t cmd, uint32_t offset, uint64_t size, uint32_t blklen) "%s %20s/ CMD%02d ofs %"PRIu32" size %"PRIu64" blklen %" PRIu32
+ sdcard_set_voltage(uint16_t millivolts) "%u mV"
++sdcard_set_supply(int on) "%d"
+ sdcard_ext_csd_update(unsigned index, uint8_t oval, uint8_t nval) "index %u: 0x%02x -> 0x%02x"
+ sdcard_switch(unsigned access, unsigned index, unsigned value, unsigned set) "acc:%u idx:%u val:%u set:%u"
+ sdcard_rpmb_read_block(uint16_t resp, uint16_t read_addr, uint16_t result) "resp 0x%x read_addr 0x%x result 0x%x"

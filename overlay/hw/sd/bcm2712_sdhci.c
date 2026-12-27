@@ -26,7 +26,9 @@
  * writes, to no effect. The clock runs at any rate, and card detect
  * follows the card whatever SDIO_CFG_CTRL says: Linux and U-Boot override
  * it only to report a card in a slot that cannot lose it, which they never
- * check for one. The command queueing engine is not modelled: Linux uses
+ * check for one. The slot's supply and the level of its signals are the
+ * board's: neither Power Control nor Host Control 2 reaches the card. The
+ * command queueing engine is not modelled: Linux uses
  * it only with cards that queue commands, which QEMU's do not.
  */
 
@@ -99,6 +101,7 @@ static void bcm2712_sdhci_init(Object *obj)
     qdev_prop_set_uint8(sdhci, "sd-spec-version", 3);
     qdev_prop_set_uint8(sdhci, "uhs", UHS_I);
     qdev_prop_set_uint64(sdhci, "capareg", BCM2712_SDHCI_CAPAREG);
+    qdev_prop_set_bit(sdhci, "external-supply", true);
     qdev_pass_gpios(sdhci, DEVICE(obj), "card-inserted");
 }
 

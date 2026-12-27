@@ -1508,9 +1508,14 @@ Departures from the steps: the capabilities offer SDMA and ADMA2 with
 step 1 said 64-bit DMA off; there is no separate `bcm2712-sdio-cfg`
 device, and the card-detect override in `SDIO_CFG_CTRL` has no effect,
 as Linux and U-Boot set it only to report a card in a slot that cannot
-lose one; and UHS-I is never negotiated, since QEMU's cards do not take
-1.8 V (no S18A in their OCR), so cards run in high-speed mode at 50 MHz
-and step 4's switching and tuning go unused. Patch 0021 gives QEMU's
+lose one; and cards run in high-speed mode at 50 MHz unless they are given
+a UHS-I interface with `-global sd-card.uhs-i=on`. Patches 0054 to 0056
+add that for step 4: such a card takes 1.8 V (S18A, CMD11), has SDR50 and
+SDR104 and goes back to 3.3 V only without its supply, which GIO AON 4
+switches as GIO AON 3 does the level of the signals; and tuning takes the
+card's block, which had left the card stuck. Debian's Linux 7.3.11 runs
+such a card as SDR104 at 200 MHz and 1.8 V on the built-in tree, and reads
+from it what the image holds (by hand). Patch 0021 gives QEMU's
 SDHCI a `card-inserted` output, which the board inverts onto GIO AON 5
 (`SD_CDET_N`); Linux polls that line every second, as GIO AON has no
 interrupt. The board takes `-drive if=sd,index=0` (`IF_SD` is its
@@ -1537,7 +1542,8 @@ it. qtests cover reset values and capabilities, the configuration
 registers, both SPIs, a command with no card, card detect through
 insertion, removal and a quick re-insertion, PIO reads and writes, SDMA
 stopping and resuming at 4 KiB boundaries, ADMA2 above 4 GiB, reset,
-and migration in the middle of a block; the bare-metal suite reads the
+migration in the middle of a block, and a UHS-I card's way to SDR104 and
+back; the bare-metal suite reads the
 card's master boot record through PIO (`sd/mbr`) in every configuration
 and skips with the slot empty; `make check-firmware` boots Linux with
 its root on a card, directly and through U-Boot and the card's

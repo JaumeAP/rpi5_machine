@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 06:23:29 +0000
+Subject: [PATCH] hw/sd/sdhci: Take the tuning block from the card
+
+While Execute Tuning is set, a tuning command (CMD19) makes the host read
+the tuning block for its sampling circuit instead of for the guest. The
+model skipped the read, so the card stayed in its Sending-Data state with
+the block and refused every command that needs the Transfer state from
+then on. Read the block, choose the tuned clock only if the card sent
+one, and signal Buffer Read Ready, which the standard's tuning procedure
+(SD Host Controller Simplified Specification 3.00, figure 2-29) waits for
+after each block.
+---
+ hw/sd/sdhci.c | 20 +++++++++++++-------
+ 1 file changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
+index 358cc1e86f..1aa614a7d4 100644
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -462,20 +462,26 @@ static void sdhci_read_block_from_card(SDHCIState *s)
+         return;
+     }
+ 
+-    if (!FIELD_EX32(s->hostctl2, SDHC_HOSTCTL2, EXECUTE_TUNING)) {
+-        /* Device is not in tuning */
+-        sdbus_read_data(&s->sdbus, s->fifo_buffer, blk_size);
+-    }
+-
+     if (FIELD_EX32(s->hostctl2, SDHC_HOSTCTL2, EXECUTE_TUNING)) {
+-        /* Device is in tuning */
++        /*
++         * Device is in tuning: the block goes to the tuning circuit, not
++         * to the guest, and one that the card sent is enough
++         */
++        if (sdbus_data_ready(&s->sdbus)) {
++            s->hostctl2 |= R_SDHC_HOSTCTL2_SAMPLING_CLKSEL_MASK;
++        }
++        sdbus_read_data(&s->sdbus, s->fifo_buffer, blk_size);
+         s->hostctl2 &= ~R_SDHC_HOSTCTL2_EXECUTE_TUNING_MASK;
+-        s->hostctl2 |= R_SDHC_HOSTCTL2_SAMPLING_CLKSEL_MASK;
++        if (s->norintstsen & SDHC_NISEN_RBUFRDY) {
++            s->norintsts |= SDHC_NIS_RBUFRDY;
++        }
+         s->prnsts &= ~(SDHC_DAT_LINE_ACTIVE | SDHC_DOING_READ |
+                        SDHC_DATA_INHIBIT);
+         goto read_done;
+     }
+ 
++    sdbus_read_data(&s->sdbus, s->fifo_buffer, blk_size);
++
+     /* New data now available for READ through Buffer Port Register */
+     s->prnsts |= SDHC_DATA_AVAILABLE;
+     if (s->norintstsen & SDHC_NISEN_RBUFRDY) {
