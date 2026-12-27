@@ -28,6 +28,24 @@
 + /soc@107c000000/nvmem/nvmem_mac:status = "disabled"
 + /soc@107c000000/nvmem/nvmem_priv:status = "disabled"
 ~ /axi/pcie@1000120000/rp1/mailbox@8000:status = "disabled" (was "okay")
+- /axi/pcie@1000120000/rp1/spi@4c000:dmas
+- /axi/pcie@1000120000/rp1/spi@4c000:dma-names
+- /axi/pcie@1000120000/rp1/spi@50000:dmas
+- /axi/pcie@1000120000/rp1/spi@50000:dma-names
+- /axi/pcie@1000120000/rp1/spi@54000:dmas
+- /axi/pcie@1000120000/rp1/spi@54000:dma-names
+- /axi/pcie@1000120000/rp1/spi@58000:dmas
+- /axi/pcie@1000120000/rp1/spi@58000:dma-names
+- /axi/pcie@1000120000/rp1/spi@5c000:dmas
+- /axi/pcie@1000120000/rp1/spi@5c000:dma-names
+- /axi/pcie@1000120000/rp1/spi@60000:dmas
+- /axi/pcie@1000120000/rp1/spi@60000:dma-names
+- /axi/pcie@1000120000/rp1/spi@64000:dmas
+- /axi/pcie@1000120000/rp1/spi@64000:dma-names
+- /axi/pcie@1000120000/rp1/spi@68000:dmas
+- /axi/pcie@1000120000/rp1/spi@68000:dma-names
+- /axi/pcie@1000120000/rp1/spi@6c000:dmas
+- /axi/pcie@1000120000/rp1/spi@6c000:dma-names
 ~ /axi/pcie@1000120000/rp1/adc@c8000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 56] (was [00 00 00 00 00 00])
 ~ /axi/pcie@1000120000/rp1/pio@178000:status = "disabled" (was "okay")

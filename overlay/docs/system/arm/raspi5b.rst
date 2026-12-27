@@ -140,6 +140,7 @@ Implemented devices
   them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
 * The RP1's seven I2C controllers, for master transfers without DMA; see
   `RP1 I2C`_
+* The RP1's SPI masters, SPI0 to 3, 5, 6 and 8, without DMA; see `RP1 SPI`_
 * The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
   see `Ethernet`_
 * The RP1's two USB host controllers, DWC3s, each with a USB 3.0 port and a
@@ -153,7 +154,7 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: SPI and more
+* The RP1's other peripherals: the SPI slaves (SPI4 and 7), DMA and more
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -293,7 +294,7 @@ lets go of it, as a switch wired to the header would::
     "high"
 
 Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
-``pinctrl``) reach the pins. A UART's data goes to its serial port and
+``pinctrl``) and the SPI controllers' chip selects reach the pins. A UART's data goes to its serial port and
 not to its pins, whatever function they have. The board's power LED is on
 GPIO 44 and, as the ACT LED, shows its changes as trace events.
 
@@ -310,6 +311,35 @@ EEPROM kept in a file, and a temperature sensor::
     -device tmp105,bus=rp1-i2c1,address=0x48
 
 As with the UARTs, a device is connected whatever functions the pins have.
+
+RP1 SPI
+-------
+
+The controllers have the buses ``rp1-spi0`` and so on for QEMU's SPI
+devices, whose ``cs=`` is the number of the chip select. On the header it is
+the level of the chip select's pin that selects a device, whether the
+controller drives the pin or, as Linux does, software:
+
+=======  ================================
+Bus      Pins of chip selects 0, 1, ...
+=======  ================================
+SPI0     GPIO 8, 7, 3, 2
+SPI1     GPIO 18, 17, 16
+SPI2     GPIO 0, 24
+SPI3     GPIO 4, 25
+SPI5     GPIO 12, 26
+=======  ================================
+
+The firmware's tree has SPI0 disabled until ``config.txt`` says
+``dtparam=spi=on``. A flash kept in a file of 1 MiB::
+
+    -drive if=none,id=flash,file=flash.img,format=raw
+    -device w25q80bl,bus=rp1-spi0,cs=0,drive=flash
+
+A frame takes no time. The controller ends a transfer, and deasserts its own
+chip select, when software reads the status register twice in a row, as it
+does to wait for the transfer's end; a real one does so as soon as the
+transmit FIFO is empty.
 
 Ethernet
 --------
@@ -547,6 +577,8 @@ firmware does before it starts the OS:
   default, for that supply;
 * the node ``ethernet0`` names gets the board's Ethernet address in
   ``local-mac-address``;
+* the RP1's SPI controllers lose their ``dmas``, since Linux's driver waits
+  for the RP1's DMA controller, which has no model, while they name it
 * nodes of devices that are not modelled yet get ``status = "disabled"``,
   as does the firmware's framebuffer, whose Linux driver takes a channel
   of the DMA controller, and CPU nodes of cores ``-smp`` leaves out

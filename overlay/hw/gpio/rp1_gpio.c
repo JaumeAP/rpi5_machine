@@ -18,9 +18,9 @@
  * outside does; else at its pull's. With both pulls enabled the pad keeps
  * the pin's last level, and with none a pin nothing drives reads low.
  *
- * Only SYS_RIO drives pins. The other functions' peripherals are connected
- * by their QEMU back ends (a UART to its chardev, whatever the pins say),
- * so a pin given to one is not driven. The filtered events are the raw ones,
+ * SYS_RIO drives pins, and so do the SPI controllers' chip selects. The other
+ * functions' peripherals are connected by their QEMU back ends (a UART to
+ * its chardev, whatever the pins say), so a pin given to one is not driven. The filtered events are the raw ones,
  * as the inputs have no glitches to filter.
  *
  * Unverified (PLAN.md P32): the pads' pulls after a reset, that the events
@@ -144,12 +144,19 @@ static uint32_t rp1_gpio_status(RP1GpioState *s, unsigned pin)
     unsigned bank = rp1_gpio_pin_bank(pin);
     unsigned bit = pin - rp1_gpio_banks[bank].first;
     uint32_t ctrl = s->ctrl[pin];
-    bool rio = FIELD_EX32(ctrl, CTRL, FUNCSEL) == FUNCSEL_SYS_RIO;
-    bool out = rio && extract32(s->rio_out[bank], bit, 1);
-    bool oe = rio && extract32(s->rio_oe[bank], bit, 1);
+    unsigned func = FIELD_EX32(ctrl, CTRL, FUNCSEL);
+    bool out = false, oe = false;
     bool in = extract64(s->input, pin, 1);
     uint32_t status = s->edges[pin];
     bool irq;
+
+    if (func == FUNCSEL_SYS_RIO) {
+        out = extract32(s->rio_out[bank], bit, 1);
+        oe = extract32(s->rio_oe[bank], bit, 1);
+    } else if (func < RP1_GPIO_NUM_FUNCS) {
+        out = extract64(s->func_level[func], pin, 1);
+        oe = extract64(s->func_driven[func], pin, 1);
+    }
 
     status = FIELD_DP32(status, STATUS, OUTFROMPERI, out);
     status = FIELD_DP32(status, STATUS, OUTTOPAD,
@@ -253,6 +260,17 @@ static void rp1_gpio_set_input(void *opaque, int pin, int level)
 
     s->ext_driven = deposit64(s->ext_driven, pin, 1, level >= 0);
     s->ext_level = deposit64(s->ext_level, pin, 1, level > 0);
+    rp1_gpio_update_pin(s, pin);
+}
+
+static void rp1_gpio_set_func_out(void *opaque, int n, int level)
+{
+    RP1GpioState *s = RP1_GPIO(opaque);
+    unsigned pin = n % RP1_GPIO_NUM_PINS;
+    unsigned func = n / RP1_GPIO_NUM_PINS;
+
+    s->func_driven[func] = deposit64(s->func_driven[func], pin, 1, 1);
+    s->func_level[func] = deposit64(s->func_level[func], pin, 1, !!level);
     rp1_gpio_update_pin(s, pin);
 }
 
@@ -551,6 +569,8 @@ static void rp1_gpio_init(Object *obj)
         sysbus_init_irq(sbd, &s->irq[bank]);
     }
     qdev_init_gpio_in(DEVICE(obj), rp1_gpio_set_input, RP1_GPIO_NUM_PINS);
+    qdev_init_gpio_in_named(DEVICE(obj), rp1_gpio_set_func_out, "func-out",
+                            RP1_GPIO_NUM_FUNCS * RP1_GPIO_NUM_PINS);
     qdev_init_gpio_out(DEVICE(obj), s->pin, RP1_GPIO_NUM_PINS);
 
     for (uintptr_t pin = 0; pin < RP1_GPIO_NUM_PINS; pin++) {
@@ -579,6 +599,8 @@ static const VMStateDescription vmstate_rp1_gpio = {
         VMSTATE_UINT32_ARRAY(voltage, RP1GpioState, RP1_GPIO_NUM_BANKS),
         VMSTATE_UINT64(ext_driven, RP1GpioState),
         VMSTATE_UINT64(ext_level, RP1GpioState),
+        VMSTATE_UINT64_ARRAY(func_driven, RP1GpioState, RP1_GPIO_NUM_FUNCS),
+        VMSTATE_UINT64_ARRAY(func_level, RP1GpioState, RP1_GPIO_NUM_FUNCS),
         VMSTATE_UINT64(level, RP1GpioState),
         VMSTATE_UINT64(input, RP1GpioState),
         VMSTATE_END_OF_LIST()

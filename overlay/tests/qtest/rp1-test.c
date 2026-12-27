@@ -142,6 +142,52 @@
 #define IC_COMP_TYPE            0xfc
 #define EEPROM_ADDR             0x50
 
+/* An SPI controller: a DesignWare APB SSI */
+#define SPI0                    (RP1_PERIPH + 0x50000)
+#define SPI1                    (RP1_PERIPH + 0x54000)
+#define SPI6                    (RP1_PERIPH + 0x68000)
+#define SPI8                    (RP1_PERIPH + 0x4c000)
+#define SPI0_IRQ                19
+#define SSI_CTRLR0              0x00
+#define CTRLR0_TMOD(mode)       ((mode) << 8)
+#define CTRLR0_SRL              BIT(11)
+#define CTRLR0_DFS(bits)        (((bits) - 1) << 16)
+#define TX_ONLY                 1
+#define RX_ONLY                 2
+#define EEPROM_READ             3
+#define SSI_CTRLR1              0x04
+#define SSI_SSIENR              0x08
+#define SSI_SER                 0x10
+#define SSI_BAUDR               0x14
+#define SSI_TXFTLR              0x18
+#define SSI_RXFTLR              0x1c
+#define SSI_TXFLR               0x20
+#define SSI_RXFLR               0x24
+#define SSI_SR                  0x28
+#define SR_BUSY                 BIT(0)
+#define SR_TFNF                 BIT(1)
+#define SR_TFE                  BIT(2)
+#define SR_RFNE                 BIT(3)
+#define SR_RFF                  BIT(4)
+#define SSI_IMR                 0x2c
+#define SSI_RISR                0x34
+#define RISR_TXE                BIT(0)
+#define RISR_TXO                BIT(1)
+#define RISR_RXU                BIT(2)
+#define RISR_RXO                BIT(3)
+#define RISR_RXF                BIT(4)
+#define SSI_ICR                 0x48
+#define SSI_VERSION_ID          0x5c
+#define SSI_DR                  0x60
+#define SPI_CE0                 8           /* the pin of its chip select 0 */
+/* The flash the tests use, and its commands */
+#define FLASH                   " -device w25q80bl,bus=rp1-spi0,cs=0"
+#define FLASH_ID                0xef4014
+#define FLASH_READ_ID           0x9f
+#define FLASH_WRITE_ENABLE      0x06
+#define FLASH_PROGRAM           0x02
+#define FLASH_READ              0x03
+
 /* The Ethernet MAC, and the frames the tests exchange with it */
 #define GEM                     (RP1_PERIPH + 0x100000)
 #define GEM_IRQ                 6
@@ -937,6 +983,249 @@ static void test_i2c_nack(void)
     qtest_quit(qts);
 }
 
+/* Set up the controller at @spi, disabled, for 8-bit frames to device 0 */
+static void spi_setup(QTestState *qts, uint64_t spi, uint32_t ctrlr0)
+{
+    qtest_writel(qts, spi + SSI_SSIENR, 0);
+    qtest_writel(qts, spi + SSI_CTRLR0, CTRLR0_DFS(8) | ctrlr0);
+    qtest_writel(qts, spi + SSI_BAUDR, 20);
+    qtest_writel(qts, spi + SSI_SER, 1);
+    qtest_writel(qts, spi + SSI_IMR, 0);
+}
+
+static void spi_wait(QTestState *qts, uint64_t spi)
+{
+    while (qtest_readl(qts, spi + SSI_SR) & SR_BUSY) {
+        ;
+    }
+}
+
+static void assert_pin(QTestState *qts, int pin, const char *level)
+{
+    g_autofree char *name = g_strdup_printf("gpio%d", pin);
+    QDict *rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                           "{ 'path': %s, 'property': %s } }", GPIO_PATH, name);
+
+    g_assert_cmpstr(qdict_get_str(rsp, "return"), ==, level);
+    qobject_unref(rsp);
+}
+
+static void test_spi_config(void)
+{
+    static const struct {
+        uint64_t base;
+        uint32_t cs;
+        int irq;
+    } spi[] = {
+        { SPI0, 0xf, SPI0_IRQ },
+        { SPI1, 0x7, 20 },
+        { RP1_PERIPH + 0x58000, 0x3, 21 },
+        { RP1_PERIPH + 0x5c000, 0x3, 22 },
+        { RP1_PERIPH + 0x64000, 0x3, 24 },
+        { SPI6, 0x7, 54 },
+        { SPI8, 0x3, 56 },
+    };
+    QTestState *qts = qtest_init(MACHINE);
+
+    for (int i = 0; i < ARRAY_SIZE(spi); i++) {
+        uint64_t base = spi[i].base;
+        uint32_t depth;
+
+        g_assert_cmphex(qtest_readl(qts, base + SSI_VERSION_ID), ==,
+                        0x3430322a);
+        /* As Linux finds the chip selects, the FIFOs' depth and DFS_32 */
+        qtest_writel(qts, base + SSI_SER, 0xffff);
+        g_assert_cmphex(qtest_readl(qts, base + SSI_SER), ==, spi[i].cs);
+        for (depth = 1; depth < 256; depth++) {
+            qtest_writel(qts, base + SSI_TXFTLR, depth);
+            if (qtest_readl(qts, base + SSI_TXFTLR) != depth) {
+                break;
+            }
+        }
+        g_assert_cmpuint(depth, ==, 64);
+        qtest_writel(qts, base + SSI_CTRLR0, UINT32_MAX);
+        g_assert_cmphex(qtest_readl(qts, base + SSI_CTRLR0) & 0xf, ==, 0);
+
+        /* An enabled controller with an empty FIFO interrupts */
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==, 0);
+        qtest_writel(qts, base + SSI_SSIENR, 1);
+        g_assert_cmphex(qtest_readq(qts, PCIE_CFG + INTSTATL), ==,
+                        BIT_ULL(spi[i].irq));
+        qtest_writel(qts, base + SSI_CTRLR0, 0);
+        g_assert_cmphex(qtest_readl(qts, base + SSI_CTRLR0), !=, 0);
+        qtest_writel(qts, base + SSI_SSIENR, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* The shift register's loop: the FIFOs, their interrupts and frame sizes */
+static void test_spi_fifo(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    spi_setup(qts, SPI1, CTRLR0_SRL);
+    qtest_writel(qts, SPI1 + SSI_SER, 0);
+    qtest_writel(qts, SPI1 + SSI_TXFTLR, 1);
+    qtest_writel(qts, SPI1 + SSI_RXFTLR, 2);
+    qtest_writel(qts, SPI1 + SSI_SSIENR, 1);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==, RISR_TXE);
+
+    /* Frames wait for a chip select */
+    for (int i = 0; i < 3; i++) {
+        qtest_writel(qts, SPI1 + SSI_DR, 0xabcd00 + i);
+    }
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_SR), ==, SR_TFNF);
+    g_assert_cmpuint(qtest_readl(qts, SPI1 + SSI_TXFLR), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==, 0);
+    qtest_writel(qts, SPI1 + SSI_SER, 1);
+    g_assert_cmpuint(qtest_readl(qts, SPI1 + SSI_TXFLR), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, SPI1 + SSI_RXFLR), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==,
+                    RISR_TXE | RISR_RXF);
+    for (int i = 0; i < 3; i++) {
+        g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_DR), ==, i);
+    }
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==, RISR_TXE);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_DR), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==,
+                    RISR_TXE | RISR_RXU);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_ICR), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==, RISR_TXE);
+
+    /*
+     * Software that fills both FIFOs and then reads loses nothing but what
+     * it writes to the full one
+     */
+    for (int i = 0; i < 129; i++) {
+        qtest_writel(qts, SPI1 + SSI_DR, i);
+    }
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_SR), ==,
+                    SR_BUSY | SR_RFNE | SR_RFF);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==,
+                    RISR_RXF | RISR_TXO);
+    qtest_readl(qts, SPI1 + SSI_ICR);
+    for (int i = 0; i < 128; i++) {
+        g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_DR), ==, i);
+    }
+
+    /* Software that ignores what it receives loses that */
+    for (int i = 0; i < 100; i++) {
+        qtest_writel(qts, SPI1 + SSI_DR, i);
+    }
+    spi_wait(qts, SPI1);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_SR), ==,
+                    SR_TFNF | SR_TFE | SR_RFNE | SR_RFF);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_RISR), ==,
+                    RISR_TXE | RISR_RXF | RISR_RXO);
+
+    /* Disabling empties the FIFOs */
+    qtest_writel(qts, SPI1 + SSI_SSIENR, 0);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_SR), ==, SR_TFNF | SR_TFE);
+
+    qtest_writel(qts, SPI1 + SSI_CTRLR0, CTRLR0_DFS(32) | CTRLR0_SRL);
+    qtest_writel(qts, SPI1 + SSI_SSIENR, 1);
+    qtest_writel(qts, SPI1 + SSI_DR, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, SPI1 + SSI_DR), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
+/* A flash, with SPI0's own chip select on GPIO 8 */
+static void test_spi_flash(void)
+{
+    QTestState *qts = qtest_init(MACHINE FLASH);
+
+    qtest_writel(qts, GPIO_CTRL(SPI_CE0), 0);
+    qtest_writel(qts, PAD(SPI_CE0), PAD_PULL_UP);
+    spi_setup(qts, SPI0, 0);
+    qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+    assert_pin(qts, SPI_CE0, "high");
+
+    /* The identifier, by sending and receiving */
+    for (int i = 0; i < 4; i++) {
+        qtest_writel(qts, SPI0 + SSI_DR, i ? 0 : FLASH_READ_ID);
+        /* The chip select stays asserted for software that polls SR */
+        g_assert_true(qtest_readl(qts, SPI0 + SSI_SR) & SR_TFNF);
+        assert_pin(qts, SPI_CE0, "low");
+    }
+    qtest_readl(qts, SPI0 + SSI_DR);
+    for (int i = 0; i < 3; i++) {
+        g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_DR), ==,
+                        extract32(FLASH_ID, 16 - 8 * i, 8));
+    }
+    spi_wait(qts, SPI0);
+    assert_pin(qts, SPI_CE0, "high");
+
+    /* Program 256 bytes, by sending only: a transfer for each command */
+    spi_setup(qts, SPI0, CTRLR0_TMOD(TX_ONLY));
+    qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+    qtest_writel(qts, SPI0 + SSI_DR, FLASH_WRITE_ENABLE);
+    spi_wait(qts, SPI0);
+    qtest_writel(qts, SPI0 + SSI_DR, FLASH_PROGRAM);
+    for (int i = 0; i < 3; i++) {
+        qtest_writel(qts, SPI0 + SSI_DR, 0);
+    }
+    for (int i = 0; i < 256; i++) {
+        qtest_writel(qts, SPI0 + SSI_DR, i);
+    }
+    spi_wait(qts, SPI0);
+
+    /* Read them, by an EEPROM read of 256 frames, more than the FIFO holds */
+    spi_setup(qts, SPI0, CTRLR0_TMOD(EEPROM_READ));
+    qtest_writel(qts, SPI0 + SSI_CTRLR1, 255);
+    qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+    qtest_writel(qts, SPI0 + SSI_DR, FLASH_READ);
+    for (int i = 0; i < 3; i++) {
+        qtest_writel(qts, SPI0 + SSI_DR, 0);
+    }
+    for (int i = 0; i < 256; i++) {
+        g_assert_true(qtest_readl(qts, SPI0 + SSI_RXFLR) > 0);
+        g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_DR), ==, i);
+    }
+    g_assert_cmpuint(qtest_readl(qts, SPI0 + SSI_RXFLR), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_RISR), ==, RISR_TXE);
+    qtest_quit(qts);
+}
+
+/* The flash as Linux uses it: the chip select is a GPIO */
+static void test_spi_gpio_cs(void)
+{
+    QTestState *qts = qtest_init(MACHINE FLASH);
+
+    qtest_writel(qts, GPIO_CTRL(SPI_CE0), FUNC_RIO);
+    qtest_writel(qts, PAD(SPI_CE0), PAD_PULL_UP);
+    qtest_writel(qts, RIO_OUT, BIT(SPI_CE0));
+    qtest_writel(qts, RIO_OE, BIT(SPI_CE0));
+
+    spi_setup(qts, SPI0, 0);
+    qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+
+    /* Two rounds, as a chip select that stays low would spoil the second */
+    for (int round = 0; round < 2; round++) {
+        qtest_writel(qts, SPI0 + SSI_SSIENR, 0);
+        qtest_writel(qts, SPI0 + SSI_CTRLR0, CTRLR0_DFS(8));
+        qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+        qtest_writel(qts, RIO_OUT, 0);
+        qtest_writel(qts, SPI0 + SSI_DR, FLASH_READ_ID);
+        g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_DR), ==, 0);
+
+        /* Receive the identifier as one 24-bit frame, without sending */
+        qtest_writel(qts, SPI0 + SSI_SSIENR, 0);
+        qtest_writel(qts, SPI0 + SSI_CTRLR0,
+                     CTRLR0_DFS(24) | CTRLR0_TMOD(RX_ONLY));
+        qtest_writel(qts, SPI0 + SSI_CTRLR1, 0);
+        qtest_writel(qts, SPI0 + SSI_SSIENR, 1);
+        qtest_writel(qts, SPI0 + SSI_DR, 0);
+        g_assert_cmpuint(qtest_readl(qts, SPI0 + SSI_RXFLR), ==, 1);
+        g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_DR), ==, FLASH_ID);
+        qtest_writel(qts, RIO_OUT, BIT(SPI_CE0));
+    }
+
+    /* Deselected, the flash does not answer */
+    qtest_writel(qts, SPI0 + SSI_DR, 0);
+    g_assert_cmphex(qtest_readl(qts, SPI0 + SSI_DR), ==, 0);
+    qtest_quit(qts);
+}
+
 static uint32_t gem_readl(QTestState *qts, uint32_t reg)
 {
     return qtest_readl(qts, GEM + reg);
@@ -1378,6 +1667,10 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/i2c/config", test_i2c_config);
     qtest_add_func("/rp1/i2c/transfer", test_i2c_transfer);
     qtest_add_func("/rp1/i2c/nack", test_i2c_nack);
+    qtest_add_func("/rp1/spi/config", test_spi_config);
+    qtest_add_func("/rp1/spi/fifo", test_spi_fifo);
+    qtest_add_func("/rp1/spi/flash", test_spi_flash);
+    qtest_add_func("/rp1/spi/gpio-cs", test_spi_gpio_cs);
     qtest_add_func("/rp1/eth/phy", test_eth_phy);
     qtest_add_func("/rp1/eth/frames", test_eth_frames);
     qtest_add_func("/rp1/eth/migrate", test_eth_migrate);

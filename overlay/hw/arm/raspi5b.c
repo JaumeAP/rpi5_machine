@@ -843,6 +843,23 @@ static void raspi5b_fdt_mac(const Raspi5bMachineState *s, void *fdt)
 }
 
 /*
+ * The RP1's SPI controllers do without DMA while the tree names no channel,
+ * but Linux's driver waits for a named one whose controller is disabled.
+ */
+static void raspi5b_fdt_spi_dma(void *fdt)
+{
+    g_auto(GStrv) paths = qemu_fdt_node_path(fdt, NULL, "snps,dw-apb-ssi",
+                                             &error_fatal);
+
+    for (char **path = paths; *path; path++) {
+        int node = fdt_path_offset(fdt, *path);
+
+        fdt_delprop(fdt, node, "dmas");
+        fdt_delprop(fdt, node, "dma-names");
+    }
+}
+
+/*
  * What the firmware changes in the tree before it starts the OS, for any
  * tree: the built-in one (see raspi5b_get_dtb()) or a -dtb blob. The rest
  * of the model's own changes follow: RAM, CPUs and unmodelled devices.
@@ -872,6 +889,7 @@ static void raspi5b_modify_dtb(const struct arm_boot_info *info, void *fdt)
             qemu_fdt_setprop_string(fdt, *path, "status", "disabled");
         }
     }
+    raspi5b_fdt_spi_dma(fdt);
 }
 
 /*

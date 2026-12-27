@@ -9,7 +9,8 @@
  * It uses the RP1's devices as programs do, through the kernel's drivers:
  * it reports the rates the common clock framework gives the clocks, drives
  * a header pin and waits for edges on another through the GPIO character
- * device, reads and writes an EEPROM on I2C1, writes a file to the drive, waits for a key of the USB keyboard,
+ * device, reads and writes an EEPROM on I2C1 and a flash on SPI0, writes a file to
+ * the drive, waits for a key of the USB keyboard,
  * exchanges Ethernet frames with the test (net.h) and answers a line typed at
  * UART0. It reports each step through the kernel log, which reaches the
  * console, and powers off.
@@ -95,6 +96,31 @@ struct i2c_rdwr_ioctl_data {
 #define EEPROM_TEXT         "raspi5b rp1 eeprom, a text longer than the FIFOs"
 #define EEPROM_COPY         0x200
 
+/* include/uapi/linux/spi/spidev.h */
+struct spi_ioc_transfer {
+    u64 tx_buf;
+    u64 rx_buf;
+    u32 len;
+    u32 speed_hz;
+    u16 delay_usecs;
+    u8 bits_per_word;
+    u8 cs_change;
+    u8 tx_nbits;
+    u8 rx_nbits;
+    u8 word_delay_usecs;
+    u8 pad;
+};
+#define SPI_IOC_MESSAGE(n)  \
+    (1UL << 30 | (n) * sizeof(struct spi_ioc_transfer) << 16 | 'k' << 8)
+
+#define SPI                 "/dev/spidev0.0"
+#define FLASH_ID            "\xef\x40\x14"
+#define FLASH_READ_ID       0x9f
+#define FLASH_WRITE_ENABLE  0x06
+#define FLASH_PROGRAM       0x02
+#define FLASH_READ          0x03
+#define FLASH_PAGE          256
+
 #define UART                "/dev/ttyAMA0"
 #define PING                "raspi5b rp1 ping"
 
@@ -109,6 +135,9 @@ static const char *const modules[] = {
     "/lib/modules/i2c-designware-core.ko",
     "/lib/modules/i2c-designware-platform.ko",
     "/lib/modules/i2c-dev.ko",
+    "/lib/modules/spi-dw.ko",
+    "/lib/modules/spi-dw-mmio.ko",
+    "/lib/modules/spidev.ko",
 };
 
 static const char *const clocks[] = {
@@ -262,6 +291,54 @@ static void check_i2c(void)
     say("the EEPROM works", "");
 }
 
+/* Send a command to the flash, and then send or receive the rest */
+static void spi_command(int fd, const u8 *command, u32 length, const u8 *tx,
+                        u8 *rx, u32 n)
+{
+    struct spi_ioc_transfer xfers[2];
+    u32 messages = n ? 2 : 1;
+
+    memset(xfers, 0, sizeof(xfers));
+    xfers[0].tx_buf = (u64)command;
+    xfers[0].len = length;
+    xfers[1].tx_buf = (u64)tx;
+    xfers[1].rx_buf = (u64)rx;
+    xfers[1].len = n;
+    if (syscall(SYS_ioctl, fd, SPI_IOC_MESSAGE(messages), xfers, 0) < 0) {
+        fail(SPI);
+    }
+}
+
+/* The flash's identifier, and its first page, which the test left erased */
+static void check_spi(void)
+{
+    static const u8 read_id = FLASH_READ_ID, enable = FLASH_WRITE_ENABLE;
+    static const u8 program[4] = { FLASH_PROGRAM }, read[4] = { FLASH_READ };
+    static u8 id[4], page[FLASH_PAGE], buf[FLASH_PAGE];
+    int fd = open_file(SPI, O_RDWR);
+
+    if (fd < 0) {
+        fail(SPI);
+    }
+    spi_command(fd, &read_id, 1, 0, id, 3);
+    if (!starts_with((char *)id, FLASH_ID)) {
+        fail("flash identifier");
+    }
+    for (u32 i = 0; i < FLASH_PAGE; i++) {
+        page[i] = (u8)i;
+    }
+    spi_command(fd, &enable, 1, 0, 0, 0);
+    spi_command(fd, program, 4, page, 0, FLASH_PAGE);
+    spi_command(fd, read, 4, 0, buf, FLASH_PAGE);
+    for (u32 i = 0; i < FLASH_PAGE; i++) {
+        if (buf[i] != page[i]) {
+            fail("flash contents");
+        }
+    }
+    syscall(SYS_close, fd, 0, 0, 0);
+    say("the flash works", "");
+}
+
 /* The root file system is on the USB drive, where the test left the file */
 static void check_usb_drive(void)
 {
@@ -342,6 +419,7 @@ void init_main(void)
         load_module(modules[m]);
     }
     check_i2c();
+    check_spi();
     check_usb_drive();
     check_usb_keyboard();
     net_ping("macb");

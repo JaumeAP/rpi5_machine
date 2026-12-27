@@ -93,11 +93,14 @@ RP1_CMDLINE = ("console=ttyAMA0,115200 printk.devkmsg=on root=/dev/sda rw "
                "rootwait init=/init")
 RP1_ROOT_SIZE = 16 << 20
 RP1_MODULES = ("i2c-designware-core.ko", "i2c-designware-platform.ko",
-               "i2c-dev.ko")
+               "i2c-dev.ko", "spi-dw.ko", "spi-dw-mmio.ko", "spidev.ko")
 # What the EEPROM on I2C1 holds, and where the /init copies it to
 RP1_EEPROM_TEXT = b"raspi5b rp1 eeprom, a text longer than the FIFOs\0"
 RP1_EEPROM_SIZE = 4096
 RP1_EEPROM_COPY = 0x200
+# The size of the flash on SPI0, whose first page the /init programs
+RP1_FLASH_SIZE = 1 << 20
+RP1_FLASH_PAGE = bytes(range(256))
 RP1_CLOCKS = {
     "pll_sys_core": 1000000000,
     "pll_audio_core": 1536000001,         # its 24-bit fraction rounds
@@ -452,7 +455,13 @@ class EthEcho:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
-        test.addCleanup(self.stop.set)
+        test.addCleanup(self.close)
+
+    def close(self):
+        """Stop the thread before the socket goes from under it."""
+        self.stop.set()
+        self.thread.join()
+        self.sock.close()
 
     def netdev(self):
         return ("dgram,id=net0,"
@@ -537,7 +546,7 @@ class PcieTest(unittest.TestCase):
 class Rp1Test(unittest.TestCase):
     """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
     tree asks for, GPIO output and interrupts on the 40-pin header, an
-    EEPROM on I2C1, a drive
+    EEPROM on I2C1 and a flash on SPI0, a drive
     on one USB controller as the root file system and a keyboard on the other,
     frames both ways over Ethernet, and UART0 as the console and as a
     terminal"""
@@ -574,12 +583,14 @@ class Rp1Test(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         dtb = tmp / "rp1.dtb"
         shutil.copy(FIRMWARE_DTB, dtb)
-        for node in ("serial@30000", "i2c@74000"):
+        for node in ("serial@30000", "i2c@74000", "spi@50000"):
             subprocess.run(["fdtput", "-t", "s", str(dtb),
                             f"{RP1_NODE}/{node}", "status", "okay"],
                            check=True)
         eeprom = tmp / "eeprom.img"
         eeprom.write_bytes(RP1_EEPROM_TEXT.ljust(RP1_EEPROM_SIZE, b"\xff"))
+        flash = tmp / "flash.img"
+        flash.write_bytes(b"\xff" * RP1_FLASH_SIZE)
         root, qmp = tmp / "root.img", tmp / "qmp"
         self.make_root(root)
         echo = EthEcho(self, "rp1")
@@ -589,6 +600,8 @@ class Rp1Test(unittest.TestCase):
                 "-drive", f"if=none,id=eeprom,file={eeprom},format=raw",
                 "-device", "at24c-eeprom,bus=rp1-i2c1,address=0x50,"
                            f"rom-size={RP1_EEPROM_SIZE},drive=eeprom",
+                "-drive", f"if=none,id=flash,file={flash},format=raw",
+                "-device", "w25q80bl,bus=rp1-spi0,cs=0,drive=flash",
                 "-device", "usb-kbd,bus=usb-bus.0",
                 "-drive", f"if=none,id=root,file={root},format=raw",
                 "-device", "usb-storage,bus=usb-bus.1,drive=root",
@@ -617,6 +630,9 @@ class Rp1Test(unittest.TestCase):
         self.assertEqual(
             eeprom.read_bytes()[RP1_EEPROM_COPY:][:len(RP1_EEPROM_TEXT)],
             RP1_EEPROM_TEXT)
+        self.assertIn("rp1: the flash works", out)
+        self.assertEqual(flash.read_bytes()[:len(RP1_FLASH_PAGE)],
+                         RP1_FLASH_PAGE)
         written = subprocess.run(["debugfs", "-R", "cat /written", str(root)],
                                  capture_output=True, check=True)
         self.assertEqual(written.stdout, b"raspi5b rp1 wrote this\n")

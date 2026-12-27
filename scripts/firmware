@@ -58,6 +58,9 @@ RPI_MODULES=(
     i2c/busses/i2c-designware-core.ko.xz:0736d815b747bd1c7c2ca31f1562b61abc54a3e768e6e36c02292b59bde1bf35
     i2c/busses/i2c-designware-platform.ko.xz:ec237cd75ad13fb176e573fff1ab8c8b0675fa8633ebf7eed57c61e53a139bef
     i2c/i2c-dev.ko.xz:b4f7b91a47632b7666df9eac04b9a61afd75b0c9d3c547b8d0b2f1c588f93add
+    spi/spi-dw.ko.xz:91acdc21f820d37b0e9533e8f514beb929c366c0aa7cae811fc212321ad15f8d
+    spi/spi-dw-mmio.ko.xz:28fa44d5ffc5131aa034a600939d1c1fa3ea90672a8a13569bc245f29f70f621
+    spi/spidev.ko.xz:06dd4fe8cbfece7f66ff80b85c9cc217e7f170fd684f1fb2c5a0ee8fbafadea3
 )
 
 die() {

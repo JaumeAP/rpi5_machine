@@ -123,6 +123,19 @@ those of the RP2040 datasheet's section 4.3.17 (the same IP, v2.01). On the
 header, I2C1 is GPIO 2 and 3, and I2C0, GPIO 0 and 1, holds a HAT's ID
 EEPROM. The slave mode, DMA and SMBus have no model.
 
+## SPI
+
+Nine DW_apb_ssi v4.02a, clocked by `clk_sys`, without the atomic aliases:
+SPI0–7 at `0x05_0000 + n × 0x4000` and SPI8 at `0x04_c000`. SPI4 and SPI7 are
+slaves; the masters have 4, 3, 2, 2, –, 2, 3, – and 2 chip selects, and SPI0
+quad I/O, the others dual. The registers are those of the RP2040 datasheet's
+section 4.10 (the same IP, v4.01a). Linux finds out the FIFOs' depth and
+whether frames go to 32 bits; the model's 64 and yes are guesses (PLAN.md
+P34).
+
+The controller drives a chip select only while it has frames to send, so
+Linux drives the pins as GPIOs instead (`cs-gpios`).
+
 ## Ethernet
 
 A Cadence GEM_GXL 1p09 at `0x10_0000`, without the atomic aliases, whose

@@ -61,8 +61,8 @@ an NVMe root file system) are done; M5 (RP1) is under way.
 | VideoCore mailbox and firmware property channel: BCM283x tag set, board and firmware identity, and the Pi 5's own answers: its clocks (cpufreq), power domains, reboot flags (tryboot), real-time clock (`hwclock`) and the SoC's temperature (`GET_TEMPERATURE`), and `vcgencmd`'s text commands for them (`measure_temp`, `measure_clock`, `get_config`, `get_throttled`, `version`); the framebuffer, the machine's display, within the VideoCore's 4 MiB | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
-| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers, UART0 as the console and a USB drive as the root file system | in progress (M5) |
-| RP1's other peripherals (SPI), … | see [docs/PLAN.md](docs/PLAN.md) |
+| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its SPI masters, for `-device ...,bus=rp1-spi0`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers, UART0 as the console and a USB drive as the root file system | in progress (M5) |
+| RP1's other peripherals (ADC, PWM, SDIO, DMA), … | see [docs/PLAN.md](docs/PLAN.md) |
 
 ## Repository layout
 
@@ -88,6 +88,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/misc/rp1.c                 RP1 south bridge
   hw/misc/rp1_clocks.c          RP1 clocks
   hw/gpio/rp1_gpio.c            RP1 GPIO
+  hw/ssi/dw_apb_ssi.c           DesignWare SPI controller (RP1)
 patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware

@@ -16,6 +16,7 @@
 #include "hw/misc/rp1_clocks.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
+#include "hw/ssi/dw_apb_ssi.h"
 #include "hw/usb/hcd-dwc3.h"
 #include "qom/object.h"
 #include "qemu/units.h"
@@ -29,6 +30,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 
 #define RP1_NUM_UARTS           6
 #define RP1_NUM_I2C             7
+#define RP1_NUM_SPI             9
 #define RP1_NUM_USB             2
 
 #define RP1_BAR_MSIX            0
@@ -67,6 +69,8 @@ struct RP1State {
     RP1GpioState gpio;
     PL011State uart[RP1_NUM_UARTS];
     DesignWareI2CState i2c[RP1_NUM_I2C];
+    /* Of the masters: SPI4 and SPI7 are slaves, without a model */
+    DWAPBSSIState spi[RP1_NUM_SPI];
     CadenceGEMState gem;
     USBDWC3 usb[RP1_NUM_USB];
 

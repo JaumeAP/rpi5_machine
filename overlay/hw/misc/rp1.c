@@ -95,6 +95,12 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_BUS_PCIE_SIZE       (512 * GiB)     /* outbound, unchanged */
 #define RP1_BUS_SRAM_BASE       0xc020000000ULL
 
+/* The SPI controllers, DW_apb_ssi v4.02a: datasheet, section 3.6 */
+#define RP1_SPI_VERSION         0x3430322a      /* "402*" */
+/* Unverified (PLAN.md P34): the depth, which Linux finds out by itself */
+#define RP1_SPI_FIFO_DEPTH      64
+#define RP1_SPI_MAX_CS          4
+
 /*
  * The Ethernet MAC's "Cadence GEM rev", as Linux logs it on a Raspberry
  * Pi 5, and its PHY: a BCM54213PE at the MDIO address the device tree gives
@@ -121,10 +127,17 @@ enum {
     RP1_INT_IO_BANK0 = 0,
     RP1_INT_ETH = 6,
     RP1_INT_I2C0 = 7,
+    RP1_INT_SPI0 = 19,
+    RP1_INT_SPI1,
+    RP1_INT_SPI2,
+    RP1_INT_SPI3,
+    RP1_INT_SPI5 = 24,
     RP1_INT_UART0 = 25,
     RP1_INT_USBHOST0_0 = 31,
     RP1_INT_USBHOST1_0 = 36,
     RP1_INT_UART1 = 42,
+    RP1_INT_SPI6 = 54,
+    RP1_INT_SPI8 = 56,
 };
 
 /*
@@ -141,14 +154,7 @@ static const struct {
     { "rp1.otp",               0x00c000, RP1_BLOCK_SIZE },
     { "rp1.power",             0x010000, RP1_BLOCK_SIZE },
     { "rp1.resets",            0x014000, RP1_BLOCK_SIZE },
-    { "rp1.spi8",              0x04c000, RP1_BLOCK_SIZE },
-    { "rp1.spi0",              0x050000, RP1_BLOCK_SIZE },
-    { "rp1.spi1",              0x054000, RP1_BLOCK_SIZE },
-    { "rp1.spi2",              0x058000, RP1_BLOCK_SIZE },
-    { "rp1.spi3",              0x05c000, RP1_BLOCK_SIZE },
     { "rp1.spi4",              0x060000, RP1_BLOCK_SIZE },
-    { "rp1.spi5",              0x064000, RP1_BLOCK_SIZE },
-    { "rp1.spi6",              0x068000, RP1_BLOCK_SIZE },
     { "rp1.spi7",              0x06c000, RP1_BLOCK_SIZE },
     { "rp1.audio-in",          0x090000, RP1_BLOCK_SIZE },
     { "rp1.audio-out",         0x094000, RP1_BLOCK_SIZE },
@@ -192,6 +198,37 @@ static const struct {
 };
 
 /*
+ * The SPI controllers, with the header's pin for each chip select and the
+ * pin's function (datasheet, tables in sections 3.1 and 3.6.1). Those of SPI6
+ * and SPI8 are on banks 1 and 2, whose functions are not documented. The
+ * slaves have no chip selects here.
+ */
+static const struct {
+    uint32_t base;
+    unsigned irq;
+    unsigned num_cs;
+    struct {
+        uint8_t pin;
+        uint8_t func;
+    } cs[RP1_SPI_MAX_CS];
+} rp1_spi[RP1_NUM_SPI] = {
+    [0] = { 0x050000, RP1_INT_SPI0, 4, { { 8, 0 }, { 7, 0 }, { 3, 0 },
+                                         { 2, 0 } } },
+    [1] = { 0x054000, RP1_INT_SPI1, 3, { { 18, 0 }, { 17, 0 }, { 16, 0 } } },
+    [2] = { 0x058000, RP1_INT_SPI2, 2, { { 0, 8 }, { 24, 8 } } },
+    [3] = { 0x05c000, RP1_INT_SPI3, 2, { { 4, 8 }, { 25, 8 } } },
+    [5] = { 0x064000, RP1_INT_SPI5, 2, { { 12, 8 }, { 26, 8 } } },
+    [6] = { 0x068000, RP1_INT_SPI6, 3 },
+    [8] = { 0x04c000, RP1_INT_SPI8, 2 },
+};
+
+/* Whether the controller's chip selects are at pins of the header */
+static bool rp1_spi_on_header(int i)
+{
+    return i <= 5;
+}
+
+/*
  * Section 6.2: a vector's message goes out as its interrupt rises. With
  * IACK_EN that also masks the interrupt, until software writes IACK: if
  * the interrupt is still high then, unmasking it is another rise.
@@ -227,6 +264,19 @@ static void rp1_set_irq(void *opaque, int n, int level)
 
     s->lines = deposit64(s->lines, n, 1, !!level);
     rp1_update_vector(s, n);
+}
+
+/* The line of chip select @n % RP1_SPI_MAX_CS of a controller has changed */
+static void rp1_set_spi_cs(void *opaque, int n, int level)
+{
+    RP1State *s = RP1(opaque);
+    DWAPBSSIState *spi = &s->spi[n / RP1_SPI_MAX_CS];
+    DeviceState *dev = ssi_get_cs(spi->bus, n % RP1_SPI_MAX_CS);
+
+    /* Some devices have no chip select */
+    if (dev && object_property_find(OBJECT(dev), SSI_GPIO_CS "[0]")) {
+        qemu_set_irq(qdev_get_gpio_in_named(dev, SSI_GPIO_CS, 0), level);
+    }
 }
 
 static uint64_t rp1_sysinfo_read(void *opaque, hwaddr offset, unsigned size)
@@ -412,6 +462,40 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_I2C0 + i));
     }
 
+    for (int i = 0; i < RP1_NUM_SPI; i++) {
+        g_autofree char *name = g_strdup_printf("rp1-spi%d", i);
+
+        if (!rp1_spi[i].num_cs) {
+            continue;
+        }
+        sbd = SYS_BUS_DEVICE(&s->spi[i]);
+        qdev_prop_set_string(DEVICE(sbd), "bus-name", name);
+        qdev_prop_set_uint16(DEVICE(sbd), "fifo-depth", RP1_SPI_FIFO_DEPTH);
+        qdev_prop_set_uint8(DEVICE(sbd), "num-cs", rp1_spi[i].num_cs);
+        qdev_prop_set_uint32(DEVICE(sbd), "component-version",
+                             RP1_SPI_VERSION);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, rp1_spi[i].base);
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, rp1_spi[i].irq));
+
+        for (int cs = 0; cs < rp1_spi[i].num_cs; cs++) {
+            qemu_irq select = qdev_get_gpio_in_named(dev, "spi-cs",
+                                                     i * RP1_SPI_MAX_CS + cs);
+
+            if (rp1_spi_on_header(i)) {
+                unsigned pin = rp1_spi[i].cs[cs].pin;
+
+                /* Linux drives these pins itself, as GPIOs */
+                qdev_connect_gpio_out(DEVICE(&s->gpio), pin, select);
+                select = qdev_get_gpio_in_named(DEVICE(&s->gpio), "func-out",
+                    RP1_GPIO_FUNC_OUT(pin, rp1_spi[i].cs[cs].func));
+            }
+            qdev_connect_gpio_out_named(DEVICE(sbd), "cs", cs, select);
+        }
+    }
+
     /*
      * One queue: the device tree gives the MAC one interrupt, and Linux
      * wants one for each queue. The board has given it its -nic.
@@ -575,6 +659,8 @@ static void rp1_init(Object *obj)
 
     qbus_init(&s->bus, sizeof(s->bus), TYPE_SYSTEM_BUS, DEVICE(obj), "rp1");
     qdev_init_gpio_in(DEVICE(obj), rp1_set_irq, RP1_NUM_IRQS);
+    qdev_init_gpio_in_named(DEVICE(obj), rp1_set_spi_cs, "spi-cs",
+                            RP1_NUM_SPI * RP1_SPI_MAX_CS);
 
     memory_region_init(&s->periph, obj, "rp1.periph", RP1_PERIPH_SIZE);
     memory_region_init_io(&s->sysinfo, obj, &rp1_sysinfo_ops, s,
@@ -593,6 +679,13 @@ static void rp1_init(Object *obj)
         object_initialize_child(obj, "i2c[*]", &s->i2c[i],
                                 TYPE_DESIGNWARE_I2C);
     }
+    for (int i = 0; i < RP1_NUM_SPI; i++) {
+        if (rp1_spi[i].num_cs) {
+            g_autofree char *name = g_strdup_printf("spi%d", i);
+
+            object_initialize_child(obj, name, &s->spi[i], TYPE_DW_APB_SSI);
+        }
+    }
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
     for (int i = 0; i < RP1_NUM_USB; i++) {
         object_initialize_child(obj, "usb[*]", &s->usb[i], TYPE_USB_DWC3);
@@ -609,6 +702,24 @@ static void rp1_reset_enter(Object *obj, ResetType type)
     s->lines = 0;
     s->masked = 0;
     s->asserted = 0;
+}
+
+/*
+ * The SPI devices do not know the level of their chip selects until these
+ * change, and start as if they were low: tell them.
+ */
+static void rp1_reset_exit(Object *obj, ResetType type)
+{
+    RP1State *s = RP1(obj);
+
+    for (int i = 0; i < RP1_NUM_SPI; i++) {
+        for (int cs = 0; cs < rp1_spi[i].num_cs; cs++) {
+            bool level = !rp1_spi_on_header(i) ||
+                         extract64(s->gpio.level, rp1_spi[i].cs[cs].pin, 1);
+
+            rp1_set_spi_cs(s, i * RP1_SPI_MAX_CS + cs, level);
+        }
+    }
 }
 
 static const VMStateDescription vmstate_rp1 = {
@@ -641,6 +752,7 @@ static void rp1_class_init(ObjectClass *klass, const void *data)
     k->revision = RP1_PCI_REVISION;
     k->class_id = PCI_CLASS_NETWORK_ETHERNET;
     rc->phases.enter = rp1_reset_enter;
+    rc->phases.exit = rp1_reset_exit;
     dc->vmsd = &vmstate_rp1;
     dc->desc = "Raspberry Pi RP1 peripheral controller";
     /* Soldered to its board, which wires it up */

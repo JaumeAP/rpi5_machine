@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.6, WS7.8 and WS7.9):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.9):
 
 | Area | State |
 | --- | --- |
@@ -2046,6 +2046,18 @@ then SPI0–7 at `0x50000 + n × 0x4000`), interrupts 14–22.
 loopback with MOSI shorted to MISO in the header object; the model is
 posted upstream on its own.
 
+*WS7.7 delivered (in M5):* `overlay/hw/ssi/dw_apb_ssi.c`, for the seven
+masters, with buses `rp1-spi0` and so on. A frame takes no time; the file's
+header says how a transfer's end and an overrun follow from that. The chip
+selects go through the GPIO block, which now takes the peripherals' outputs,
+so a device is selected by its pin: the controller's or Linux's `cs-gpios`.
+The tree's SPI nodes lose their `dmas` until WS7.10, because Linux's driver
+defers its probe for a disabled DMA controller. `/rp1/spi/*` use the loop
+and a flash; in `Rp1Test` Linux identifies, programs and reads the flash
+through `spidev`. Deviations: the interrupts are 19–22, 24, 54 and 56, not
+14–22; a flash in place of the MOSI–MISO loop; the slaves SPI4 and SPI7 stay
+placeholders; posting it upstream is left to the project's owner.
+
 #### WS7.8 Ethernet (M)
 **Depends:** WS7.2.
 Reuse `cadence_gem` at `0x100000` (`raspberrypi,rp1-gem`, `cdns,macb`),
@@ -2338,3 +2350,4 @@ pin them check the model against itself, not against silicon.
 | P31 | the RP1's clocks as its own boot code leaves them: `clk_sys` 200 MHz from `pll_sys`, `clk_uart` 50 MHz from the crystal, the other PLLs and clocks off | `overlay/hw/misc/rp1_clocks.c` (reset) | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, partial store and forward or time stamp unit (the datasheet says there is one) | `overlay/hw/misc/rp1.c` | — | WS0.4 |
+| P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
