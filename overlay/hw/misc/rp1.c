@@ -82,6 +82,7 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_SYSINFO_BASE        0x000000
 #define RP1_CLOCKS_BASE         0x018000
 #define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
+#define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_IO_BANK_BASE        0x0d0000
 #define RP1_SYS_RIO_BASE        0x0e0000
 #define RP1_PADS_BASE           0x0f0000
@@ -102,6 +103,10 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_GEM_PHY_ADDR        1
 #define RP1_GEM_PHY_ID          0x600d84a2
 
+/* The I2C controllers, DW_apb_i2c v2.02: datasheet, section 3.5.1 */
+#define RP1_I2C_VERSION         0x3230322a      /* "202*" */
+#define RP1_I2C_FIFO_DEPTH      32
+
 /*
  * Each USB host controller: datasheet, chapter 5. Its ports are those of a
  * USB 3.0 socket and of a USB 2.0 one.
@@ -115,6 +120,7 @@ REG32(INTSTATH,                 0x10c)
 enum {
     RP1_INT_IO_BANK0 = 0,
     RP1_INT_ETH = 6,
+    RP1_INT_I2C0 = 7,
     RP1_INT_UART0 = 25,
     RP1_INT_USBHOST0_0 = 31,
     RP1_INT_USBHOST1_0 = 36,
@@ -144,13 +150,6 @@ static const struct {
     { "rp1.spi5",              0x064000, RP1_BLOCK_SIZE },
     { "rp1.spi6",              0x068000, RP1_BLOCK_SIZE },
     { "rp1.spi7",              0x06c000, RP1_BLOCK_SIZE },
-    { "rp1.i2c0",              0x070000, RP1_BLOCK_SIZE },
-    { "rp1.i2c1",              0x074000, RP1_BLOCK_SIZE },
-    { "rp1.i2c2",              0x078000, RP1_BLOCK_SIZE },
-    { "rp1.i2c3",              0x07c000, RP1_BLOCK_SIZE },
-    { "rp1.i2c4",              0x080000, RP1_BLOCK_SIZE },
-    { "rp1.i2c5",              0x084000, RP1_BLOCK_SIZE },
-    { "rp1.i2c6",              0x088000, RP1_BLOCK_SIZE },
     { "rp1.audio-in",          0x090000, RP1_BLOCK_SIZE },
     { "rp1.audio-out",         0x094000, RP1_BLOCK_SIZE },
     { "rp1.pwm0",              0x098000, RP1_BLOCK_SIZE },
@@ -397,6 +396,22 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
             i == 0 ? RP1_INT_UART0 : RP1_INT_UART1 + i - 1));
     }
 
+    for (int i = 0; i < RP1_NUM_I2C; i++) {
+        g_autofree char *name = g_strdup_printf("rp1-i2c%d", i);
+
+        sbd = SYS_BUS_DEVICE(&s->i2c[i]);
+        qdev_prop_set_string(DEVICE(sbd), "bus-name", name);
+        qdev_prop_set_uint8(DEVICE(sbd), "fifo-depth", RP1_I2C_FIFO_DEPTH);
+        qdev_prop_set_uint32(DEVICE(sbd), "component-version",
+                             RP1_I2C_VERSION);
+        qdev_prop_set_bit(DEVICE(sbd), "high-speed", false);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_I2C_BASE(i));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_I2C0 + i));
+    }
+
     /*
      * One queue: the device tree gives the MAC one interrupt, and Linux
      * wants one for each queue. The board has given it its -nic.
@@ -573,6 +588,10 @@ static void rp1_init(Object *obj)
     object_initialize_child(obj, "gpio", &s->gpio, TYPE_RP1_GPIO);
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
+    }
+    for (int i = 0; i < RP1_NUM_I2C; i++) {
+        object_initialize_child(obj, "i2c[*]", &s->i2c[i],
+                                TYPE_DESIGNWARE_I2C);
     }
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
     for (int i = 0; i < RP1_NUM_USB; i++) {

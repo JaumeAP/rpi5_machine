@@ -114,6 +114,15 @@ an enable, a force and a status register for them.
 Six PL011s (r1p5) at `0x03_0000 + n × 0x4000`, clocked by `clk_uart`,
 without the atomic aliases.
 
+## I²C
+
+Seven DW_apb_i2c v2.02 at `0x07_0000 + n × 0x4000`, clocked by `clk_sys`,
+without the atomic aliases: 32-entry FIFOs, up to fast mode plus, slave
+address `0x55`. All but I2C6 reach the DMA controller. The registers are
+those of the RP2040 datasheet's section 4.3.17 (the same IP, v2.01). On the
+header, I2C1 is GPIO 2 and 3, and I2C0, GPIO 0 and 1, holds a HAT's ID
+EEPROM. The slave mode, DMA and SMBus have no model.
+
 ## Ethernet
 
 A Cadence GEM_GXL 1p09 at `0x10_0000`, without the atomic aliases, whose

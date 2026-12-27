@@ -227,6 +227,17 @@ static inline void write_file(const char *path, const char *text)
     syscall(SYS_close, fd, 0, 0, 0);
 }
 
+static inline void load_module(const char *path)
+{
+    int fd = open_file(path, O_RDONLY);
+
+    if (fd < 0 || syscall(SYS_finit_module, fd, "", 0, 0)) {
+        fail(path);
+    }
+    syscall(SYS_close, fd, 0, 0, 0);
+    say("loaded ", path);
+}
+
 /* Open the kernel log, which say() writes to */
 static inline void open_log(void)
 {

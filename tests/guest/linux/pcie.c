@@ -21,17 +21,6 @@ static const char *const modules[] = {
     "/lib/modules/igb.ko",
 };
 
-static void load_module(const char *path)
-{
-    int fd = open_file(path, O_RDONLY);
-
-    if (fd < 0 || syscall(SYS_finit_module, fd, "", 0, 0)) {
-        fail(path);
-    }
-    syscall(SYS_close, fd, 0, 0, 0);
-    say("loaded ", path);
-}
-
 void init_main(void)
 {
     open_log();

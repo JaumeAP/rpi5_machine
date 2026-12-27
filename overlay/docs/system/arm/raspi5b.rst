@@ -138,6 +138,8 @@ Implemented devices
 * The RP1's six PL011 UARTs, as the third to eighth serial ports: UART0,
   on the header's GPIO 14 and 15, is the third. The firmware's tree has
   them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
+* The RP1's seven I2C controllers, for master transfers without DMA; see
+  `RP1 I2C`_
 * The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
   see `Ethernet`_
 * The RP1's two USB host controllers, DWC3s, each with a USB 3.0 port and a
@@ -151,7 +153,7 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: I2C, SPI and more
+* The RP1's other peripherals: SPI and more
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -294,6 +296,20 @@ Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
 ``pinctrl``) reach the pins. A UART's data goes to its serial port and
 not to its pins, whatever function they have. The board's power LED is on
 GPIO 44 and, as the ACT LED, shows its changes as trace events.
+
+RP1 I2C
+-------
+
+The controllers have the buses ``rp1-i2c0`` to ``rp1-i2c6`` for QEMU's I2C
+devices. The header's (GPIO 2 and 3) is ``rp1-i2c1``, which the firmware's
+tree has disabled until ``config.txt`` says ``dtparam=i2c_arm=on``. A 4 KiB
+EEPROM kept in a file, and a temperature sensor::
+
+    -drive if=none,id=eeprom,file=eeprom.img,format=raw
+    -device at24c-eeprom,bus=rp1-i2c1,address=0x50,rom-size=4096,drive=eeprom
+    -device tmp105,bus=rp1-i2c1,address=0x48
+
+As with the UARTs, a device is connected whatever functions the pins have.
 
 Ethernet
 --------

@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/i2c/designware_i2c: Add properties for the IP's
+ configuration
+
+The FIFOs' depth, the IP's version and its fastest mode are chosen where
+the IP is synthesized, and drivers read them. Make them properties, with
+the values the model had. A machine with several controllers also needs
+buses that the command line can tell apart: let it name them.
+---
+ hw/i2c/designware_i2c.c         | 56 ++++++++++++++++++++++-----------
+ include/hw/i2c/designware_i2c.h | 12 +++++--
+ 2 files changed, 47 insertions(+), 21 deletions(-)
+
+diff --git a/hw/i2c/designware_i2c.c b/hw/i2c/designware_i2c.c
+index 34e2a2c..1e77489 100644
+--- a/hw/i2c/designware_i2c.c
++++ b/hw/i2c/designware_i2c.c
+@@ -8,10 +8,12 @@
+ 
+ #include "qemu/osdep.h"
+ 
++#include "hw/core/qdev-properties.h"
+ #include "hw/i2c/designware_i2c.h"
+ #include "migration/vmstate.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
++#include "qapi/error.h"
+ #include "qemu/units.h"
+ 
+ #ifndef DESIGNWARE_I2C_ERR_DEBUG
+@@ -497,11 +499,11 @@ static uint64_t dw_ic_rx_tl_reg_pre_write(RegisterInfo *reg, uint64_t value)
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+ 
+     /* Note that a value of 0 for ic_rx_tl indicates a threshold of 1. */
+-    if (value > DESIGNWARE_I2C_RX_FIFO_SIZE - 1) {
++    if (value > s->fifo_depth - 1) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "%s: invalid setting to ic_rx_tl %d\n",
+                       DEVICE(s)->canonical_path, (int)value);
+-        return DESIGNWARE_I2C_RX_FIFO_SIZE - 1;
++        return s->fifo_depth - 1;
+     }
+ 
+     return value;
+@@ -529,11 +531,11 @@ static uint64_t dw_ic_tx_tl_reg_pre_write(RegisterInfo *reg, uint64_t value)
+      * However, the tx threshold is not used in the model because commands are
+      * always sent out as soon as they are written.
+      */
+-    if (value > DESIGNWARE_I2C_TX_FIFO_SIZE - 1) {
++    if (value > s->fifo_depth - 1) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "%s: invalid setting to ic_tx_tl %d\n",
+                       DEVICE(s)->canonical_path, (int)value);
+-        return DESIGNWARE_I2C_TX_FIFO_SIZE - 1;
++        return s->fifo_depth - 1;
+     }
+ 
+     return value;
+@@ -662,18 +664,8 @@ static const RegisterAccessInfo designware_i2c_regs_info[] = {
+         .reset =      0x7ff,
+         .unimp = 0xfffff800,
+     },{ .name  = "DW_IC_COMP_PARAM_1", .addr = A_DW_IC_COMP_PARAM_1,
+-        .reset = /* HAS_DMA and HC_COUNT_VAL are disabled */
+-            ((2 << R_DW_IC_COMP_PARAM_1_APB_DATA_WIDTH_32_SHIFT) |
+-             R_DW_IC_COMP_PARAM_1_HIGH_SPEED_MODE_MASK           |
+-             R_DW_IC_COMP_PARAM_1_INTR_IO_MASK                   |
+-             R_DW_IC_COMP_PARAM_1_HAS_ENCODED_PARAMS_MASK        |
+-             ((DESIGNWARE_I2C_RX_FIFO_SIZE - 1)
+-                  << R_DW_IC_COMP_PARAM_1_RX_FIFO_SIZE_SHIFT)    |
+-             ((DESIGNWARE_I2C_TX_FIFO_SIZE - 1)
+-                  << R_DW_IC_COMP_PARAM_1_TX_FIFO_SIZE_SHIFT)),
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_COMP_VERSION", .addr = A_DW_IC_COMP_VERSION,
+-        .reset = 0x3132302a,
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_COMP_TYPE", .addr = A_DW_IC_COMP_TYPE,
+         .reset = 0x44570140,
+@@ -712,6 +704,16 @@ static void designware_i2c_enter_reset(Object *obj, ResetType type)
+         register_reset(&s->regs_info[i]);
+     }
+ 
++    /* HAS_DMA and HC_COUNT_VAL are clear */
++    s->regs[R_DW_IC_COMP_PARAM_1] =
++        (2 << R_DW_IC_COMP_PARAM_1_APB_DATA_WIDTH_32_SHIFT) |
++        ((s->high_speed ? 3 : 2) << R_DW_IC_COMP_PARAM_1_HIGH_SPEED_MODE_SHIFT) |
++        R_DW_IC_COMP_PARAM_1_INTR_IO_MASK |
++        R_DW_IC_COMP_PARAM_1_HAS_ENCODED_PARAMS_MASK |
++        ((s->fifo_depth - 1) << R_DW_IC_COMP_PARAM_1_RX_FIFO_SIZE_SHIFT) |
++        ((s->fifo_depth - 1) << R_DW_IC_COMP_PARAM_1_TX_FIFO_SIZE_SHIFT);
++    s->regs[R_DW_IC_COMP_VERSION] = s->component_version;
++
+     fifo8_reset(&s->rx_fifo);
+ }
+ 
+@@ -740,10 +742,6 @@ static void designware_i2c_instance_init(Object *obj)
+     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+     RegisterInfoArray *reg_array;
+ 
+-    fifo8_create(&s->rx_fifo, DESIGNWARE_I2C_RX_FIFO_SIZE);
+-
+-    s->bus = i2c_init_bus(DEVICE(s), "i2c-bus");
+-
+     memory_region_init(&s->iomem, obj, TYPE_DESIGNWARE_I2C, 4 * KiB);
+     reg_array = register_init_block32(DEVICE(obj), designware_i2c_regs_info,
+                                       ARRAY_SIZE(designware_i2c_regs_info),
+@@ -757,6 +755,18 @@ static void designware_i2c_instance_init(Object *obj)
+     sysbus_init_irq(sbd, &s->irq);
+ }
+ 
++static void designware_i2c_realize(DeviceState *dev, Error **errp)
++{
++    DesignWareI2CState *s = DESIGNWARE_I2C(dev);
++
++    if (s->fifo_depth < 2) {
++        error_setg(errp, "fifo-depth must be at least 2");
++        return;
++    }
++    fifo8_create(&s->rx_fifo, s->fifo_depth);
++    s->bus = i2c_init_bus(dev, s->bus_name ?: "i2c-bus");
++}
++
+ static void designware_i2c_finalize(Object *obj)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(obj);
+@@ -764,13 +774,23 @@ static void designware_i2c_finalize(Object *obj)
+     fifo8_destroy(&s->rx_fifo);
+ }
+ 
++static const Property designware_i2c_properties[] = {
++    DEFINE_PROP_STRING("bus-name", DesignWareI2CState, bus_name),
++    DEFINE_PROP_UINT8("fifo-depth", DesignWareI2CState, fifo_depth, 16),
++    DEFINE_PROP_UINT32("component-version", DesignWareI2CState,
++                       component_version, 0x3132302a),
++    DEFINE_PROP_BOOL("high-speed", DesignWareI2CState, high_speed, true),
++};
++
+ static void designware_i2c_class_init(ObjectClass *klass, const void *data)
+ {
+     ResettableClass *rc = RESETTABLE_CLASS(klass);
+     DeviceClass *dc = DEVICE_CLASS(klass);
+ 
+     dc->desc = "Designware I2C";
++    dc->realize = designware_i2c_realize;
+     dc->vmsd = &vmstate_designware_i2c;
++    device_class_set_props(dc, designware_i2c_properties);
+     rc->phases.enter = designware_i2c_enter_reset;
+     rc->phases.hold = designware_i2c_hold_reset;
+ 
+diff --git a/include/hw/i2c/designware_i2c.h b/include/hw/i2c/designware_i2c.h
+index 4d5ff5d..db2fb5d 100644
+--- a/include/hw/i2c/designware_i2c.h
++++ b/include/hw/i2c/designware_i2c.h
+@@ -17,9 +17,6 @@
+ 
+ #define DESIGNWARE_I2C_R_MAX (0x100 / 4)
+ 
+-#define DESIGNWARE_I2C_RX_FIFO_SIZE 16
+-#define DESIGNWARE_I2C_TX_FIFO_SIZE 16
+-
+ typedef enum DesignWareI2CStatus {
+     DW_I2C_STATUS_IDLE,
+     DW_I2C_STATUS_SENDING_ADDRESS,
+@@ -35,6 +32,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(DesignWareI2CState, DESIGNWARE_I2C)
+  * @bus: The underlying I2C Bus
+  * @irq: Interrupt line fired on transaction events.
+  * @rx_fifo: The FIFO buffer for receiving in FIFO mode.
++ * @bus_name: The name of @bus, "i2c-bus" unless the board sets it.
++ * @fifo_depth: The entries of each FIFO, as IC_COMP_PARAM_1 reports them.
++ * @component_version: IC_COMP_VERSION: "x.yz" in ASCII and an asterisk.
++ * @high_speed: Whether IC_COMP_PARAM_1 reports high-speed mode, or fast.
+  */
+ struct DesignWareI2CState {
+     SysBusDevice parent_obj;
+@@ -51,6 +52,11 @@ struct DesignWareI2CState {
+     Fifo8    rx_fifo;
+ 
+     DesignWareI2CStatus status;
++
++    char *bus_name;
++    uint8_t fifo_depth;
++    uint32_t component_version;
++    bool high_speed;
+ };
+ 
+ #endif /* DESIGNWARE_I2C_H */

@@ -108,6 +108,40 @@
 #define UART_ICR                0x44
 #define UART_RXIM               BIT(4)
 
+/* An I2C controller: a DesignWare APB I2C */
+#define I2C(n)                  (RP1_PERIPH + 0x70000 + 0x4000 * (n))
+#define I2C_IRQ(n)              (7 + (n))
+#define IC_CON                  0x00
+#define IC_CON_MASTER           BIT(0)
+#define IC_CON_RESTART_EN       BIT(5)
+#define IC_CON_SLAVE_DISABLE    BIT(6)
+#define IC_TAR                  0x04
+#define IC_DATA_CMD             0x10
+#define CMD_READ                BIT(8)
+#define CMD_STOP                BIT(9)
+#define CMD_RESTART             BIT(10)
+#define IC_INTR_MASK            0x30
+#define IC_RAW_INTR_STAT        0x34
+#define INTR_RX_FULL            BIT(2)
+#define INTR_TX_EMPTY           BIT(4)
+#define INTR_TX_ABRT            BIT(6)
+#define INTR_STOP_DET           BIT(9)
+#define IC_RX_TL                0x38
+#define IC_CLR_TX_ABRT          0x54
+#define IC_CLR_STOP_DET         0x60
+#define IC_ENABLE               0x6c
+#define IC_STATUS               0x70
+#define STATUS_IDLE             (BIT(2) | BIT(1))
+#define STATUS_RFNE             BIT(3)
+#define STATUS_RFF              BIT(4)
+#define STATUS_ACTIVE           (BIT(5) | BIT(0))
+#define IC_RXFLR                0x78
+#define IC_TX_ABRT_SOURCE       0x80
+#define IC_COMP_PARAM_1         0xf4
+#define IC_COMP_VERSION         0xf8
+#define IC_COMP_TYPE            0xfc
+#define EEPROM_ADDR             0x50
+
 /* The Ethernet MAC, and the frames the tests exchange with it */
 #define GEM                     (RP1_PERIPH + 0x100000)
 #define GEM_IRQ                 6
@@ -786,6 +820,123 @@ static void wait_for_migration(QTestState *qts)
     }
 }
 
+static void test_i2c_config(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    for (int n = 0; n < 7; n++) {
+        g_assert_cmphex(qtest_readl(qts, I2C(n) + IC_COMP_TYPE), ==,
+                        0x44570140);
+        g_assert_cmphex(qtest_readl(qts, I2C(n) + IC_COMP_VERSION), ==,
+                        0x3230322a);
+        /* 32-entry FIFOs, and fast mode plus at most */
+        g_assert_cmphex(qtest_readl(qts, I2C(n) + IC_COMP_PARAM_1), ==,
+                        0x001f1faa);
+
+        /* The empty transmit FIFO of an enabled controller interrupts */
+        g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+        qtest_writel(qts, I2C(n) + IC_INTR_MASK, INTR_TX_EMPTY);
+        qtest_writel(qts, I2C(n) + IC_ENABLE, 1);
+        g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, BIT(I2C_IRQ(n)));
+        qtest_writel(qts, I2C(n) + IC_ENABLE, 0);
+        g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* Transfers with an EEPROM, without disabling the controller between them */
+static void test_i2c_transfer(void)
+{
+    static const uint8_t text[] = "raspi5b!";
+    QTestState *qts = qtest_init(MACHINE " -device at24c-eeprom,"
+                                 "bus=rp1-i2c1,address=0x50,rom-size=256");
+    const uint64_t i2c = I2C(1);
+
+    qtest_writel(qts, i2c + IC_CON, IC_CON_MASTER | IC_CON_RESTART_EN |
+                 IC_CON_SLAVE_DISABLE | 1 << 1);
+    qtest_writel(qts, i2c + IC_TAR, EEPROM_ADDR);
+    qtest_writel(qts, i2c + IC_RX_TL, 7);
+    qtest_writel(qts, i2c + IC_INTR_MASK, INTR_RX_FULL);
+    qtest_writel(qts, i2c + IC_ENABLE, 1);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==, STATUS_IDLE);
+
+    /* Write the text at 0x10 */
+    qtest_writel(qts, i2c + IC_DATA_CMD, 0x10);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==,
+                    STATUS_IDLE | STATUS_ACTIVE);
+    for (int i = 0; i < 8; i++) {
+        qtest_writel(qts, i2c + IC_DATA_CMD,
+                     text[i] | (i == 7 ? CMD_STOP : 0));
+    }
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==, STATUS_IDLE);
+    g_assert_true(qtest_readl(qts, i2c + IC_RAW_INTR_STAT) & INTR_STOP_DET);
+    qtest_readl(qts, i2c + IC_CLR_STOP_DET);
+    g_assert_false(qtest_readl(qts, i2c + IC_RAW_INTR_STAT) & INTR_STOP_DET);
+
+    /* Two writes with a RESTART between them: the second's address is new */
+    qtest_writel(qts, i2c + IC_DATA_CMD, 0x40);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_RESTART | 0x10);
+
+    /* Read the text back, after the RESTART that the direction asks for */
+    for (int i = 0; i < 8; i++) {
+        g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+        qtest_writel(qts, i2c + IC_DATA_CMD,
+                     CMD_READ | (i == 7 ? CMD_STOP : 0));
+    }
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, BIT(I2C_IRQ(1)));
+    g_assert_cmpuint(qtest_readl(qts, i2c + IC_RXFLR), ==, 8);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==,
+                    STATUS_IDLE | STATUS_RFNE);
+    for (int i = 0; i < 8; i++) {
+        g_assert_cmphex(qtest_readl(qts, i2c + IC_DATA_CMD), ==, text[i]);
+        g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+    }
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==, STATUS_IDLE);
+
+    /* The receive FIFO holds 32 bytes */
+    for (int i = 0; i < 32; i++) {
+        g_assert_false(qtest_readl(qts, i2c + IC_STATUS) & STATUS_RFF);
+        qtest_writel(qts, i2c + IC_DATA_CMD, CMD_READ);
+    }
+    g_assert_true(qtest_readl(qts, i2c + IC_STATUS) & STATUS_RFF);
+
+    /* Disabling the controller ends the transfer and empties the FIFO */
+    qtest_writel(qts, i2c + IC_ENABLE, 0);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==, STATUS_IDLE);
+    g_assert_cmpuint(qtest_readl(qts, i2c + IC_RXFLR), ==, 0);
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+    qtest_quit(qts);
+}
+
+/* An address nobody answers aborts the transfer, until that is acknowledged */
+static void test_i2c_nack(void)
+{
+    QTestState *qts = qtest_init(MACHINE " -device at24c-eeprom,"
+                                 "bus=rp1-i2c0,address=0x50,rom-size=256");
+    const uint64_t i2c = I2C(0);
+
+    qtest_writel(qts, i2c + IC_TAR, EEPROM_ADDR + 1);
+    qtest_writel(qts, i2c + IC_INTR_MASK, INTR_TX_ABRT);
+    qtest_writel(qts, i2c + IC_ENABLE, 1);
+    qtest_writel(qts, i2c + IC_DATA_CMD, 0);
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, BIT(I2C_IRQ(0)));
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_TX_ABRT_SOURCE), ==, BIT(0));
+    g_assert_true(qtest_readl(qts, i2c + IC_RAW_INTR_STAT) & INTR_STOP_DET);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_STATUS), ==, STATUS_IDLE);
+
+    /* Commands are discarded meanwhile, for a device that would answer too */
+    qtest_writel(qts, i2c + IC_TAR, EEPROM_ADDR);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_READ | CMD_STOP);
+    g_assert_cmpuint(qtest_readl(qts, i2c + IC_RXFLR), ==, 0);
+
+    qtest_readl(qts, i2c + IC_CLR_TX_ABRT);
+    g_assert_cmphex(qtest_readl(qts, i2c + IC_TX_ABRT_SOURCE), ==, 0);
+    g_assert_cmphex(pcie_cfg_readl(qts, INTSTATL), ==, 0);
+    qtest_writel(qts, i2c + IC_DATA_CMD, CMD_READ | CMD_STOP);
+    g_assert_cmpuint(qtest_readl(qts, i2c + IC_RXFLR), ==, 1);
+    qtest_quit(qts);
+}
+
 static uint32_t gem_readl(QTestState *qts, uint32_t reg)
 {
     return qtest_readl(qts, GEM + reg);
@@ -1224,6 +1375,9 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/gpio/input", test_gpio_input);
     qtest_add_func("/rp1/gpio/irq", test_gpio_irq);
     qtest_add_func("/rp1/uarts", test_uarts);
+    qtest_add_func("/rp1/i2c/config", test_i2c_config);
+    qtest_add_func("/rp1/i2c/transfer", test_i2c_transfer);
+    qtest_add_func("/rp1/i2c/nack", test_i2c_nack);
     qtest_add_func("/rp1/eth/phy", test_eth_phy);
     qtest_add_func("/rp1/eth/frames", test_eth_frames);
     qtest_add_func("/rp1/eth/migrate", test_eth_migrate);

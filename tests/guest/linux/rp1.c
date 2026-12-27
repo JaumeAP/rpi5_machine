@@ -9,7 +9,7 @@
  * It uses the RP1's devices as programs do, through the kernel's drivers:
  * it reports the rates the common clock framework gives the clocks, drives
  * a header pin and waits for edges on another through the GPIO character
- * device, writes a file to the drive, waits for a key of the USB keyboard,
+ * device, reads and writes an EEPROM on I2C1, writes a file to the drive, waits for a key of the USB keyboard,
  * exchanges Ethernet frames with the test (net.h) and answers a line typed at
  * UART0. It reports each step through the kernel log, which reaches the
  * console, and powers off.
@@ -76,6 +76,25 @@ struct gpio_v2_line_event {
 #define GPIO_OUT_PIN        17
 #define GPIO_IN_PIN         27
 
+/* include/uapi/linux/i2c.h and i2c-dev.h */
+struct i2c_msg {
+    u16 addr;
+    u16 flags;
+    u16 len;
+    u8 *buf;
+};
+#define I2C_M_RD            1
+struct i2c_rdwr_ioctl_data {
+    struct i2c_msg *msgs;
+    u32 nmsgs;
+};
+#define I2C_RDWR            0x0707
+
+#define I2C                 "/dev/i2c-1"
+#define EEPROM_ADDR         0x50
+#define EEPROM_TEXT         "raspi5b rp1 eeprom, a text longer than the FIFOs"
+#define EEPROM_COPY         0x200
+
 #define UART                "/dev/ttyAMA0"
 #define PING                "raspi5b rp1 ping"
 
@@ -85,6 +104,12 @@ struct pollfd {
     u16 revents;
 };
 #define POLLIN              1
+
+static const char *const modules[] = {
+    "/lib/modules/i2c-designware-core.ko",
+    "/lib/modules/i2c-designware-platform.ko",
+    "/lib/modules/i2c-dev.ko",
+};
 
 static const char *const clocks[] = {
     "pll_sys_core", "pll_audio_core", "pll_sys", "pll_sys_sec", "clk_sys",
@@ -206,6 +231,37 @@ static void check_gpio(void)
     say("GPIO interrupts work", "");
 }
 
+static void i2c_transfer(struct i2c_msg *msgs, u32 n)
+{
+    struct i2c_rdwr_ioctl_data data = { msgs, n };
+    int fd = open_file(I2C, O_RDWR);
+
+    if (fd < 0 || syscall(SYS_ioctl, fd, I2C_RDWR, &data, 0) != n) {
+        fail(I2C);
+    }
+    syscall(SYS_close, fd, 0, 0, 0);
+}
+
+/* The text the test left at 0 of the 4 KiB EEPROM, copied to EEPROM_COPY */
+static void check_i2c(void)
+{
+    static u8 buf[2 + sizeof(EEPROM_TEXT)];
+    struct i2c_msg msgs[] = {
+        { EEPROM_ADDR, 0, 2, buf },
+        { EEPROM_ADDR, I2C_M_RD, sizeof(EEPROM_TEXT), buf + 2 },
+    };
+
+    i2c_transfer(msgs, 2);
+    if (!starts_with((char *)buf + 2, EEPROM_TEXT)) {
+        fail("EEPROM");
+    }
+    buf[0] = EEPROM_COPY >> 8;
+    buf[1] = EEPROM_COPY & 0xff;
+    msgs[0].len = sizeof(buf);
+    i2c_transfer(msgs, 1);
+    say("the EEPROM works", "");
+}
+
 /* The root file system is on the USB drive, where the test left the file */
 static void check_usb_drive(void)
 {
@@ -282,6 +338,10 @@ void init_main(void)
     open_log();
     report_clocks();
     check_gpio();
+    for (unsigned m = 0; m < sizeof(modules) / sizeof(modules[0]); m++) {
+        load_module(modules[m]);
+    }
+    check_i2c();
     check_usb_drive();
     check_usb_keyboard();
     net_ping("macb");

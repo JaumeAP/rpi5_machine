@@ -92,6 +92,12 @@ RP1_MAC = "52:54:00:52:50:31"
 RP1_CMDLINE = ("console=ttyAMA0,115200 printk.devkmsg=on root=/dev/sda rw "
                "rootwait init=/init")
 RP1_ROOT_SIZE = 16 << 20
+RP1_MODULES = ("i2c-designware-core.ko", "i2c-designware-platform.ko",
+               "i2c-dev.ko")
+# What the EEPROM on I2C1 holds, and where the /init copies it to
+RP1_EEPROM_TEXT = b"raspi5b rp1 eeprom, a text longer than the FIFOs\0"
+RP1_EEPROM_SIZE = 4096
+RP1_EEPROM_COPY = 0x200
 RP1_CLOCKS = {
     "pll_sys_core": 1000000000,
     "pll_audio_core": 1536000001,         # its 24-bit fraction rounds
@@ -117,6 +123,15 @@ def command_line(dtb):
         bootargs = fdt.load(dtb)["/chosen"]["bootargs"]
         parts.insert(0, bootargs.rstrip(b"\0").decode())
     return "  ".join(parts)
+
+
+def copy_modules(names, root):
+    """Put the kernel modules @names in /lib/modules of the tree @root."""
+    directory = root / "lib/modules"
+    directory.mkdir(parents=True)
+    for name in names:
+        with lzma.open(MODULES / f"{name}.xz") as src:
+            (directory / name).write_bytes(src.read())
 
 
 def make_sd_card(path):
@@ -473,11 +488,8 @@ class PcieTest(unittest.TestCase):
     def make_root(self, path):
         root = path.parent / "root"
         (root / "dev").mkdir(parents=True)
-        (root / "lib/modules").mkdir(parents=True)
         shutil.copy(PCIE_INIT, root / "init")
-        for name in PCIE_MODULES:
-            with lzma.open(MODULES / f"{name}.xz") as src:
-                (root / "lib/modules" / name).write_bytes(src.read())
+        copy_modules(PCIE_MODULES, root)
         with open(path, "wb") as f:
             f.truncate(PCIE_ROOT_SIZE)
         subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(root), str(path)],
@@ -524,7 +536,8 @@ class PcieTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("mkfs.ext4"), "needs mkfs.ext4 (e2fsprogs)")
 class Rp1Test(unittest.TestCase):
     """Linux on the RP1, behind PCIe2: its clocks at the rates the firmware's
-    tree asks for, GPIO output and interrupts on the 40-pin header, a drive
+    tree asks for, GPIO output and interrupts on the 40-pin header, an
+    EEPROM on I2C1, a drive
     on one USB controller as the root file system and a keyboard on the other,
     frames both ways over Ethernet, and UART0 as the console and as a
     terminal"""
@@ -534,6 +547,7 @@ class Rp1Test(unittest.TestCase):
         for name in ("dev", "debug"):
             (root / name).mkdir(parents=True)
         shutil.copy(RP1_INIT, root / "init")
+        copy_modules(RP1_MODULES, root)
         (root / "written").write_text("not yet")
         with open(path, "wb") as f:
             f.truncate(RP1_ROOT_SIZE)
@@ -560,15 +574,21 @@ class Rp1Test(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         dtb = tmp / "rp1.dtb"
         shutil.copy(FIRMWARE_DTB, dtb)
-        subprocess.run(["fdtput", "-t", "s", str(dtb),
-                        f"{RP1_NODE}/serial@30000", "status", "okay"],
-                       check=True)
+        for node in ("serial@30000", "i2c@74000"):
+            subprocess.run(["fdtput", "-t", "s", str(dtb),
+                            f"{RP1_NODE}/{node}", "status", "okay"],
+                           check=True)
+        eeprom = tmp / "eeprom.img"
+        eeprom.write_bytes(RP1_EEPROM_TEXT.ljust(RP1_EEPROM_SIZE, b"\xff"))
         root, qmp = tmp / "root.img", tmp / "qmp"
         self.make_root(root)
         echo = EthEcho(self, "rp1")
         args = ["-M", "raspi5b", "-m", "1G", "-kernel", str(KERNEL),
                 "-dtb", str(dtb), "-append", RP1_CMDLINE,
                 "-qmp", f"unix:{qmp},server=on,wait=off",
+                "-drive", f"if=none,id=eeprom,file={eeprom},format=raw",
+                "-device", "at24c-eeprom,bus=rp1-i2c1,address=0x50,"
+                           f"rom-size={RP1_EEPROM_SIZE},drive=eeprom",
                 "-device", "usb-kbd,bus=usb-bus.0",
                 "-drive", f"if=none,id=root,file={root},format=raw",
                 "-device", "usb-storage,bus=usb-bus.1,drive=root",
@@ -593,6 +613,10 @@ class Rp1Test(unittest.TestCase):
         self.assertIn("VFS: Mounted root (ext4 filesystem) on device 8:0.",
                       out)
         self.assertIn("rp1: the USB keyboard works", out)
+        self.assertIn("rp1: the EEPROM works", out)
+        self.assertEqual(
+            eeprom.read_bytes()[RP1_EEPROM_COPY:][:len(RP1_EEPROM_TEXT)],
+            RP1_EEPROM_TEXT)
         written = subprocess.run(["debugfs", "-R", "cat /written", str(root)],
                                  capture_output=True, check=True)
         self.assertEqual(written.stdout, b"raspi5b rp1 wrote this\n")

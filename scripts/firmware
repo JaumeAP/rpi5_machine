@@ -24,7 +24,7 @@
 #   kernel_2712.img             the Raspberry Pi OS kernel for the Pi 5
 #   bcm2712-rpi-5-b.dtb         and its device tree
 #   overlays/                   and the overlays, with their map and README
-#   modules/                    the kernel's igb and i2c-algo-bit modules
+#   modules/                    the kernel's modules that the tests load
 # An output is made again only when its pin changes (DIR/.pins records
 # what each was made from). DIR must be new, empty, or made by an earlier
 # run, which leaves the marker .check-firmware; 'make distclean' requires
@@ -49,11 +49,16 @@ RPI_FIRMWARE_COMMIT=6f0881cba8bea8ec24956a5718714730e9936ec5
 RPI_FIRMWARE_URL=https://raw.githubusercontent.com/raspberrypi/firmware/$RPI_FIRMWARE_TAG/boot
 KERNEL_SHA256=6efbcb3e7ba6687424dda8ba44ba151d6c76533a74cf3e1437156c85f68e9975
 DTB_SHA256=a5165cb562035f479ea9f5a81cedf7b6596ea32a0598608c4dc3b77ada909c60
-# The kernel's modules for the Intel igb Ethernet driver, which the PCIe
-# test loads
+# The kernel's modules that the tests load, under drivers/: for PCIe, the
+# Intel igb Ethernet driver's, and for the RP1, those of its peripherals
 RPI_MODULES_URL=https://raw.githubusercontent.com/raspberrypi/firmware/$RPI_FIRMWARE_TAG/modules/6.18.50-v8-16k%2B/kernel/drivers
-IGB_SHA256=cbedf99c086598829f143987aaea985f58955fc3911edf9f01cc243e93f19a7c
-I2C_ALGO_BIT_SHA256=ee793aca106c27d542401714761ff56b0384f3e5aabd99b38438ef94f5bd6299
+RPI_MODULES=(
+    net/ethernet/intel/igb/igb.ko.xz:cbedf99c086598829f143987aaea985f58955fc3911edf9f01cc243e93f19a7c
+    i2c/algos/i2c-algo-bit.ko.xz:ee793aca106c27d542401714761ff56b0384f3e5aabd99b38438ef94f5bd6299
+    i2c/busses/i2c-designware-core.ko.xz:0736d815b747bd1c7c2ca31f1562b61abc54a3e768e6e36c02292b59bde1bf35
+    i2c/busses/i2c-designware-platform.ko.xz:ec237cd75ad13fb176e573fff1ab8c8b0675fa8633ebf7eed57c61e53a139bef
+    i2c/i2c-dev.ko.xz:b4f7b91a47632b7666df9eac04b9a61afd75b0c9d3c547b8d0b2f1c588f93add
+)
 
 die() {
     echo "firmware: $*" >&2
@@ -185,8 +190,7 @@ for f in kernel_2712.img:$KERNEL_SHA256 bcm2712-rpi-5-b.dtb:$DTB_SHA256; do
     fi
 done
 
-for f in net/ethernet/intel/igb/igb.ko.xz:$IGB_SHA256 \
-         i2c/algos/i2c-algo-bit.ko.xz:$I2C_ALGO_BIT_SHA256; do
+for f in "${RPI_MODULES[@]}"; do
     path=${f%%:*}
     name=modules/${path##*/}
     pin="$RPI_MODULES_URL/$path ${f#*:}"

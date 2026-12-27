@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.5, WS7.8 and WS7.9):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.6, WS7.8 and WS7.9):
 
 | Area | State |
 | --- | --- |
@@ -2024,6 +2024,14 @@ EEPROM on I²C0 (GPIO 0/1) as a board option (`-device
 at24c-eeprom,bus=rp1-i2c0`).
 **Done when:** qtest transfers to an attached EEPROM; Linux reads a HAT
 EEPROM through `/proc/device-tree/hat`.
+
+*WS7.6 delivered (in M5):* seven `designware-i2c` with buses `rp1-i2c0` to
+`rp1-i2c6`. Patch 0043 makes the model start, restart, stop and abort as the
+registers' descriptions say, not only as Linux needs; patch 0044 adds
+properties for the FIFO depth, version, fastest mode and bus name.
+`/rp1/i2c/*` transfer with an EEPROM; in `Rp1Test` Linux reads and writes
+one on I2C1 through `i2c-designware`. Deviation: it is the Pi's firmware
+that reads a HAT's EEPROM and makes `/hat`, so that waits for a consumer.
 
 #### WS7.7 SPI0–8 (M, upstream-worthy)
 **Depends:** WS7.2.

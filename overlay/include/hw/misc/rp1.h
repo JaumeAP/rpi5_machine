@@ -12,6 +12,7 @@
 #include "hw/char/pl011.h"
 #include "hw/core/sysbus.h"
 #include "hw/gpio/rp1_gpio.h"
+#include "hw/i2c/designware_i2c.h"
 #include "hw/misc/rp1_clocks.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
@@ -27,6 +28,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_NUM_MSIX_CFG        64
 
 #define RP1_NUM_UARTS           6
+#define RP1_NUM_I2C             7
 #define RP1_NUM_USB             2
 
 #define RP1_BAR_MSIX            0
@@ -64,6 +66,7 @@ struct RP1State {
     RP1ClocksState clocks;
     RP1GpioState gpio;
     PL011State uart[RP1_NUM_UARTS];
+    DesignWareI2CState i2c[RP1_NUM_I2C];
     CadenceGEMState gem;
     USBDWC3 usb[RP1_NUM_USB];
 
