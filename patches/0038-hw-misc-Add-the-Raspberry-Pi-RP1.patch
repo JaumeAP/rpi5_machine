@@ -73,14 +73,14 @@ index dfc57a9b..d4135d97 100644
 +    select UNIMP
 +    select USB_DWC3
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 1d3ca178..94fffc9d 100644
+index 1d3ca178..8fd80c48 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
 @@ -102,6 +102,7 @@ system_ss.add(when: 'CONFIG_BCM2835_THERMAL', if_true: files('bcm2835_thermal.c'
  system_ss.add(when: 'CONFIG_BCM2838_RNG200', if_true: files('bcm2838_rng200.c'))
  system_ss.add(when: 'CONFIG_BCM2838_THERMAL', if_true: files('bcm2838_thermal.c'))
  system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
-+system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_pwm.c'))
++system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_pwm.c'))
  system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
  system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
  system_ss.add(when: 'CONFIG_XLNX_ZYNQ_DDRC', if_true: files('xlnx-zynq-ddrc.c'))

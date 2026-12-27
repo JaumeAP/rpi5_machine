@@ -1182,7 +1182,7 @@ static void bcm2712_fdt_axi(void *fdt)
  * window onto RAM, and using its own MSI controller. PCIe0 is disabled,
  * as there; PCIe1, the connector, is enabled, as dtparam=pciex1 has the
  * firmware do, and Linux leaves it when it finds no link; PCIe2 is
- * disabled while RP1 is not modelled.
+ * disabled, for the board to enable with what it has there.
  */
 static void bcm2712_fdt_pcie(void *fdt, uint32_t gic)
 {
@@ -1379,19 +1379,30 @@ static void bcm2712_fdt_avs(void *fdt)
 
 char *bcm2712_fdt_node_path(void *fdt, BCM2712Device dev)
 {
-    g_autofree char *unit = g_strdup_printf("@%x",
-        bcm2712_fdt_bus_addr(bcm2712_memmap[dev].base));
-    int soc = fdt_path_offset(fdt, BCM2712_FDT_SOC_PATH);
-    int node;
+    hwaddr base = bcm2712_memmap[dev].base;
+    const struct {
+        const char *path;
+        hwaddr addr;
+    } buses[] = {
+        { BCM2712_FDT_SOC_PATH, bcm2712_fdt_bus_addr(base) },
+        { BCM2712_FDT_AXI_PATH, base },
+    };
 
-    if (soc < 0) {
-        return NULL;
-    }
-    fdt_for_each_subnode(node, fdt, soc) {
-        const char *name = fdt_get_name(fdt, node, NULL);
+    for (int i = 0; i < ARRAY_SIZE(buses); i++) {
+        g_autofree char *unit = g_strdup_printf("@%" HWADDR_PRIx,
+                                                buses[i].addr);
+        int bus = fdt_path_offset(fdt, buses[i].path);
+        int node;
 
-        if (name && g_str_has_suffix(name, unit)) {
-            return g_strdup_printf(BCM2712_FDT_SOC_PATH "/%s", name);
+        if (bus < 0) {
+            continue;
+        }
+        fdt_for_each_subnode(node, fdt, bus) {
+            const char *name = fdt_get_name(fdt, node, NULL);
+
+            if (name && g_str_has_suffix(name, unit)) {
+                return g_strdup_printf("%s/%s", buses[i].path, name);
+            }
         }
     }
     return NULL;

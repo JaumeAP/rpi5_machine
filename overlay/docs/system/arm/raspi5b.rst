@@ -659,6 +659,20 @@ Linux on the built-in device tree, with the console on UART10::
   $ qemu-system-aarch64 -M raspi5b -m 4G -nographic -kernel Image \
       -append "console=ttyAMA10,115200"
 
+The built-in tree has the RP1 as mainline Linux describes it, for mainline's
+``misc/rp1`` driver (``CONFIG_MISC_RP1``). Raspberry Pi's own kernel boots on
+that tree too, but looks for the RP1 where the firmware's tree has it: for
+Ethernet, USB and the 40-pin header with that kernel, give it the firmware's.
+
+Mainline Linux with its root file system on a USB drive, a USB keyboard and
+the network::
+
+  $ qemu-system-aarch64 -M raspi5b -m 4G -nographic -kernel Image \
+      -drive if=none,id=usb,file=root.img,format=raw \
+      -device usb-storage,bus=usb-bus.1,drive=usb \
+      -device usb-kbd,bus=usb-bus.0 -nic user \
+      -append "console=ttyAMA10,115200 root=/dev/sda rootwait"
+
 Linux on the firmware's device tree::
 
   $ qemu-system-aarch64 -M raspi5b -m 4G -nographic \

@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is under way (WS7.1–WS7.9, WS7.11):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.9, WS7.11 and WS7.12, with WS7.10 deferred:
 
 | Area | State |
 | --- | --- |
@@ -2122,6 +2122,39 @@ Board wiring (`serial_hd` map, MAC address, HAT EEPROM), upstream and
 downstream DT validation, DT fix-ups removed from the unmodelled list,
 `rp1.md` finalised.
 **Done when:** M5 exit test.
+
+*WS7.12 delivered (in M5):* `rp1_fdt.c` adds the RP1 to the built-in tree,
+and the board its wiring: PCIe2, Ethernet with its PHY, both USB controllers,
+and UART0, I2C1 and SPI0 at their header pins. The unit mapping of
+`serial_hd` and the MAC address came with WS7.3 and WS7.8.
+
+There are two trees for two drivers, which cannot share one. The Raspberry Pi
+kernel's `mfd/rp1.c` populates a node named `rp1` right under the PCIe node,
+as in the firmware's tree; mainline's `misc/rp1` populates the PCI device's
+own node, `pci@0,0/dev@0,0/pci-ep-bus@1`. The built-in tree has mainline's
+layout, for which there are bindings, and `make check-dt` validates it. The
+Raspberry Pi kernel boots on it as before, but finds no RP1 peripherals
+there: give it the firmware's tree.
+
+`scripts/firmware` builds mainline Linux v7.4 with
+`tests/guest/linux/mainline.config`, and `Rp1Test.test_mainline` is the exit
+test on the built-in tree: the root file system on a USB drive, a USB
+keyboard, frames both ways over Ethernet, GPIO output and interrupts, and an
+EEPROM on I2C1. What that kernel cannot do, which no change to the model
+would mend without parting from the datasheet:
+
+- its `pinctrl-rp1` cannot drive a high output low: it writes through the
+  RIO's clear alias with `regmap_field_write()`, which reads first and skips
+  a write that changes nothing, and by the datasheet's section 2.4 the alias
+  reads as the register;
+- it cannot register the RP1's UARTs: `amba_device_add()` requests their
+  registers from all of memory, where the PCI device's BAR has them already;
+- it has no drivers for the ADC, the PWMs and the SD hosts' clock generators,
+  so the tree leaves out the ADC, the SD hosts and the fan.
+
+Deviation: the HAT EEPROM is not wired: it would be a
+`-device at24c-eeprom,bus=rp1-i2c0,address=0x50`, which `rpi5-boot`, whose
+part it is to read it, does not look for.
 
 ### WS8: Display and multimedia (stretch)
 

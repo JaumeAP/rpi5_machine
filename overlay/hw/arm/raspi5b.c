@@ -40,6 +40,7 @@
 #include "hw/display/i2c-ddc.h"
 #include "hw/misc/led.h"
 #include "hw/misc/rp1.h"
+#include "hw/misc/rp1_fdt.h"
 #include "net/net.h"
 #include "hw/pci/pci_bridge.h"
 #include "hw/sd/sd.h"
@@ -139,6 +140,9 @@ struct Raspi5bMachineState {
 
 /* A monitor's EDID answers at this address on its HDMI port's DDC bus */
 #define RASPI5B_DDC_EDID_ADDR           0x50
+
+/* RP1's GPIO that resets the Ethernet PHY */
+#define RASPI5B_RP1_GPIO_PHY_RESET  32
 
 /* include/dt-bindings/gpio/gpio.h */
 #define RASPI5B_FDT_GPIO_ACTIVE_HIGH    0
@@ -403,7 +407,8 @@ static const char raspi5b_gio_aon_line_names[] =
  * board uses, and the lines have the names the firmware's tree gives them.
  * The power button, with the state of its pin, and the activity LED, as
  * the firmware's tree has them but under node names their bindings
- * accept. The power LED hangs off RP1, which this tree does not have yet.
+ * accept. The power LED hangs off RP1: it is left out, because Linux's LED
+ * driver would then keep the activity LED waiting for RP1's too.
  */
 static void raspi5b_fdt_gpio_users(void *fdt)
 {
@@ -457,6 +462,87 @@ static void raspi5b_fdt_gpio_users(void *fdt)
                            RASPI5B_FDT_GPIO_ACTIVE_LOW);
     qemu_fdt_setprop_string(fdt, led, "default-state", "off");
     qemu_fdt_setprop_string(fdt, led, "linux,default-trigger", "mmc0");
+}
+
+/* Give @node, on the RP1's bus, the pins of @group for its function @func */
+static void raspi5b_fdt_rp1_pins(void *fdt, const char *gpio,
+                                 const char *node, const char *func,
+                                 const char *group, bool pull_up)
+{
+    g_autofree char *state = g_strdup_printf("%s/%s-default-state", gpio,
+                                             func);
+    uint32_t phandle = qemu_fdt_alloc_phandle(fdt);
+
+    qemu_fdt_add_subnode(fdt, state);
+    qemu_fdt_setprop_string(fdt, state, "function", func);
+    qemu_fdt_setprop_string(fdt, state, "groups", group);
+    if (pull_up) {
+        qemu_fdt_setprop(fdt, state, "bias-pull-up", NULL, 0);
+    }
+    qemu_fdt_setprop_cell(fdt, state, "phandle", phandle);
+    qemu_fdt_setprop_cell(fdt, node, "pinctrl-0", phandle);
+    qemu_fdt_setprop_string(fdt, node, "pinctrl-names", "default");
+}
+
+/*
+ * The RP1 and what the board has on it, as Linux's bcm2712-rpi-5-b.dts: the
+ * Ethernet PHY and the USB ports. On the 40-pin header, UART0, I2C1 and
+ * SPI0 are enabled at their usual pins, as the firmware does for dtparam's
+ * uart0, i2c_arm and spi, since a user cannot do so in this tree. The fan
+ * is left out: the tree's thermal zone does not have its trips.
+ */
+static void raspi5b_fdt_rp1(void *fdt)
+{
+    g_autofree char *pcie = bcm2712_fdt_node_path(fdt, BCM2712_PCIE2);
+    g_autofree char *eth = rp1_fdt_node_path(pcie, "ethernet@40100000");
+    g_autofree char *gpio = rp1_fdt_node_path(pcie, "pinctrl@400d0000");
+    g_autofree char *uart0 = rp1_fdt_node_path(pcie, "serial@40030000");
+    g_autofree char *i2c1 = rp1_fdt_node_path(pcie, "i2c@40074000");
+    g_autofree char *spi0 = rp1_fdt_node_path(pcie, "spi@40050000");
+    g_autofree char *usb0 = rp1_fdt_node_path(pcie, "usb@40200000");
+    g_autofree char *usb1 = rp1_fdt_node_path(pcie, "usb@40300000");
+    g_autofree char *mdio = g_strdup_printf("%s/mdio", eth);
+    g_autofree char *phy = g_strdup_printf("%s/ethernet-phy@1", mdio);
+    uint32_t phy_phandle = qemu_fdt_alloc_phandle(fdt);
+    uint32_t gpio_phandle;
+
+    qemu_fdt_setprop_string(fdt, pcie, "status", "okay");
+    rp1_fdt_populate(fdt, pcie);
+    gpio_phandle = qemu_fdt_get_phandle(fdt, gpio);
+
+    qemu_fdt_setprop_string(fdt, eth, "phy-mode", "rgmii-id");
+    qemu_fdt_setprop_cell(fdt, eth, "phy-handle", phy_phandle);
+    qemu_fdt_add_subnode(fdt, mdio);
+    qemu_fdt_setprop_cell(fdt, mdio, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, mdio, "#size-cells", 0);
+    qemu_fdt_setprop_cells(fdt, mdio, "reset-gpios", gpio_phandle,
+                           RASPI5B_RP1_GPIO_PHY_RESET,
+                           RASPI5B_FDT_GPIO_ACTIVE_LOW);
+    qemu_fdt_setprop_cell(fdt, mdio, "reset-delay-us", 5000);
+    qemu_fdt_add_subnode(fdt, phy);
+    qemu_fdt_setprop_cell(fdt, phy, "reg", 1);
+    qemu_fdt_setprop_cell(fdt, phy, "phandle", phy_phandle);
+    qemu_fdt_setprop_string(fdt, eth, "status", "okay");
+
+    raspi5b_fdt_rp1_pins(fdt, gpio, usb0, "vbus1", "vbus1", false);
+    qemu_fdt_setprop_string(fdt, usb0, "status", "okay");
+    qemu_fdt_setprop_string(fdt, usb1, "status", "okay");
+
+    raspi5b_fdt_rp1_pins(fdt, gpio, spi0, "spi0", "spi0", false);
+    qemu_fdt_setprop_cells(fdt, spi0, "cs-gpios",
+                           gpio_phandle, 8, RASPI5B_FDT_GPIO_ACTIVE_LOW,
+                           gpio_phandle, 7, RASPI5B_FDT_GPIO_ACTIVE_LOW);
+    qemu_fdt_setprop_cell(fdt, spi0, "num-cs", 2);
+    qemu_fdt_setprop_string(fdt, spi0, "status", "okay");
+    raspi5b_fdt_rp1_pins(fdt, gpio, i2c1, "i2c1", "i2c1_0", true);
+    qemu_fdt_setprop_string(fdt, i2c1, "status", "okay");
+    raspi5b_fdt_rp1_pins(fdt, gpio, uart0, "uart0", "uart0", true);
+    qemu_fdt_setprop_string(fdt, uart0, "status", "okay");
+
+    qemu_fdt_setprop_string(fdt, "/aliases", "serial0", uart0);
+    qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", eth);
+    qemu_fdt_setprop_string(fdt, "/aliases", "i2c1", i2c1);
+    qemu_fdt_setprop_string(fdt, "/aliases", "spi0", spi0);
 }
 
 /*
@@ -577,6 +663,7 @@ static void *raspi5b_get_dtb(const struct arm_boot_info *info, int *size)
     bcm2712_fdt_populate(&s->soc, fdt);
     raspi5b_fdt_gpio_users(fdt);
     raspi5b_fdt_sd_slot(fdt);
+    raspi5b_fdt_rp1(fdt);
 
     qemu_fdt_add_subnode(fdt, "/chosen");
     qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path",

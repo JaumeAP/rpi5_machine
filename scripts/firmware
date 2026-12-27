@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Build the firmware 'make check-firmware' boots on raspi5b, pinned: TF-A
-# and U-Boot from their release tags and commits, with the
-# aarch64-linux-gnu- cross compiler (CROSS_COMPILE overrides the prefix),
-# and downloads checked against their SHA-256: the community EDK2 port for
-# the Pi 5, and a Raspberry Pi OS kernel and device tree from a release of
-# the Raspberry Pi firmware repository. From the same release come the
-# overlays, which the rpi5-boot tests apply with dtmerge ('make build'
+# Build the firmware 'make check-firmware' boots on raspi5b, pinned: TF-A,
+# U-Boot and a mainline Linux kernel from their release tags and commits,
+# with the aarch64-linux-gnu- cross compiler (CROSS_COMPILE overrides the
+# prefix), and downloads checked against their SHA-256: the community EDK2
+# port for the Pi 5, and a Raspberry Pi OS kernel and device tree from a
+# release of the Raspberry Pi firmware repository. From the same release come
+# the overlays, which the rpi5-boot tests apply with dtmerge ('make build'
 # builds it from the rpi-utils submodule).
 #
 #   scripts/firmware DIR [OUTPUT...]
@@ -23,6 +23,8 @@
 #   edk2/bcm2712-rpi-5-b.dtb    the device tree the EDK2 release ships
 #   kernel_2712.img             the Raspberry Pi OS kernel for the Pi 5
 #   bcm2712-rpi-5-b.dtb         and its device tree
+#   linux/Image                 mainline Linux with the drivers the tests use
+#                               (tests/guest/linux/mainline.config)
 #   overlays/                   and the overlays, with their map and README
 #   modules/                    the kernel's modules that the tests load
 # An output is made again only when its pin changes (DIR/.pins records
@@ -39,6 +41,11 @@ TFA_COMMIT=87cc230066271910096e025cf07376dba6c361d8
 UBOOT_URL=https://github.com/u-boot/u-boot.git
 UBOOT_TAG=v2026.10
 UBOOT_COMMIT=5508406582f6f7120dce0c4b3059819a41788db2
+
+# The release whose bindings check the built-in device tree (Makefile)
+LINUX_URL=https://github.com/torvalds/linux.git
+LINUX_TAG=v7.4
+LINUX_COMMIT=87b69755cfd30f028f8f8822a7f1ea88036f7d88
 
 EDK2_URL=https://github.com/worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip
 EDK2_SHA256=2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724
@@ -71,11 +78,13 @@ die() {
     exit 1
 }
 
+linux_config=$(cd "$(dirname "$0")/.." && pwd -P)/tests/guest/linux/mainline.config
+
 [ $# -ge 1 ] || die "usage: scripts/firmware DIR [OUTPUT...]"
 dir=$1
 shift
 outputs=(bl31.bin u-boot.bin RPI_EFI.fd edk2/bcm2712-rpi-5-b.dtb
-         kernel_2712.img bcm2712-rpi-5-b.dtb overlays/ modules/)
+         kernel_2712.img bcm2712-rpi-5-b.dtb linux/Image overlays/ modules/)
 for output in "$@"; do
     case " ${outputs[*]} " in
         *" $output "*) ;;
@@ -168,6 +177,25 @@ if wanted u-boot.bin && ! made u-boot.bin "$pin"; then
         CROSS_COMPILE="$cross"
     cp "$dir/src/u-boot-build/u-boot.bin" "$dir/u-boot.bin"
     record u-boot.bin "$pin"
+fi
+
+# Mainline Linux, as small as its RP1 test allows. Its build needs bc.
+pin="linux $LINUX_TAG $LINUX_COMMIT $(sha256sum "$linux_config" | cut -d' ' -f1)"
+if wanted linux/Image && ! made linux/Image "$pin"; then
+    need_cross
+    checkout linux "$LINUX_URL" "$LINUX_TAG" "$LINUX_COMMIT"
+    make -C "$dir/src/linux" O="$dir/src/linux-build" ARCH=arm64 \
+        CROSS_COMPILE="$cross" KCONFIG_ALLCONFIG="$linux_config" allnoconfig
+    # Kconfig leaves out, without a word, what lacks a dependency
+    while read -r option; do
+        grep -qx "$option" "$dir/src/linux-build/.config" ||
+            die "Linux $LINUX_TAG does not take $option"
+    done < <(grep '^CONFIG_' "$linux_config")
+    make -C "$dir/src/linux" O="$dir/src/linux-build" -j"$jobs" ARCH=arm64 \
+        CROSS_COMPILE="$cross" Image
+    mkdir -p "$dir/linux"
+    cp "$dir/src/linux-build/arch/arm64/boot/Image" "$dir/linux/Image"
+    record linux/Image "$pin"
 fi
 
 # The EDK2 release: RPI_EFI.fd is the armstub its config.txt names, with

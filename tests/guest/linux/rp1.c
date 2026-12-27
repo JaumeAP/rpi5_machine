@@ -1,6 +1,6 @@
 /*
- * rp1: the /init with which the RP1 test boots Raspberry Pi OS's kernel
- * from a USB drive.
+ * rp1: the /init with which the RP1 tests boot Raspberry Pi OS's kernel, and
+ * a mainline one, from a USB drive.
  *
  * Copyright (c) 2026 A7om
  *
@@ -11,9 +11,10 @@
  * a header pin and waits for edges on another through the GPIO character
  * device, reads and writes an EEPROM on I2C1, a flash on SPI0 and an SD card
  * on SDIO0, reads the ADC, waits for the kernel to turn the fan on, writes a
- * file to the drive, waits for a key of the USB keyboard, exchanges Ethernet frames with the test (net.h) and answers a line typed at
- * UART0. It reports each step through the kernel log, which reaches the
- * console, and powers off.
+ * file to the drive, waits for a key of the USB keyboard, exchanges Ethernet
+ * frames with the test (net.h) and answers a line typed at UART0. It leaves
+ * out what the mainline kernel has no drivers for, reports each step through
+ * the kernel log, which reaches the console, and powers off.
  */
 
 #define PROGRAM "rp1"
@@ -114,6 +115,7 @@ struct spi_ioc_transfer {
     (1UL << 30 | (n) * sizeof(struct spi_ioc_transfer) << 16 | 'k' << 8)
 
 #define SPI                 "/dev/spidev0.0"
+#define SPI_CONTROLLER      "/sys/class/spi_master/spi0"
 #define FLASH_ID            "\xef\x40\x14"
 #define FLASH_READ_ID       0x9f
 #define FLASH_WRITE_ENABLE  0x06
@@ -249,12 +251,20 @@ static void gpio_edge(int line, u64 pull, u32 event)
     }
 }
 
-static void check_gpio(void)
+/*
+ * Mainline's pinctrl-rp1 (v7.4) writes 1 to the RIO's CLR alias with
+ * regmap_field_write(), which reads the alias first and leaves out a write
+ * that changes nothing. By the datasheet's section 2.4 the alias reads as the
+ * register, so a line that is high is never driven low again: with that
+ * kernel, only go from low to high.
+ */
+static void check_gpio(int vendor_kernel)
 {
     int chip = gpio_chip(), out, in;
+    u64 values = vendor_kernel ? 4 : 2;
 
     out = gpio_line(chip, GPIO_OUT_PIN, GPIO_OUTPUT);
-    for (u64 value = 0; value < 4; value++) {
+    for (u64 value = 0; value < values; value++) {
         struct gpio_v2_line_values v = { value & 1, 1 };
 
         if (syscall(SYS_ioctl, out, GPIO_SET_VALUES, &v, 0)) {
@@ -523,22 +533,38 @@ static void check_uart(void)
 
 void init_main(void)
 {
+    /*
+     * Raspberry Pi OS's kernel comes with modules. The mainline one has its
+     * drivers built in, and none for the ADC, the fan's PWM and SDIO. It
+     * finds the SPI controller, but spidev wants a device it knows in the
+     * tree. It has a driver for the UARTs, but cannot add them: an AMBA
+     * device's registers must not lie in a resource that is taken, as the
+     * PCI device's BAR is.
+     */
+    int vendor_kernel = open_file("/lib/modules", O_RDONLY) >= 0;
+
     open_log();
+    mount("sysfs", "/sys", "sysfs");
     report_clocks();
-    check_gpio();
-    for (unsigned m = 0; m < sizeof(modules) / sizeof(modules[0]); m++) {
-        load_module(modules[m]);
+    check_gpio(vendor_kernel);
+    if (vendor_kernel) {
+        for (unsigned m = 0; m < sizeof(modules) / sizeof(modules[0]); m++) {
+            load_module(modules[m]);
+        }
+        check_spi();
+        check_adc();
+        check_fan();
+        check_sd();
+    } else if (open_file(SPI_CONTROLLER, O_RDONLY) < 0) {
+        fail(SPI_CONTROLLER);
     }
     check_i2c();
-    check_spi();
-    mount("sysfs", "/sys", "sysfs");
-    check_adc();
-    check_fan();
-    check_sd();
     check_usb_drive();
     check_usb_keyboard();
     net_ping("macb");
-    check_uart();
+    if (vendor_kernel) {
+        check_uart();
+    }
     say("powering off", "");
     power(REBOOT_POWER_OFF);
 }

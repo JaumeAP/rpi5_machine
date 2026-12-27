@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ccache clang lld ninja-build python3-venv shellcheck \
             device-tree-compiler gcc-aarch64-linux-gnu mtools \
-            bison flex libssl-dev libgnutls28-dev \
+            bc bison flex libssl-dev libgnutls28-dev \
             libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev
 
       - name: Restore compiler cache
@@ -86,7 +86,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build-firmware
-          key: firmware-${{ hashFiles('scripts/firmware') }}
+          key: firmware-${{ hashFiles('scripts/firmware', 'tests/guest/linux/mainline.config') }}
 
       - name: Boot real firmware
         run: make check-firmware

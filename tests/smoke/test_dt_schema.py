@@ -59,7 +59,7 @@ KNOWN = (
     # Raspberry Pi kernel's driver reads and no binding describes
     re.compile(r"pcie@10001[12]0000 \(brcm,bcm2712-pcie\): "
                r"(Unevaluated properties are not allowed "
-               r"\('brcm,fifo-qos-map' was unexpected\)|"
+               r"\('brcm,(fifo|vdm)-qos-map' was unexpected\)|"
                r"brcm,(fifo|vdm)-qos-map: .* is not of type)"),
 )
 
