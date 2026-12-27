@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 left for M5):
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.9, WS7.11 and WS7.12, with WS7.10 deferred:
 
 | Area | State |
 | --- | --- |
@@ -479,9 +479,8 @@ model lacks until `SET_CLOCK_STATE` (2.3b). Deviation: the tag table
 below is deferred to 2.3b, which adds a couple of dozen tags; 2.3a
 added five cases, and a refactor of every existing handler would have
 dwarfed them in the upstream patch. The firmware revision stays the
-model's fixed value, and the MAC address QEMU's default, until the RP1
-Ethernet (WS7) owns a NIC to take it from, so there is no `mac` machine
-property yet.
+model's fixed value. The MAC address is that of the RP1's Ethernet, which
+`-nic` sets (WS7.8), so there is no `mac` machine property.
 
 *WS2.3b delivered:* three upstream-first patches prepare
 `bcm2835-property`: 0025 answers `NOTIFY_REBOOT`, which Linux sends
@@ -1805,8 +1804,7 @@ values, the root port's window included. Tests: a qtest puts `edu` on
 RAM through `RC_BAR2`, across a reset, without touching the root
 complex; the stock kernel, with an NVMe drive on `pcie2.0` and the
 firmware's tree, logs the same PCIe2 probe with the property on and off
-(by hand). RP1's half, its BAR1 and command register set as the firmware
-sets them and `SYSINFO` read at `0x1f_0000_0000`, needs RP1 (WS7.1, M5).
+(by hand). RP1's half came with RP1 (WS7.1's record).
 
 #### WS6.3 External PCIe1 slot (S)
 **Depends:** WS6.1, WS6.2.
@@ -1846,7 +1844,7 @@ trains once PERST# is released, and the device answers on bus 1.
 RP1 is modelled as a PCI endpoint whose BAR1 contains a private system
 bus. Most of its blocks are licensed IP with existing QEMU models; the
 RP1 peripherals datasheet documents the rest. `docs/hardware/rp1.md`
-(WS7.2) becomes the reference as the model grows.
+is the reference, and grows with the model.
 
 #### WS7.1 RP1 PCI function (M)
 **Depends:** WS6.2, WS6.4.
@@ -1875,6 +1873,25 @@ Linux `rp1` driver (upstream `drivers/misc/rp1/rp1_pci.c`, downstream
 **Done when:** qtest raises each vector both ways; Linux's `rp1` driver
 probes and creates its IRQ domain.
 
+*WS7.1 delivered (in M5):* `overlay/hw/misc/rp1.c`, on PCIe2's bus in
+every `raspi5b`. Its configuration space is the one `lspci` shows on a
+Pi 5: three 32-bit BARs (MSI-X tables, peripherals, shared SRAM), no
+subsystem IDs, and PM, PCI Express, MSI-X and AER where the chip has
+them. `PLATFORM` reads "ASIC" (bit 1), as Linux's driver names it.
+`MSIX_CFG` follows the datasheet's section 6.2, both alias schemes
+included. The peripherals sit on a system bus the function owns, so
+PERST# and the bridge's reset reach them with it, and every block of the
+datasheet's map without a model is a named placeholder. The tests use
+PCIe2 rather than the plan's `pcie1.0`: the RP1 is soldered to its bus
+and cannot be created by a user. With the RP1 in place WS6.4 is whole:
+with `pcie2-preinit=on` the root complex also places its device's memory
+BARs from PCI 0, largest first, and enables the device, so `SYSINFO` is
+at `0x1f_0000_0000` and the SRAM at `0x1f_0040_0000` from reset (the
+order gives the addresses Linux gives them; the firmware's own are
+inferred, P08). The Raspberry Pi kernel probes it (`chip_id 0x20001927`)
+on the firmware's tree, whose nodes for unmodelled blocks the board
+disables until each has a model.
+
 #### WS7.2 RP1 internal fabric (M)
 **Depends:** WS7.1.
 The container everything in WS7.3–7.11 plugs into.
@@ -1882,11 +1899,10 @@ The container everything in WS7.3–7.11 plugs into.
 **Design**
 * `MemoryRegion` `bar1` (4 MiB) with sub-devices added at their
   datasheet offsets; unmodelled blocks are T0 placeholders inside it, so
-  `-d unimp` names them (`rp1.pwm0`, ...).
+  `-d unimp` names them (`rp1.i2s0`, ...).
 * Interrupt router: sub-device `qemu_irq` outputs → the 61 RP1 interrupt
-  lines (numbering from `rp1-common.dtsi`: I²C0–6 = 7–13, GPIO banks =
-  0–2, ETH = 6, UART0–5 = 25–30, SPI = 14–22, DWC3 = 31/36, CSI = 47/48,
-  ...; take the full list from the datasheet) → `MSIX_CFG` logic (WS7.1).
+  lines (numbering from Linux's `include/dt-bindings/mfd/rp1.h`, listed in
+  [hardware/rp1.md](hardware/rp1.md)) → `MSIX_CFG` logic (WS7.1).
 * DMA: sub-devices that master the bus (GEM, DWC3, SDIO, DMA) get a
   `dma-mr` that is RP1's outbound view: RP1 address `0x10_0000_0000` +
   x → PCI `0x10_0000_0000` + x → (through the RC's inbound window) DRAM
@@ -1904,6 +1920,14 @@ The container everything in WS7.3–7.11 plugs into.
 bare metal at `0x1f_0000_0000` and from Linux through the `rp1` driver's
 BAR mapping.
 
+*WS7.2 delivered (in M5):* in `overlay/hw/misc/rp1.c` with WS7.1, and with
+WS7.8, the first bus master, the region `rp1.dma`: PCI memory, through the
+function's Bus Master Enable, and the SRAM. `/rp1/eth/frames` moves frames
+through both. Deviations: the translated outbound window and the peripherals
+as the DMA controller sees them are left to WS7.10, the only block that
+could use them; the bare-metal check is the qtests', which make the same
+accesses at the same addresses, after `pcie2-preinit=on`.
+
 #### WS7.3 UART0–5 (S)
 **Depends:** WS7.2.
 PL011s at `0x30000 + n × 0x4000`. `arm,pl011-axi` differs from the
@@ -1912,6 +1936,14 @@ request lines wired to the RP1 DMA engine; otherwise reuse `TYPE_PL011`.
 Connected to `serial_hd(2..7)`; interrupts 25–30.
 **Done when:** bare-metal (`0x1f_0003_0000`) and Linux (`ttyAMA0`)
 loopback tests on UART0 (GPIO 14/15).
+
+*WS7.3 delivered (in M5):* six `TYPE_PL011`s, serial ports 2 to 7 (UART0
+is the third `-serial`), interrupts 25 and 42 to 46. A qtest sends and
+receives on each at its address, and checks its MSI-X vector; under Linux
+UART0 is the console and answers as a terminal (`Rp1Test`). Deviation: the
+data goes to the serial port and not through the pins, so there is no
+loopback on GPIO 14/15. QEMU's PL011 has a 16-byte receive FIFO and its
+own identification registers, as UART10's; Linux takes both from the tree.
 
 #### WS7.4 GPIO, pads and pin muxing (M)
 **Depends:** WS7.2.
@@ -1954,6 +1986,18 @@ interrupts and the atomic aliases; `gpioset`/`gpioget`/`gpiomon` work in
 Linux; a bare-metal test toggles GPIO 14 and reads it back on GPIO 15
 with the two shorted in the header object.
 
+*WS7.4 delivered (in M5):* `overlay/hw/gpio/rp1_gpio.c`, all 54 pins with
+the datasheet's registers, for the three interrupt destinations. Pads
+count: an output needs the pad's output enabled, an input its buffer, and
+a pin nothing drives is at its pull. In place of a header object, each pin
+is a property of `/machine/rp1/gpio` ("low", "high" or "open") and a qdev
+GPIO, so the monitor or a device can drive it. Deviation from step 3: no
+function but `SYS_RIO` drives pins, because QEMU's UART, I²C and SPI
+models have no pins to route: they connect by chardev and bus. The board's
+power LED is on GPIO 44. qtests cover each point of the unit; under Linux
+`Rp1Test` drives a header pin and gets both edges of another through the
+GPIO character device (the calls `gpioset` and `gpiomon` make).
+
 #### WS7.5 Clocks and resets (S)
 **Depends:** WS7.2.
 `raspberrypi,rp1-clocks` at `0x18000` (Linux `clk-rp1.c`): `PLL_SYS` at
@@ -1966,6 +2010,12 @@ computes rates so a future timing-aware consumer (UART baud, I²S) can
 query them.
 **Done when:** Linux `clk_summary` shows the DT's `assigned-clock-rates`.
 
+*WS7.5 delivered (in M5):* `overlay/hw/misc/rp1_clocks.c`, the five blocks
+`clk-rp1.c` uses, starting as RP1's own boot code is taken to leave them
+(P31). `Rp1Test` checks the assigned rates in Linux's debugfs. Deviations:
+it does not compute rates, which nothing would read, and the frequency
+counter's result is unmodelled, as Linux does not use it.
+
 #### WS7.6 I²C0–6 (S)
 **Depends:** WS7.2, WS7.4 for pin routing.
 Reuse `designware-i2c` at `0x70000 + n × 0x4000`, interrupts 7–13; set
@@ -1974,6 +2024,14 @@ EEPROM on I²C0 (GPIO 0/1) as a board option (`-device
 at24c-eeprom,bus=rp1-i2c0`).
 **Done when:** qtest transfers to an attached EEPROM; Linux reads a HAT
 EEPROM through `/proc/device-tree/hat`.
+
+*WS7.6 delivered (in M5):* seven `designware-i2c` with buses `rp1-i2c0` to
+`rp1-i2c6`. Patch 0043 makes the model start, restart, stop and abort as the
+registers' descriptions say, not only as Linux needs; patch 0044 adds
+properties for the FIFO depth, version, fastest mode and bus name.
+`/rp1/i2c/*` transfer with an EEPROM; in `Rp1Test` Linux reads and writes
+one on I2C1 through `i2c-designware`. Deviation: it is the Pi's firmware
+that reads a HAT's EEPROM and makes `/hat`, so that waits for a consumer.
 
 #### WS7.7 SPI0–8 (M, upstream-worthy)
 **Depends:** WS7.2.
@@ -1988,16 +2046,37 @@ then SPI0–7 at `0x50000 + n × 0x4000`), interrupts 14–22.
 loopback with MOSI shorted to MISO in the header object; the model is
 posted upstream on its own.
 
+*WS7.7 delivered (in M5):* `overlay/hw/ssi/dw_apb_ssi.c`, for the seven
+masters, with buses `rp1-spi0` and so on. A frame takes no time; the file's
+header says how a transfer's end and an overrun follow from that. The chip
+selects go through the GPIO block, which now takes the peripherals' outputs,
+so a device is selected by its pin: the controller's or Linux's `cs-gpios`.
+The tree's SPI nodes lose their `dmas` until WS7.10, because Linux's driver
+defers its probe for a disabled DMA controller. `/rp1/spi/*` use the loop
+and a flash; in `Rp1Test` Linux identifies, programs and reads the flash
+through `spidev`. Deviations: the interrupts are 19–22, 24, 54 and 56, not
+14–22; a flash in place of the MOSI–MISO loop; the slaves SPI4 and SPI7 stay
+placeholders; posting it upstream is left to the project's owner.
+
 #### WS7.8 Ethernet (M)
 **Depends:** WS7.2.
 Reuse `cadence_gem` at `0x100000` (`raspberrypi,rp1-gem`, `cdns,macb`),
 interrupt 6, with the RP1 GEM configuration (revision `0x00020118`-style
 `DCFG` values from hardware, 64-bit DMA descriptors, 2 queues; verify
 against `MACB` `DCFG1..10` dumps), the PHY at MDIO address 1 (`phy-addr`)
-and `-nic` support; MAC from the machine's `mac` property.
+and `-nic` support.
 **Done when:** Linux gets a DHCP lease over user networking and passes an
 `iperf3` sanity run; the bare-metal suite sends a frame observed on a
 `-nic socket` peer.
+
+*WS7.8 delivered (in M5):* `TYPE_CADENCE_GEM` with one queue, as the device
+tree's one interrupt implies, the revision a Pi 5 logs and, by a new
+`phy-id` property (patch 0039), the board's PHY. Patch 0040 fixes the
+model's migration, which lost the receive descriptor it had read ahead and
+so wrote the next frame to address 0. `/rp1/eth/*` test the registers,
+frames both ways and migration; `Rp1Test` exchanges frames with Linux, and
+by hand (user networking) Linux gets its DHCP lease. Deviations: the
+bare-metal frame is the qtest's, no `iperf3` run, and no time stamp unit.
 
 #### WS7.9 USB (M)
 **Depends:** WS7.2.
@@ -2005,6 +2084,15 @@ Two `usb_dwc3` (xHCI) instances at `0x200000` and `0x300000` (`snps,dwc3`),
 edge interrupts 31 and 36, DMA through RP1's outbound view.
 **Done when:** `usb-kbd` and `usb-storage` on each controller work in
 Linux; a functional test boots from USB mass storage.
+
+*WS7.9 delivered (in M5):* two `usb_dwc3`, each with two USB 2.0 ports, a
+SuperSpeed one, 64 slots and four interrupters. Two fixes to QEMU: patch
+0041 lets the interrupts of interrupters other than 0 fall, which RP1's edge
+detection needs, and patch 0042 sets up the event ring in the DWC3's order,
+without which Linux finds no USB device. `/rp1/usb/*` run commands and
+control transfers with both interrupters; `Rp1Test` has its root file system
+on a USB drive on one controller, writes to it, and reads a key from a
+keyboard on the other.
 
 #### WS7.10 RP1 DMA (M, deferrable)
 `snps,axi-dma-1.01a` at `0x188000`: needed only for DMA-driven
@@ -2017,11 +2105,56 @@ ADC and temperature sensor at `0xc8000` (T2, settable value), PWM0/1 at
 (T0), PIO at `0x178000` (T0; a PIO state-machine model is a separate
 project).
 
+*WS7.11 delivered (in M5):* `rp1_adc.c`, `rp1_pwm.c` and `rp1_sdio.c`. The
+ADC measures its `temperature` and `input0` to `input3` properties and has
+free-running conversions, the FIFO and its interrupt; the PWMs give their
+outputs' duty cycles as properties; the SD hosts are QEMU's SDHCI on buses
+`rp1-sdio0` and `rp1-sdio1`, with their clock generators. `/rp1/adc/*`,
+`/rp1/pwm` and `/rp1/sdio` test them; in `Rp1Test` Linux reads the ADC, runs
+the fan by the SoC's temperature and reads and writes a card. Deviations:
+the mailbox stays a placeholder, since what answers it is the firmware on
+RP1's processors, which is not modelled, and so does I²S, which would only
+have been registers without the DMA controller to feed it; the PWMs'
+counters do not run.
+
 #### WS7.12 RP1 integration (S)
 Board wiring (`serial_hd` map, MAC address, HAT EEPROM), upstream and
 downstream DT validation, DT fix-ups removed from the unmodelled list,
 `rp1.md` finalised.
 **Done when:** M5 exit test.
+
+*WS7.12 delivered (in M5):* `rp1_fdt.c` adds the RP1 to the built-in tree,
+and the board its wiring: PCIe2, Ethernet with its PHY, both USB controllers,
+and UART0, I2C1 and SPI0 at their header pins. The unit mapping of
+`serial_hd` and the MAC address came with WS7.3 and WS7.8.
+
+There are two trees for two drivers, which cannot share one. The Raspberry Pi
+kernel's `mfd/rp1.c` populates a node named `rp1` right under the PCIe node,
+as in the firmware's tree; mainline's `misc/rp1` populates the PCI device's
+own node, `pci@0,0/dev@0,0/pci-ep-bus@1`. The built-in tree has mainline's
+layout, for which there are bindings, and `make check-dt` validates it. The
+Raspberry Pi kernel boots on it as before, but finds no RP1 peripherals
+there: give it the firmware's tree.
+
+`scripts/firmware` builds mainline Linux v7.4 with
+`tests/guest/linux/mainline.config`, and `Rp1Test.test_mainline` is the exit
+test on the built-in tree: the root file system on a USB drive, a USB
+keyboard, frames both ways over Ethernet, GPIO output and interrupts, and an
+EEPROM on I2C1. What that kernel cannot do, which no change to the model
+would mend without parting from the datasheet:
+
+- its `pinctrl-rp1` cannot drive a high output low: it writes through the
+  RIO's clear alias with `regmap_field_write()`, which reads first and skips
+  a write that changes nothing, and by the datasheet's section 2.4 the alias
+  reads as the register;
+- it cannot register the RP1's UARTs: `amba_device_add()` requests their
+  registers from all of memory, where the PCI device's BAR has them already;
+- it has no drivers for the ADC, the PWMs and the SD hosts' clock generators,
+  so the tree leaves out the ADC, the SD hosts and the fan.
+
+Deviation: the HAT EEPROM is not wired: it would be a
+`-device at24c-eeprom,bus=rp1-i2c0,address=0x50`, which `rpi5-boot`, whose
+part it is to read it, does not look for.
 
 ### WS8: Display and multimedia (stretch)
 
@@ -2147,6 +2280,23 @@ Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
 (`tests/qtest/fuzz/generic_fuzz_configs.h`) covering our devices; fix
 what it finds.
 
+*Delivered for the RP1 (in M5):* seven targets, one for each kind of its
+peripherals, which `make fuzz` builds with ASan and UBSan and runs; CI runs
+each for a minute. The fuzzer needed changes to run this board at all
+(`patches/0046-*`): its executables lacked the Arm stubs, a clock step failed
+with no timer pending, each reset left its memory maps behind and worked
+them out dozens of times, it filled the memory that a device reads at the
+bus address rather than the CPU's, and its timeout never fired. Each target
+starts from inputs that use its devices as a driver does
+(`tests/fuzz/seeds.py`): random bytes alone never got a USB controller or a
+card going. It found one fault, in QEMU's AT24C EEPROM: a read after an
+address cut short went past the end of its memory (`patches/0047-*`, with
+the qtest `rp1/i2c/short-address`). It also crashed libslirp 4.7.0, the
+host's user-mode network, with a single stray IP fragment; that is the
+library's to fix, and the Ethernet target now leaves it out. It cannot plug PCI devices or reach the PCI
+configuration space, for which it knows only a PC's host bridge, so
+`pcie2-preinit=on` maps the RP1. Left for M6: the SoC's own devices.
+
 #### WS9.7 Upstream submission (retired)
 Retired with the upstream goal (see the introduction).
 
@@ -2238,7 +2388,7 @@ pin them check the model against itself, not against silicon.
 | P05 | the PMU interrupts, SPI 16 + core, from the firmware's tree | `bcm2712.c` (CPU wiring) | — | WS1.4 |
 | P06 | the BSC I²C controllers' reset values and unnamed bits | `overlay/hw/i2c/brcmstb_i2c.c` | qtest `bsc_check_reset` | WS0.4 |
 | P07 | the PCIe root complexes' reset values, PHY MDIO registers and `MISC_REVISION` | `overlay/hw/pci-host/brcmstb_pcie.c` | qtest PCIe tests | WS0.4 |
-| P08 | what the firmware programs into PCIe2 with `pciex4_reset=0` (windows, root port) | `brcmstb_pcie.c` (`BRCMSTB_PCIE_PREINIT_*`) | qtest `pcie2-preinit` test | WS0.4 |
+| P08 | what the firmware programs into PCIe2 with `pciex4_reset=0` (windows, root port, the RP1's BARs) | `brcmstb_pcie.c` (`BRCMSTB_PCIE_PREINIT_*`) | qtest `pcie2-preinit` test, `rp1-test.c` | WS0.4 |
 | P09 | the firmware's clocks (`GET_CLOCKS`) and their rates | `overlay/hw/misc/bcm2712_property.c` | `tests/guest/suite/mbox.c` | WS0.4 |
 | P10 | the real-time clock's battery charger range, read with no battery fitted | `bcm2712_property.c` (`RTC_CHARGE_*`) | `tests/guest/suite/mbox.c` | WS0.4 |
 | P11 | what the firmware does with a charger voltage out of range (clamped here) | `bcm2712_property.c` | — | WS0.4 |
@@ -2258,3 +2408,10 @@ pin them check the model against itself, not against silicon.
 | P27 | *deferred:* `dtmerge` makes the `i2c_arm`/`i2c_vc` synonyms (when the tree has no `i2c` alias) at the start of every run, and rpi5-boot runs it once for the tree and once per overlay or parameter, where the firmware makes them once, before the first overlay: an overlay that changes the `i2c0` or `i2c1` alias, label or parameter of such a tree has the synonyms follow it. A Pi 5's own tree has an `i2c` alias, so it never gets them. Matching it needs every line applied in one `dtmerge` run (with P26's patch), not a copy of the synonyms here | `scripts/rpi5-boot` (`compose_tree`) | `test_rpi5_boot.ParityTest` (the synonyms) | WS3.5 |
 | P28 | the firmware loads a kernel at `kernel_address` exactly, without adding an arm64 `Image`'s `text_offset` (the Raspberry Pi documentation calls it "the memory address to which the kernel image should be loaded"), while at its default address an `Image` lands at `text_offset` above it; measure with an `Image` whose `text_offset` is not 0 under both | `overlay/hw/arm/raspi5b.c` (`raspi5b_load_kernel`) | qtest `/raspi5b/bios/kernel-address`, `/raspi5b/builtin-armstub` | WS0.4 |
 | P29 | *deferred:* `WFE` with the event stream on wakes at once instead of at the next event, as QEMU v11.2.0 adds the counter's offset, not the count, to the ticks left. The architecture lets `WFE` wake early, so guests are right but the host spins; `EVNTI` 0 also shifts by a negative amount (`gt_recalc_one_evt()` in `target/arm/tcg/op_helper.c`) | — | — | WS1.7 |
+| P30 | the RP1's PCIe configuration block: that the set and clear aliases at `+0x2000`/`+0x3000` work beside Linux's `+0x800`/`+0xc00`, an XOR alias at `+0x400`, and that `INTSTATL/H` show the sources without `TEST` | `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P31 | the RP1's clocks as its own boot code leaves them: `clk_sys` 200 MHz from `pll_sys`, `clk_uart` 50 MHz from the crystal, the other PLLs and clocks off | `overlay/hw/misc/rp1_clocks.c` (reset) | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, partial store and forward or time stamp unit (the datasheet says there is one) | `overlay/hw/misc/rp1.c` | — | WS0.4 |
+| P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
+| P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |

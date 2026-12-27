@@ -1,0 +1,306 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] tests/qtest/fuzz: Fuzz the RP1 of a Raspberry Pi 5
+
+Add a target of the generic fuzzer for each kind of the RP1's
+peripherals, on raspi5b with PCIe2 as the firmware can leave it, so that
+the peripherals are mapped and reach the memory from the start.
+
+Seven things kept the fuzzer from running a board such as this:
+- it was not linked with the stubs of the target's architecture;
+- a step of the clock to the next timer fails when there is no timer;
+- the memory maps that a reset replaces piled up until libFuzzer's limit;
+- a reset worked out the memory map for each PCI register it changed,
+  which took most of the time;
+- the memory a device reads was filled at the bus address, not at the one
+  where the CPU has it, so no DMA through the RP1 got the fuzzer's data;
+- each part of the memory filled was compared with all the ones before, so
+  that a chain of descriptors through the whole memory took hours;
+- libFuzzer's -timeout did nothing, as QEMU blocks SIGALRM.
+---
+ meson.build                             |  2 +-
+ system/memory_ldst.c.inc                |  2 +-
+ system/physmem.c                        |  4 +-
+ tests/qtest/fuzz/fuzz.c                 | 18 ++++++++
+ tests/qtest/fuzz/generic_fuzz.c         | 59 +++++++++++++++++++++++--
+ tests/qtest/fuzz/generic_fuzz_configs.h | 46 +++++++++++++++++++
+ 6 files changed, 123 insertions(+), 8 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 35e10d8c..527a5048 100644
+--- a/meson.build
++++ b/meson.build
+@@ -4495,7 +4495,7 @@ foreach target : target_dirs
+         'name': 'qemu-fuzz-' + target_name,
+         'win_subsystem': 'console',
+         'sources': [main_rs, specific_fuzz.sources()],
+-        'dependencies': specific_fuzz.dependencies(),
++        'dependencies': [specific_fuzz.dependencies(), target_stubs],
+       }]
+     endif
+   else
+diff --git a/system/memory_ldst.c.inc b/system/memory_ldst.c.inc
+index a728b773..3dafed12 100644
+--- a/system/memory_ldst.c.inc
++++ b/system/memory_ldst.c.inc
+@@ -43,7 +43,7 @@ uint64_t glue(address_space_ldm_internal, SUFFIX)(ARG1_DECL, MemOp mop,
+         r = memory_region_dispatch_read(mr, addr1, &val, mop, attrs);
+     } else {
+         /* RAM case */
+-        fuzz_dma_read_cb(addr, size, mr);
++        fuzz_dma_read_cb(addr1, size, mr);
+         val = ldm_p(qemu_map_ram_ptr(mr->ram_block, addr1), mop);
+         r = MEMTX_OK;
+     }
+diff --git a/system/physmem.c b/system/physmem.c
+index a7300bb9..7f05f474 100644
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -3432,7 +3432,7 @@ MemTxResult flatview_read_continue(FlatView *fv, hwaddr addr,
+     MemTxResult result = MEMTX_OK;
+     uint8_t *buf = ptr;
+ 
+-    fuzz_dma_read_cb(addr, len, mr);
++    fuzz_dma_read_cb(mr_addr, len, mr);
+     for (;;) {
+         result |= flatview_read_continue_step(attrs, buf, len, mr_addr, &l, mr);
+ 
+@@ -3816,7 +3816,7 @@ void *address_space_map(AddressSpace *as,
+     memory_region_ref(mr);
+     *plen = flatview_extend_translation(fv, addr, len, mr, xlat,
+                                         l, is_write, attrs);
+-    fuzz_dma_read_cb(addr, *plen, mr);
++    fuzz_dma_read_cb(xlat, *plen, mr);
+     return qemu_ram_ptr_length(mr->ram_block, xlat, plen, true, is_write);
+ }
+ 
+diff --git a/tests/qtest/fuzz/fuzz.c b/tests/qtest/fuzz/fuzz.c
+index a3a131c8..060ccfa4 100644
+--- a/tests/qtest/fuzz/fuzz.c
++++ b/tests/qtest/fuzz/fuzz.c
+@@ -17,6 +17,7 @@
+ 
+ #include "qemu/cutils.h"
+ #include "qemu/datadir.h"
++#include "system/memory.h"
+ #include "system/system.h"
+ #include "system/qtest.h"
+ #include "system/runstate.h"
+@@ -55,8 +56,16 @@ void flush_events(QTestState *s)
+ 
+ void fuzz_reset(QTestState *s)
+ {
++    /* Work out the memory map once, not for each PCI device's registers */
++    memory_region_transaction_begin();
+     qemu_system_reset(SHUTDOWN_CAUSE_GUEST_RESET);
++    memory_region_transaction_commit();
+     main_loop_wait(true);
++    /*
++     * The RCU thread frees the memory maps that a reset replaces, and hardly
++     * gets the BQL for it from this loop: let it catch up
++     */
++    drain_call_rcu();
+ }
+ 
+ static QTestState *qtest_setup(void)
+@@ -170,6 +179,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv, char ***envp)
+     gchar *pretty_cmd_line;
+     bool serialize = false;
+     bool verbose = qtest_verbose("fuzz");
++    sigset_t set;
+ 
+     /* Initialize qgraph and modules */
+     qos_graph_init();
+@@ -242,5 +252,13 @@ int LLVMFuzzerInitialize(int *argc, char ***argv, char ***envp)
+     signal(SIGHUP, SIG_DFL);
+     signal(SIGTERM, SIG_DFL);
+ 
++    /*
++     * qemu_init() blocks SIGALRM, for the main loop to read it from a
++     * signalfd, but libFuzzer's -timeout needs it here, in this thread
++     */
++    sigemptyset(&set);
++    sigaddset(&set, SIGALRM);
++    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
++
+     return 0;
+ }
+diff --git a/tests/qtest/fuzz/generic_fuzz.c b/tests/qtest/fuzz/generic_fuzz.c
+index e48f8687..97206969 100644
+--- a/tests/qtest/fuzz/generic_fuzz.c
++++ b/tests/qtest/fuzz/generic_fuzz.c
+@@ -12,6 +12,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/range.h"
++#include "qemu/timer.h"
+ 
+ #include <wordexp.h>
+ 
+@@ -53,6 +54,8 @@ enum cmds {
+ 
+ #define MAX_DMA_FILL_SIZE 0x10000
+ #define MAX_TOTAL_DMA_SIZE 0x10000000
++/* Each new region is compared with all the others: keep a long chain fast */
++#define MAX_DMA_REGIONS 4096
+ 
+ #define PCI_HOST_BRIDGE_CFG 0xcf8
+ #define PCI_HOST_BRIDGE_DATA 0xcfc
+@@ -175,13 +178,54 @@ static int fuzz_memory_access_size(MemoryRegion *mr, unsigned l, hwaddr addr)
+     return l;
+ }
+ 
++struct mr_address {
++    const MemoryRegion *mr;
++    hwaddr offset;
++    hwaddr addr;
++    bool found;
++};
++
++static bool mr_address_cb(Int128 start, Int128 size, const MemoryRegion *mr,
++                          hwaddr offset_in_region, void *opaque)
++{
++    struct mr_address *a = opaque;
++
++    if (mr != a->mr || a->offset < offset_in_region ||
++        int128_ge(int128_make64(a->offset - offset_in_region), size)) {
++        return false;
++    }
++    a->addr = int128_get64(start) + (a->offset - offset_in_region);
++    a->found = true;
++    return true;
++}
++
+ /*
+  * Call-back for functions that perform DMA reads from guest memory. Confirm
+  * that the region has not already been populated since the last loop in
+  * generic_fuzz(), avoiding potential race-conditions, which we don't have
+  * a good way for reproducing right now.
+  */
+-void fuzz_dma_read_cb(size_t addr, size_t len, MemoryRegion *mr)
++static void fuzz_dma_read(size_t addr, size_t len, MemoryRegion *mr);
++
++void fuzz_dma_read_cb(size_t offset, size_t len, MemoryRegion *mr)
++{
++    /*
++     * The CPU, through which the memory is filled, may have it at another
++     * address than the device
++     */
++    struct mr_address a = { .mr = mr, .offset = offset };
++
++    if (!qts_global || dma_patterns->len == 0 || len == 0 ||
++        (mr != current_machine->ram && mr != sparse_mem_mr)) {
++        return;
++    }
++    flatview_for_each_range(first_cpu->as->current_map, mr_address_cb, &a);
++    if (a.found) {
++        fuzz_dma_read(a.addr, len, mr);
++    }
++}
++
++static void fuzz_dma_read(size_t addr, size_t len, MemoryRegion *mr)
+ {
+     /* Are we in the generic-fuzzer or are we using another fuzz-target? */
+     if (!qts_global) {
+@@ -198,6 +242,7 @@ void fuzz_dma_read_cb(size_t addr, size_t len, MemoryRegion *mr)
+     if (dma_patterns->len == 0
+         || len == 0
+         || dma_bytes_written + len > MAX_TOTAL_DMA_SIZE
++        || dma_regions->len >= MAX_DMA_REGIONS
+         || (mr != current_machine->ram && mr != sparse_mem_mr)) {
+         return;
+     }
+@@ -216,11 +261,11 @@ void fuzz_dma_read_cb(size_t addr, size_t len, MemoryRegion *mr)
+             double_fetch = true;
+             if (addr < region.addr
+                 && avoid_double_fetches) {
+-                fuzz_dma_read_cb(addr, region.addr - addr, mr);
++                fuzz_dma_read(addr, region.addr - addr, mr);
+             }
+             if (addr + len > region.addr + region.size
+                 && avoid_double_fetches) {
+-                fuzz_dma_read_cb(region.addr + region.size,
++                fuzz_dma_read(region.addr + region.size,
+                         addr + len - (region.addr + region.size), mr);
+             }
+             return;
+@@ -583,7 +628,13 @@ static void op_clear_dma_patterns(QTestState *s,
+ 
+ static void op_clock_step(QTestState *s, const unsigned char *data, size_t len)
+ {
+-    qtest_clock_step_next(s);
++    /* A step to the next timer fails when there is none, as on Arm boards */
++    if (qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
++                                   QEMU_TIMER_ATTR_ALL) < 0) {
++        qtest_clock_step(s, SCALE_MS);
++    } else {
++        qtest_clock_step_next(s);
++    }
+ }
+ 
+ static void op_disable_pci(QTestState *s, const unsigned char *data, size_t len)
+diff --git a/tests/qtest/fuzz/generic_fuzz_configs.h b/tests/qtest/fuzz/generic_fuzz_configs.h
+index ef0ad957..08bebe63 100644
+--- a/tests/qtest/fuzz/generic_fuzz_configs.h
++++ b/tests/qtest/fuzz/generic_fuzz_configs.h
+@@ -29,6 +29,8 @@ static inline gchar *generic_fuzzer_virtio_9p_args(void){
+     "writeout=immediate,fmode=0600,dmode=0700", tmpdir);
+ }
+ 
++#define RP1_FUZZ_ARGS "-machine raspi5b,pcie2-preinit=on,builtin-dtb=off -m 1G -nodefaults"
++
+ const generic_fuzz_config predefined_configs[] = {
+     {
+         .name = "virtio-net-pci-slirp",
+@@ -247,6 +249,50 @@ const generic_fuzz_config predefined_configs[] = {
+         .args = "-machine q35 -nodefaults "
+         "-parallel file:/dev/null",
+         .objects = "parallel*",
++    },{
++        /*
++         * The RP1's peripherals, as the Raspberry Pi 5's firmware leaves them
++         * with pciex4_reset=0: mapped, with their DMA reaching the memory. The
++         * names are those of regions and of types that are not PCI devices,
++         * since the PCI operations are for a PC's host bridge.
++         */
++        .name = "raspi5b-rp1",
++        .args = RP1_FUZZ_ARGS,
++        .objects = "rp1.sysinfo* rp1.pcie-cfg* rp1.clocks* rp1.io-bank* "
++        "rp1.sys-rio* rp1.pads* rp1.adc* rp1.pwm*",
++    },{
++        .name = "raspi5b-rp1-ethernet",
++        /* Not the user network: this is to find our faults, not libslirp's */
++        .args = RP1_FUZZ_ARGS " -netdev hubport,id=net0,hubid=0"
++                " -net nic,netdev=net0",
++        .objects = "cadence_gem",
++    },{
++        .name = "raspi5b-rp1-usb",
++        .args = RP1_FUZZ_ARGS " -device usb-kbd,bus=usb-bus.0 "
++        "-device usb-storage,bus=usb-bus.1,drive=usb "
++        "-drive file=null-co://,if=none,format=raw,id=usb",
++        .objects = "usb_dwc3 *xhci*",
++    },{
++        .name = "raspi5b-rp1-i2c",
++        .args = RP1_FUZZ_ARGS
++        " -device at24c-eeprom,bus=rp1-i2c1,address=0x50,rom-size=4096",
++        .objects = "designware-i2c",
++    },{
++        .name = "raspi5b-rp1-spi",
++        .args = RP1_FUZZ_ARGS " -device w25q80bl,bus=rp1-spi0,cs=0",
++        /* The flash is selected by GPIO 8, if that is given to the SPI */
++        .objects = "dw-apb-ssi rp1.io-bank* rp1.pads?0?",
++    },{
++        .name = "raspi5b-rp1-sdio",
++        .args = RP1_FUZZ_ARGS " -device sd-card,bus=rp1-sdio0,drive=card "
++        "-device emmc,bus=rp1-sdio1,drive=emmc "
++        "-drive if=none,file=null-co://,format=raw,id=card "
++        "-drive if=none,file=null-co://,format=raw,id=emmc",
++        .objects = "rp1-sdio",
++    },{
++        .name = "raspi5b-rp1-uart",
++        .args = RP1_FUZZ_ARGS,
++        .objects = "pl011",
+     }
+ };
+ 

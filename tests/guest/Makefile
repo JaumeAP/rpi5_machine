@@ -36,7 +36,7 @@ LINUX_CFLAGS  := --target=aarch64-linux-gnu -mcpu=cortex-a76 -std=gnu11 -O2 \
                  -fno-pic -fno-stack-protector -mgeneral-regs-only
 LINUX_LDFLAGS := -nostdlib -static --no-dynamic-linker -e _start
 
-GUESTS  := hello suite reboot firstboot pcie
+GUESTS  := hello suite reboot firstboot pcie rp1
 
 .PHONY: all clean
 all: $(GUESTS:%=$(OUT)/%.elf)
@@ -50,13 +50,11 @@ $(OUT)/suite.elf: $(LIB_OBJS) $(SUITE_OBJS) lib/link.ld
 $(OUT)/reboot.elf: $(LIB_OBJS) $(OUT)/reboot/reboot.o lib/link.ld
 	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^)
 
-$(OUT)/firstboot.elf: $(OUT)/linux/firstboot.o
+LINUX_GUESTS := firstboot pcie rp1
+$(LINUX_GUESTS:%=$(OUT)/%.elf): $(OUT)/%.elf: $(OUT)/linux/%.o
 	$(LD) $(LINUX_LDFLAGS) -o $@ $<
 
-$(OUT)/pcie.elf: $(OUT)/linux/pcie.o
-	$(LD) $(LINUX_LDFLAGS) -o $@ $<
-
-$(OUT)/linux/%.o: linux/%.c
+$(OUT)/linux/%.o: linux/%.c $(wildcard linux/*.h)
 	@mkdir -p $(@D)
 	$(CC) $(LINUX_CFLAGS) -c -o $@ $<
 

@@ -1,0 +1,281 @@
+/*
+ * Raspberry Pi RP1 in a device tree
+ *
+ * Copyright (c) 2026 A7om
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * The modelled peripherals that Linux has bindings for, laid out as Linux's
+ * own trees have them (arch/arm64/boot/dts/broadcom/rp1-common.dtsi and
+ * bcm2712-rpi-5-b.dts, v7.4): the RP1's PCI function, under its root port,
+ * with a bus onto BAR1. The nodes have the RP1's own addresses. The UARTs,
+ * which are not in those trees, are as in the Raspberry Pi firmware's.
+ */
+
+#include "qemu/osdep.h"
+#include "hw/misc/rp1.h"
+#include "hw/misc/rp1_fdt.h"
+#include "system/device_tree.h"
+
+#define RP1_FDT_PORT    "pci@0,0"
+#define RP1_FDT_DEV     RP1_FDT_PORT "/dev@0,0"
+#define RP1_FDT_BUS     RP1_FDT_DEV "/pci-ep-bus@1"
+
+/* The peripherals' addresses on the RP1's bus */
+#define RP1_FDT_BASE    0x40000000
+
+/* include/dt-bindings/interrupt-controller/irq.h */
+#define IRQ_TYPE_EDGE_RISING    1
+#define IRQ_TYPE_LEVEL_HIGH     4
+
+/* include/dt-bindings/clock/raspberrypi,rp1-clocks.h */
+enum {
+    RP1_PLL_SYS_CORE = 0,
+    RP1_PLL_SYS = 3,
+    RP1_PLL_SYS_SEC = 9,
+    RP1_CLK_SYS = 12,
+    RP1_CLK_UART = 15,
+    RP1_CLK_ETH,
+    RP1_CLK_PWM0,
+    RP1_CLK_PWM1,
+    RP1_CLK_ETH_TSU = 29,
+};
+
+char *rp1_fdt_node_path(const char *pcie, const char *name)
+{
+    return g_strdup_printf("%s/" RP1_FDT_BUS "/%s", pcie, name);
+}
+
+/* Add the node of the peripheral at @offset in BAR1; its path, to be freed */
+static char *rp1_fdt_node(void *fdt, const char *pcie, const char *type,
+                          const char *compatible, uint32_t offset,
+                          uint32_t size)
+{
+    g_autofree char *name = g_strdup_printf("%s@%x", type,
+                                            RP1_FDT_BASE + offset);
+    char *path = rp1_fdt_node_path(pcie, name);
+
+    qemu_fdt_add_subnode(fdt, path);
+    qemu_fdt_setprop_string(fdt, path, "compatible", compatible);
+    qemu_fdt_setprop_cells(fdt, path, "reg", 0, RP1_FDT_BASE + offset,
+                           0, size);
+    return path;
+}
+
+static void rp1_fdt_usb(void *fdt, const char *pcie, uint32_t offset, int irq)
+{
+    static const uint8_t max_burst = 8, thr_num_pkt = 2;
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "usb", "snps,dwc3",
+                                         offset, 0x100000);
+
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", irq, IRQ_TYPE_EDGE_RISING);
+    qemu_fdt_setprop_string(fdt, path, "dr_mode", "host");
+    qemu_fdt_setprop(fdt, path, "usb3-lpm-capable", NULL, 0);
+    qemu_fdt_setprop(fdt, path, "snps,dis_rxdet_inp3_quirk", NULL, 0);
+    qemu_fdt_setprop(fdt, path, "snps,parkmode-disable-hs-quirk", NULL, 0);
+    qemu_fdt_setprop(fdt, path, "snps,parkmode-disable-ss-quirk", NULL, 0);
+    qemu_fdt_setprop(fdt, path, "snps,tx-max-burst", &max_burst, 1);
+    qemu_fdt_setprop(fdt, path, "snps,tx-thr-num-pkt", &thr_num_pkt, 1);
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_ethernet(void *fdt, const char *pcie, uint32_t clocks)
+{
+    static const char clock_names[] = "pclk\0hclk\0tx_clk\0tsu_clk";
+    static const uint8_t mac[6];
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "ethernet",
+                                         "raspberrypi,rp1-gem", 0x100000,
+                                         0x4000);
+
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", 6, IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_SYS,
+                           clocks, RP1_CLK_SYS, clocks, RP1_CLK_ETH,
+                           clocks, RP1_CLK_ETH_TSU);
+    qemu_fdt_setprop(fdt, path, "clock-names", clock_names,
+                     sizeof(clock_names));
+    qemu_fdt_setprop_cells(fdt, path, "assigned-clocks",
+                           clocks, RP1_CLK_ETH_TSU, clocks, RP1_CLK_ETH);
+    qemu_fdt_setprop_cells(fdt, path, "assigned-clock-rates",
+                           50000000, 125000000);
+    qemu_fdt_setprop(fdt, path, "local-mac-address", mac, sizeof(mac));
+    qemu_fdt_setprop_cell(fdt, path, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, path, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_gpio(void *fdt, const char *pcie)
+{
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "pinctrl",
+                                         "raspberrypi,rp1-gpio", 0xd0000,
+                                         0xc000);
+
+    qemu_fdt_setprop_cells(fdt, path, "reg",
+                           0, RP1_FDT_BASE + 0xd0000, 0, 0xc000,
+                           0, RP1_FDT_BASE + 0xe0000, 0, 0xc000,
+                           0, RP1_FDT_BASE + 0xf0000, 0, 0xc000);
+    qemu_fdt_setprop(fdt, path, "gpio-controller", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, path, "#gpio-cells", 2);
+    qemu_fdt_setprop(fdt, path, "interrupt-controller", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, path, "#interrupt-cells", 2);
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", 0, IRQ_TYPE_LEVEL_HIGH,
+                           1, IRQ_TYPE_LEVEL_HIGH, 2, IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cell(fdt, path, "phandle", qemu_fdt_alloc_phandle(fdt));
+}
+
+static void rp1_fdt_pwm(void *fdt, const char *pcie, uint32_t clocks,
+                        uint32_t offset, int clock)
+{
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "pwm",
+                                         "raspberrypi,rp1-pwm", offset, 0x100);
+
+    qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, clock);
+    qemu_fdt_setprop_cells(fdt, path, "assigned-clocks", clocks, clock);
+    qemu_fdt_setprop_cell(fdt, path, "assigned-clock-rates", 50000000);
+    qemu_fdt_setprop_cell(fdt, path, "#pwm-cells", 3);
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_i2c(void *fdt, const char *pcie, uint32_t clocks, int n)
+{
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "i2c",
+                                         "snps,designware-i2c",
+                                         0x70000 + n * 0x4000, 0x1000);
+
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", 7 + n,
+                           IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_SYS);
+    qemu_fdt_setprop_cell(fdt, path, "i2c-scl-rising-time-ns", 65);
+    qemu_fdt_setprop_cell(fdt, path, "i2c-scl-falling-time-ns", 100);
+    qemu_fdt_setprop_cell(fdt, path, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, path, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_spi(void *fdt, const char *pcie, uint32_t clocks,
+                        uint32_t offset, int irq, int num_cs)
+{
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "spi", "snps,dw-apb-ssi",
+                                         offset, 0x130);
+
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", irq, IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_SYS);
+    qemu_fdt_setprop_string(fdt, path, "clock-names", "ssi_clk");
+    qemu_fdt_setprop_cell(fdt, path, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, path, "#size-cells", 0);
+    qemu_fdt_setprop_cell(fdt, path, "num-cs", num_cs);
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_uart(void *fdt, const char *pcie, uint32_t clocks, int n)
+{
+    static const char compatible[] = "arm,pl011\0arm,primecell";
+    static const char clock_names[] = "uartclk\0apb_pclk";
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "serial", "arm,pl011",
+                                         0x30000 + n * 0x4000, 0x1000);
+
+    qemu_fdt_setprop(fdt, path, "compatible", compatible, sizeof(compatible));
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", n ? 41 + n : 25,
+                           IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_UART,
+                           clocks, RP1_CLK_SYS);
+    qemu_fdt_setprop(fdt, path, "clock-names", clock_names,
+                     sizeof(clock_names));
+    qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+}
+
+static void rp1_fdt_clocks(void *fdt, const char *pcie, uint32_t phandle,
+                           uint32_t xosc)
+{
+    g_autofree char *path = rp1_fdt_node(fdt, pcie, "clocks",
+                                         "raspberrypi,rp1-clocks", 0x18000,
+                                         0x10038);
+
+    qemu_fdt_setprop_cell(fdt, path, "#clock-cells", 1);
+    qemu_fdt_setprop_cell(fdt, path, "clocks", xosc);
+    qemu_fdt_setprop_cells(fdt, path, "assigned-clocks",
+                           phandle, RP1_PLL_SYS_CORE, phandle, RP1_PLL_SYS,
+                           phandle, RP1_PLL_SYS_SEC, phandle, RP1_CLK_SYS);
+    qemu_fdt_setprop_cells(fdt, path, "assigned-clock-rates",
+                           1000000000, 200000000, 125000000, 200000000);
+    qemu_fdt_setprop_cell(fdt, path, "phandle", phandle);
+}
+
+/* The root port, the PCI function and the bus behind its BAR1 */
+static void rp1_fdt_bridges(void *fdt, const char *pcie)
+{
+    g_autofree char *port = g_strdup_printf("%s/" RP1_FDT_PORT, pcie);
+    g_autofree char *dev = g_strdup_printf("%s/" RP1_FDT_DEV, pcie);
+    g_autofree char *bus = g_strdup_printf("%s/" RP1_FDT_BUS, pcie);
+
+    qemu_fdt_add_subnode(fdt, port);
+    qemu_fdt_setprop_cells(fdt, port, "reg", 0, 0, 0, 0, 0);
+    qemu_fdt_setprop(fdt, port, "ranges", NULL, 0);
+    qemu_fdt_setprop_cells(fdt, port, "bus-range", 0, 1);
+    qemu_fdt_setprop_string(fdt, port, "device_type", "pci");
+    qemu_fdt_setprop_cell(fdt, port, "#address-cells", 3);
+    qemu_fdt_setprop_cell(fdt, port, "#size-cells", 2);
+
+    qemu_fdt_add_subnode(fdt, dev);
+    qemu_fdt_setprop_string(fdt, dev, "compatible", "pci1de4,1");
+    /* Device 0 of bus 1; its BAR 1 is what the bus below calls 1 */
+    qemu_fdt_setprop_cells(fdt, dev, "reg", 0x10000, 0, 0, 0, 0);
+    qemu_fdt_setprop_cells(fdt, dev, "ranges", RP1_BAR_PERIPH, 0, 0,
+                           0x82010000, 0, 0, 0, RP1_PERIPH_SIZE);
+    qemu_fdt_setprop(fdt, dev, "interrupt-controller", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, dev, "#interrupt-cells", 2);
+    qemu_fdt_setprop_cell(fdt, dev, "#address-cells", 3);
+    qemu_fdt_setprop_cell(fdt, dev, "#size-cells", 2);
+
+    qemu_fdt_add_subnode(fdt, bus);
+    qemu_fdt_setprop_string(fdt, bus, "compatible", "simple-bus");
+    qemu_fdt_setprop_cells(fdt, bus, "ranges", 0, RP1_FDT_BASE,
+                           RP1_BAR_PERIPH, 0, 0, 0, RP1_PERIPH_SIZE);
+    /* 64 GiB of RAM at the PCI address the root complex gives it */
+    qemu_fdt_setprop_cells(fdt, bus, "dma-ranges", 0x10, 0,
+                           0x43000000, 0x10, 0, 0x10, 0);
+    qemu_fdt_setprop_cell(fdt, bus, "#address-cells", 2);
+    qemu_fdt_setprop_cell(fdt, bus, "#size-cells", 2);
+}
+
+void rp1_fdt_populate(void *fdt, const char *pcie)
+{
+    static const struct {
+        uint32_t offset;
+        uint8_t irq;
+        uint8_t num_cs;
+    } spi[] = {
+        { 0x4c000, 56, 2 }, { 0x50000, 19, 4 }, { 0x54000, 20, 3 },
+        { 0x58000, 21, 2 }, { 0x5c000, 22, 2 }, { 0x64000, 24, 2 },
+        { 0x68000, 54, 3 },
+    };
+    const char *xosc_path = "/clock-50000000";
+    uint32_t xosc = qemu_fdt_alloc_phandle(fdt);
+    uint32_t clocks = qemu_fdt_alloc_phandle(fdt);
+
+    qemu_fdt_add_subnode(fdt, xosc_path);
+    qemu_fdt_setprop_string(fdt, xosc_path, "compatible", "fixed-clock");
+    qemu_fdt_setprop_cell(fdt, xosc_path, "#clock-cells", 0);
+    qemu_fdt_setprop_string(fdt, xosc_path, "clock-output-names", "rp1-xosc");
+    qemu_fdt_setprop_cell(fdt, xosc_path, "clock-frequency", 50000000);
+    qemu_fdt_setprop_cell(fdt, xosc_path, "phandle", xosc);
+
+    /* In reverse, since libfdt adds each subnode first */
+    rp1_fdt_bridges(fdt, pcie);
+    rp1_fdt_usb(fdt, pcie, 0x300000, 36);
+    rp1_fdt_usb(fdt, pcie, 0x200000, 31);
+    rp1_fdt_ethernet(fdt, pcie, clocks);
+    rp1_fdt_gpio(fdt, pcie);
+    rp1_fdt_pwm(fdt, pcie, clocks, 0x9c000, RP1_CLK_PWM1);
+    rp1_fdt_pwm(fdt, pcie, clocks, 0x98000, RP1_CLK_PWM0);
+    for (int i = RP1_NUM_I2C - 1; i >= 0; i--) {
+        rp1_fdt_i2c(fdt, pcie, clocks, i);
+    }
+    for (int i = ARRAY_SIZE(spi) - 1; i >= 0; i--) {
+        rp1_fdt_spi(fdt, pcie, clocks, spi[i].offset, spi[i].irq,
+                    spi[i].num_cs);
+    }
+    for (int i = RP1_NUM_UARTS - 1; i >= 0; i--) {
+        rp1_fdt_uart(fdt, pcie, clocks, i);
+    }
+    rp1_fdt_clocks(fdt, pcie, clocks, xosc);
+}

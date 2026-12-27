@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: A7om <hatter6822@gmail.com>
+Date: Sat, 26 Sep 2026 00:00:00 +0000
+Subject: [PATCH] hw/nvram/eeprom_at24c: Keep a short address within the memory
+
+The address counter was reduced to the memory's size only with the last
+byte of the address. A write that stops before it left the counter as it
+was, up to 0xffff, and a read from the current address then went past the
+end of the memory. Reduce it with each byte.
+
+Found by the generic fuzzer, on the RP1's I2C controllers.
+---
+ hw/nvram/eeprom_at24c.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/hw/nvram/eeprom_at24c.c b/hw/nvram/eeprom_at24c.c
+index 8b7f2dc1..378d3323 100644
+--- a/hw/nvram/eeprom_at24c.c
++++ b/hw/nvram/eeprom_at24c.c
+@@ -117,9 +117,10 @@ int at24c_eeprom_send(I2CSlave *s, uint8_t data)
+     if (ee->haveaddr < ee->asize) {
+         ee->cur <<= 8;
+         ee->cur |= data;
++        /* The master may stop here, and read from the current address then */
++        ee->cur %= ee->rsize;
+         ee->haveaddr++;
+         if (ee->haveaddr == ee->asize) {
+-            ee->cur %= ee->rsize;
+             DPRINTK("Set pointer %04x\n", ee->cur);
+         }
+ 

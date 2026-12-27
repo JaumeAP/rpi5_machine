@@ -1040,6 +1040,50 @@ static void brcmstb_pcie_preinit(BrcmstbPCIeHostState *s)
                                  PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
 }
 
+/*
+ * The device behind the root port, as the firmware enumerates it: its
+ * memory BARs from PCI 0 up, the largest first, decoding and bus mastering
+ * on. A Raspberry Pi 5's RP1 gets its peripherals at 0, its SRAM at 4 MiB
+ * and its MSI-X tables after them, where Linux finds and leaves them.
+ */
+static void brcmstb_pcie_preinit_device(BrcmstbPCIeHostState *s)
+{
+    PCIDevice *d = pci_find_device(brcmstb_pcie_sec_bus(s), 1, 0);
+    uint32_t done = 0;
+    uint64_t addr = 0;
+
+    if (!d) {
+        return;
+    }
+    for (;;) {
+        int next = -1;
+
+        for (int i = 0; i < PCI_ROM_SLOT; i++) {
+            const PCIIORegion *r = &d->io_regions[i];
+
+            if (r->size && !(r->type & PCI_BASE_ADDRESS_SPACE_IO) &&
+                !(done & BIT(i)) &&
+                (next < 0 || r->size > d->io_regions[next].size)) {
+                next = i;
+            }
+        }
+        if (next < 0) {
+            break;
+        }
+        done |= BIT(next);
+        addr = ROUND_UP(addr, d->io_regions[next].size);
+        pci_host_config_write_common(d, PCI_BASE_ADDRESS_0 + 4 * next,
+                                     pci_config_size(d), addr, 4);
+        if (d->io_regions[next].type & PCI_BASE_ADDRESS_MEM_TYPE_64) {
+            pci_host_config_write_common(d, PCI_BASE_ADDRESS_0 + 4 * next + 4,
+                                         pci_config_size(d), addr >> 32, 4);
+        }
+        addr += d->io_regions[next].size;
+    }
+    pci_host_config_write_common(d, PCI_COMMAND, pci_config_size(d),
+                                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
+}
+
 static void brcmstb_pcie_host_reset_enter(Object *obj, ResetType type)
 {
     BrcmstbPCIeHostState *s = BRCMSTB_PCIE_HOST(obj);
@@ -1060,6 +1104,9 @@ static void brcmstb_pcie_host_reset_hold(Object *obj, ResetType type)
     brcmstb_pcie_update_inbound(s);
     brcmstb_pcie_update_msi(s);
     brcmstb_pcie_update_perst(s);
+    if (s->preinit) {
+        brcmstb_pcie_preinit_device(s);
+    }
 }
 
 static int brcmstb_pcie_host_post_load(void *opaque, int version_id)

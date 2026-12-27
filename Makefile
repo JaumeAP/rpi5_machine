@@ -9,7 +9,8 @@
 BUILD_DIR   ?= build
 QEMU_SRC    := $(CURDIR)/qemu
 QEMU_BIN    := $(BUILD_DIR)/qemu-system-aarch64
-QTEST_BIN   := $(BUILD_DIR)/tests/qtest/raspi5b-test
+QTESTS      := raspi5b-test rp1-test
+QTEST_BINS  := $(QTESTS:%=$(BUILD_DIR)/tests/qtest/%)
 DTMERGE     := $(BUILD_DIR)/dtmerge
 GUEST_DIR   := tests/guest
 GUEST_BUILD := $(CURDIR)/$(GUEST_DIR)/build
@@ -20,9 +21,9 @@ CONFIGURE_FLAGS ?= --target-list=aarch64-softmmu --disable-docs --disable-user
 EXTRA_CONFIGURE_FLAGS ?=
 
 .DEFAULT_GOAL := build
-.PHONY: FORCE help setup apply unapply status configure build guest check \
+.PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        lint run-hello \
+        fuzz fuzz-build lint run-hello \
         clean distclean
 
 help:
@@ -33,11 +34,12 @@ help:
 	@echo 'configure    configure QEMU in $$(BUILD_DIR) (default: build/)'
 	@echo 'build        build qemu-system-aarch64 and dtmerge (default target)'
 	@echo 'guest        build the bare-metal test guests (clang + lld)'
-	@echo 'check        run the raspi5b qtest and the smoke tests'
+	@echo 'check        run the qtests and the smoke tests'
 	@echo 'check-minimal configure QEMU with raspi5b as its only board'
 	@echo 'check-dt     validate the built-in device tree (needs dtschema, network)'
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
+	@echo 'fuzz         fuzz the RP1, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
 	@echo 'run-hello    boot the hello guest interactively'
 	@echo 'clean        remove guest builds; distclean also removes $$(BUILD_DIR)'
@@ -111,8 +113,8 @@ $(DTMERGE): $(RPI_UTILS_SRCS) $(RPI_UTILS_STAMP)
 
 # After 'build', never beside it: two ninja processes must not share a
 # build directory (make -j would otherwise run both at once)
-$(QTEST_BIN): build
-	$(NINJA) -C $(BUILD_DIR) tests/qtest/raspi5b-test
+qtests: build
+	$(NINJA) -C $(BUILD_DIR) $(QTESTS:%=tests/qtest/%)
 
 guest:
 	$(MAKE) -C $(GUEST_DIR) OUT=$(GUEST_BUILD)
@@ -143,8 +145,9 @@ check-minimal:
 		$(MINIMAL_BUILD_DIR)/aarch64-softmmu-config-devices.mak || \
 		{ echo 'check-minimal: CONFIG_RASPI is enabled' >&2; exit 1; }
 
-check-qtest: build $(QTEST_BIN)
-	QTEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) $(QTEST_BIN) --tap
+check-qtest: qtests
+	set -e; for t in $(QTEST_BINS); do \
+		QTEST_QEMU_BINARY=$(abspath $(QEMU_BIN)) $$t --tap; done
 
 check-smoke: build guest
 	QEMU=$(abspath $(QEMU_BIN)) GUEST=$(GUEST_BUILD)/hello.elf \
@@ -200,11 +203,50 @@ check-firmware: build guest firmware
 		PYTHONPATH=$(CURDIR)/tests/smoke$${PYTHONPATH:+:$$PYTHONPATH} \
 		$(PYTHON) -m unittest -v test_firmware test_rpi5_boot
 
+# QEMU's generic fuzzer (tests/qtest/fuzz) on the machine's devices, with
+# ASan and UBSan and no devices but those the targets use. Each target reads
+# and writes one kind of the RP1's peripherals, and fills the memory these
+# read, for FUZZ_TIME seconds. It starts from the inputs tests/fuzz/seeds.py
+# writes and those that found new code in earlier runs. 'make -j4 fuzz' runs
+# four targets at a time. A failure leaves its input in
+# $(FUZZ_BUILD_DIR)/fuzz/<target>/, with its log. To run one input again,
+# printing the accesses it makes:
+#   QTEST_LOG=1 FUZZ_SERIALIZE_QTEST=1 build-fuzz/qemu-fuzz-aarch64 \
+#       --fuzz-target=generic-fuzz-raspi5b-rp1-usb <input>
+# Leaks are not checked: QEMU leaves its machine to the exit.
+FUZZ_BUILD_DIR ?= build-fuzz
+FUZZ_TIME      ?= 60
+FUZZ_TARGETS   := rp1 rp1-ethernet rp1-i2c rp1-sdio rp1-spi rp1-uart rp1-usb
+FUZZ_RUNS      := $(FUZZ_TARGETS:%=fuzz-%)
+FUZZ_CONFIGURE_FLAGS := --cc=clang --cxx=clang++ --enable-fuzzing \
+	--enable-asan --enable-ubsan --without-default-devices \
+	--with-devices-aarch64=../../../../tests/configs/raspi5b-fuzz
+.PHONY: $(FUZZ_RUNS)
+
+fuzz: $(FUZZ_RUNS)
+
+fuzz-build:
+	$(MAKE) BUILD_DIR=$(FUZZ_BUILD_DIR) \
+		EXTRA_CONFIGURE_FLAGS='$(FUZZ_CONFIGURE_FLAGS)' configure
+	$(NINJA) -C $(FUZZ_BUILD_DIR) qemu-fuzz-aarch64
+
+$(FUZZ_RUNS): fuzz-%: fuzz-build
+	@mkdir -p $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
+	@$(PYTHON) tests/fuzz/seeds.py $* $(FUZZ_BUILD_DIR)/fuzz/$*/corpus
+	@cd $(FUZZ_BUILD_DIR)/fuzz/$* && \
+		if ../../qemu-fuzz-aarch64 --fuzz-target=generic-fuzz-raspi5b-$* \
+			-max_total_time=$(FUZZ_TIME) -timeout=60 -detect_leaks=0 \
+			-max_len=4096 -len_control=1 corpus >log 2>&1; then \
+			echo "$@: $$(grep DONE log)"; \
+		else \
+			tail -60 log; echo "$@ failed, see $$PWD" >&2; exit 1; \
+		fi
+
 # The repository's own scripts: the shell ones with shellcheck, the Python
 # ones (tests/smoke and scripts/rpi5-boot) with ruff, configured in
 # ruff.toml
 SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware
-PYTHON_SCRIPTS := scripts/rpi5-boot tests/smoke
+PYTHON_SCRIPTS := scripts/rpi5-boot tests/fuzz tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)

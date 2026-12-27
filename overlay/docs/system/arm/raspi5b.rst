@@ -7,7 +7,8 @@ The ``raspi5b`` machine models the Raspberry Pi 5 Model B, built around the
 Broadcom BCM2712 SoC: four Cortex-A76 cores, a GIC-400 interrupt controller
 and a 40-bit physical address map with peripherals above ``0x10_0000_0000``.
 Most board I/O (Ethernet, USB, GPIO, the 40-pin header) lives on the RP1
-south bridge behind PCIe, which is not modelled yet.
+south bridge behind PCIe, whose PCI function is modelled and whose
+peripherals are not yet.
 
 The machine is under active development. Bare-metal code, the Pi's boot
 firmware (TF-A, U-Boot, the EDK2 port) and Linux run on it, the latter
@@ -108,9 +109,8 @@ Implemented devices
   capabilities are those ``lspci`` shows on a Pi 5: PCIe1's link is x1
   at up to 5 GT/s with ASPM L0s and L1, the external connector;
   PCIe2's is x4 at 5 GT/s with ASPM L1 and L1 PM substates, and holds
-  RP1 on a Pi 5, which is not modelled, so its bus is empty; PCIe0's is
-  taken to be PCIe1's. A device goes on a root port's bus,
-  ``pcie0.0``, ``pcie1.0`` or ``pcie2.0``, with ``-device ...,bus=``,
+  the RP1; PCIe0's is taken to be PCIe1's. A device goes on a free root
+  port's bus, ``pcie0.0`` or ``pcie1.0``, with ``-device ...,bus=``,
   and the link trains at once when the driver lets it; an empty port
   reports its link down, as a Pi 5 does with nothing in the connector,
   and Linux gives up on it. Each maps a 16 GiB aperture of the AXI bus
@@ -123,6 +123,31 @@ Implemented devices
   vectors 8 to 15 SPIs 255 to 262, each an edge unless configured as a
   level. PCIe0 has no MIP: its devices' MSIs go to the root complex's
   own MSI target, as they can on the others
+* The RP1's PCI function, ``1de4:0001`` revision 2 on ``pcie2.0``, with
+  the configuration space ``lspci`` shows on a Pi 5: BAR1 is the 4 MiB
+  peripheral window, BAR2 the 64 KiB shared SRAM and BAR0 the MSI-X
+  tables. In the window, the system information block gives the chip ID
+  Linux checks, and the PCIe configuration block turns the peripherals'
+  61 interrupt lines into MSI-X messages, as edges or as levels that wait
+  for an acknowledgement. Peripherals without a model are placeholders
+  named ``rp1.*`` under ``-d unimp``
+* The RP1's clocks: the three PLLs, which lock at once, and the clock
+  generators, as registers Linux's clock driver sets and reads back
+* The RP1's 54 GPIOs, 0 to 27 on the 40-pin header, with their pads'
+  pulls, overrides and edge and level interrupts; see `RP1 GPIO`_
+* The RP1's six PL011 UARTs, as the third to eighth serial ports: UART0,
+  on the header's GPIO 14 and 15, is the third. The firmware's tree has
+  them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
+* The RP1's seven I2C controllers, for master transfers without DMA; see
+  `RP1 I2C`_
+* The RP1's SPI masters, SPI0 to 3, 5, 6 and 8, without DMA; see `RP1 SPI`_
+* The RP1's ADC with its temperature sensor, its two PWMs, whose outputs do
+  not reach the pins, and its two SD hosts; see `RP1 ADC and PWM`_ and
+  `RP1 SD cards`_
+* The RP1's Ethernet MAC, a Cadence GEM, with the board's BCM54213PE PHY;
+  see `Ethernet`_
+* The RP1's two USB host controllers, DWC3s, each with a USB 3.0 port and a
+  USB 2.0 one; see `USB`_
 * 1, 2, 4, 8 or 16 GiB of RAM at physical address 0 (``-m``; default 2 GiB)
 
 Every other block of the BCM2712 memory map is an ``unimplemented-device``
@@ -132,9 +157,9 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1 south bridge
+* The RP1's other peripherals: the SPI slaves (SPI4 and 7), DMA, I2S, the PIO,
+  video and the mailbox to its own processors
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
-* The power LED, which RP1 drives
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
 * The system DMA controller, whose channels no modelled device uses
@@ -254,9 +279,135 @@ OS unless ``config.txt`` has ``pciex4_reset=0`` (or ``enable_rp1_uart=1``),
 when it leaves the link trained for code that uses RP1 without setting
 up PCIe. ``-machine raspi5b,pcie2-preinit=on`` starts PCIe2 that way:
 PERST# released, CPU ``0x1f_0000_0000`` onwards mapped to PCI address
-0, where the firmware puts RP1's peripherals, RAM at PCI
-``0x10_0000_0000`` and the root port forwarding to bus 1. Linux resets
-the root complex and starts over either way.
+0, RAM at PCI ``0x10_0000_0000``, the root port forwarding to bus 1, and
+the RP1 enabled with its peripherals at ``0x1f_0000_0000``, its shared
+SRAM at ``0x1f_0040_0000`` and its MSI-X tables at ``0x1f_0041_0000``.
+Linux resets the root complex and starts over either way.
+
+RP1 GPIO
+--------
+
+A pin of the RP1 is at the level the RP1 drives it to, else at the one
+given to it from outside, else at its pull's. The properties ``gpio0`` to
+``gpio53`` of ``/machine/rp1/gpio`` are the pins: each reads as the pin's
+level, and setting it to ``low``, ``high`` or ``open`` drives the pin or
+lets go of it, as a switch wired to the header would::
+
+    (qemu) qom-set /machine/rp1/gpio gpio17 low
+    (qemu) qom-get /machine/rp1/gpio gpio27
+    "high"
+
+Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
+``pinctrl``) and the SPI controllers' chip selects reach the pins. A UART's data goes to its serial port and
+not to its pins, whatever function they have. The board's power LED is on
+GPIO 44 and, as the ACT LED, shows its changes as trace events.
+
+RP1 I2C
+-------
+
+The controllers have the buses ``rp1-i2c0`` to ``rp1-i2c6`` for QEMU's I2C
+devices. The header's (GPIO 2 and 3) is ``rp1-i2c1``, which the firmware's
+tree has disabled until ``config.txt`` says ``dtparam=i2c_arm=on``. A 4 KiB
+EEPROM kept in a file, and a temperature sensor::
+
+    -drive if=none,id=eeprom,file=eeprom.img,format=raw
+    -device at24c-eeprom,bus=rp1-i2c1,address=0x50,rom-size=4096,drive=eeprom
+    -device tmp105,bus=rp1-i2c1,address=0x48
+
+As with the UARTs, a device is connected whatever functions the pins have.
+
+RP1 SPI
+-------
+
+The controllers have the buses ``rp1-spi0`` and so on for QEMU's SPI
+devices, whose ``cs=`` is the number of the chip select. On the header it is
+the level of the chip select's pin that selects a device, whether the
+controller drives the pin or, as Linux does, software:
+
+=======  ================================
+Bus      Pins of chip selects 0, 1, ...
+=======  ================================
+SPI0     GPIO 8, 7, 3, 2
+SPI1     GPIO 18, 17, 16
+SPI2     GPIO 0, 24
+SPI3     GPIO 4, 25
+SPI5     GPIO 12, 26
+=======  ================================
+
+The firmware's tree has SPI0 disabled until ``config.txt`` says
+``dtparam=spi=on``. A flash kept in a file of 1 MiB::
+
+    -drive if=none,id=flash,file=flash.img,format=raw
+    -device w25q80bl,bus=rp1-spi0,cs=0,drive=flash
+
+A frame takes no time. The controller ends a transfer, and deasserts its own
+chip select, when software reads the status register twice in a row, as it
+does to wait for the transfer's end; a real one does so as soon as the
+transmit FIFO is empty.
+
+RP1 ADC and PWM
+---------------
+
+The ADC measures what the monitor, or ``-global rp1-adc.<property>=``, sets:
+``temperature``, the RP1's in millidegrees Celsius, 25000 at the start, and
+the voltages of its four pins, ``input0`` to ``input3``, in millivolts up to
+the reference's 3300::
+
+    (qemu) qom-set /machine/rp1/adc temperature 60000
+
+Linux has them as the ``hwmon`` device ``rp1_adc``.
+
+The PWMs report how much of the time each output is high, in parts per
+million, as ``duty0`` to ``duty3``. The Pi 5's fan is channel 3 of PWM1,
+inverted: it runs at full speed when ``duty3`` is 0. Its node,
+``/cooling_fan``, is disabled in the firmware's tree. When it is enabled,
+Linux runs the fan by the SoC's temperature, and reads its speed as 0::
+
+    (qemu) qom-get /machine/rp1/pwm[1] duty3
+
+The counters do not run, so they raise no interrupts, and the duty cycle
+FIFO is always empty.
+
+RP1 SD cards
+------------
+
+The hosts have the buses ``rp1-sdio0``, on GPIO 22 to 27, and
+``rp1-sdio1``. A card on the first, with ``dtoverlay=sdio-pi5``::
+
+    -drive if=none,id=card,file=card.img,format=raw
+    -device sd-card,bus=rp1-sdio0,drive=card
+
+Ethernet
+--------
+
+The board's Ethernet port is the RP1's, and takes the first network
+interface configured with ``-nic`` or ``-net nic``, else QEMU's default,
+user networking. For example, with the guest's SSH port on port 2222 of the
+host::
+
+    -nic user,hostfwd=tcp::2222-:22
+
+Its address, which ``mac=`` sets, is also the one the firmware reports and
+puts in the device tree and on the command line. The MAC has no IEEE 1588
+time stamp unit, which Linux reports, and of the PHY only the registers
+IEEE 802.3 defines are modelled: the link is always 1 Gb/s, full duplex,
+without Energy Efficient Ethernet.
+
+USB
+---
+
+The RP1's controllers have the buses ``usb-bus.0`` and ``usb-bus.1``, for
+QEMU's USB devices. On each, port 1 takes a device of any speed and port 2
+one of USB 2.0. A keyboard, and a drive to boot the root file system from
+(``root=/dev/sda2 rootwait``)::
+
+    -device usb-kbd,bus=usb-bus.0
+    -drive if=none,id=stick,file=raspios.img,format=raw
+    -device usb-storage,bus=usb-bus.1,port=1,drive=stick
+
+Without ``bus=`` a device goes on either. Drivers have to write the high
+half of an event ring's ``ERSTBA`` before the low half, or both at once, as
+the hardware wants.
 
 Firmware property interface
 ---------------------------
@@ -462,6 +613,8 @@ firmware does before it starts the OS:
   default, for that supply;
 * the node ``ethernet0`` names gets the board's Ethernet address in
   ``local-mac-address``;
+* the RP1's SPI controllers lose their ``dmas``, since Linux's driver waits
+  for the RP1's DMA controller, which has no model, while they name it
 * nodes of devices that are not modelled yet get ``status = "disabled"``,
   as does the firmware's framebuffer, whose Linux driver takes a channel
   of the DMA controller, and CPU nodes of cores ``-smp`` leaves out
@@ -505,6 +658,20 @@ Linux on the built-in device tree, with the console on UART10::
 
   $ qemu-system-aarch64 -M raspi5b -m 4G -nographic -kernel Image \
       -append "console=ttyAMA10,115200"
+
+The built-in tree has the RP1 as mainline Linux describes it, for mainline's
+``misc/rp1`` driver (``CONFIG_MISC_RP1``). Raspberry Pi's own kernel boots on
+that tree too, but looks for the RP1 where the firmware's tree has it: for
+Ethernet, USB and the 40-pin header with that kernel, give it the firmware's.
+
+Mainline Linux with its root file system on a USB drive, a USB keyboard and
+the network::
+
+  $ qemu-system-aarch64 -M raspi5b -m 4G -nographic -kernel Image \
+      -drive if=none,id=usb,file=root.img,format=raw \
+      -device usb-storage,bus=usb-bus.1,drive=usb \
+      -device usb-kbd,bus=usb-bus.0 -nic user \
+      -append "console=ttyAMA10,115200 root=/dev/sda rootwait"
 
 Linux on the firmware's device tree::
 

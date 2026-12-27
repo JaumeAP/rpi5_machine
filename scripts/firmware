@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Build the firmware 'make check-firmware' boots on raspi5b, pinned: TF-A
-# and U-Boot from their release tags and commits, with the
-# aarch64-linux-gnu- cross compiler (CROSS_COMPILE overrides the prefix),
-# and downloads checked against their SHA-256: the community EDK2 port for
-# the Pi 5, and a Raspberry Pi OS kernel and device tree from a release of
-# the Raspberry Pi firmware repository. From the same release come the
-# overlays, which the rpi5-boot tests apply with dtmerge ('make build'
+# Build the firmware 'make check-firmware' boots on raspi5b, pinned: TF-A,
+# U-Boot and a mainline Linux kernel from their release tags and commits,
+# with the aarch64-linux-gnu- cross compiler (CROSS_COMPILE overrides the
+# prefix), and downloads checked against their SHA-256: the community EDK2
+# port for the Pi 5, and a Raspberry Pi OS kernel and device tree from a
+# release of the Raspberry Pi firmware repository. From the same release come
+# the overlays, which the rpi5-boot tests apply with dtmerge ('make build'
 # builds it from the rpi-utils submodule).
 #
 #   scripts/firmware DIR [OUTPUT...]
@@ -23,8 +23,10 @@
 #   edk2/bcm2712-rpi-5-b.dtb    the device tree the EDK2 release ships
 #   kernel_2712.img             the Raspberry Pi OS kernel for the Pi 5
 #   bcm2712-rpi-5-b.dtb         and its device tree
+#   linux/Image                 mainline Linux with the drivers the tests use
+#                               (tests/guest/linux/mainline.config)
 #   overlays/                   and the overlays, with their map and README
-#   modules/                    the kernel's igb and i2c-algo-bit modules
+#   modules/                    the kernel's modules that the tests load
 # An output is made again only when its pin changes (DIR/.pins records
 # what each was made from). DIR must be new, empty, or made by an earlier
 # run, which leaves the marker .check-firmware; 'make distclean' requires
@@ -40,6 +42,11 @@ UBOOT_URL=https://github.com/u-boot/u-boot.git
 UBOOT_TAG=v2026.10
 UBOOT_COMMIT=5508406582f6f7120dce0c4b3059819a41788db2
 
+# The release whose bindings check the built-in device tree (Makefile)
+LINUX_URL=https://github.com/torvalds/linux.git
+LINUX_TAG=v7.4
+LINUX_COMMIT=87b69755cfd30f028f8f8822a7f1ea88036f7d88
+
 EDK2_URL=https://github.com/worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip
 EDK2_SHA256=2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724
 
@@ -49,22 +56,35 @@ RPI_FIRMWARE_COMMIT=6f0881cba8bea8ec24956a5718714730e9936ec5
 RPI_FIRMWARE_URL=https://raw.githubusercontent.com/raspberrypi/firmware/$RPI_FIRMWARE_TAG/boot
 KERNEL_SHA256=6efbcb3e7ba6687424dda8ba44ba151d6c76533a74cf3e1437156c85f68e9975
 DTB_SHA256=a5165cb562035f479ea9f5a81cedf7b6596ea32a0598608c4dc3b77ada909c60
-# The kernel's modules for the Intel igb Ethernet driver, which the PCIe
-# test loads
+# The kernel's modules that the tests load, under drivers/: for PCIe, the
+# Intel igb Ethernet driver's, and for the RP1, those of its peripherals
 RPI_MODULES_URL=https://raw.githubusercontent.com/raspberrypi/firmware/$RPI_FIRMWARE_TAG/modules/6.18.50-v8-16k%2B/kernel/drivers
-IGB_SHA256=cbedf99c086598829f143987aaea985f58955fc3911edf9f01cc243e93f19a7c
-I2C_ALGO_BIT_SHA256=ee793aca106c27d542401714761ff56b0384f3e5aabd99b38438ef94f5bd6299
+RPI_MODULES=(
+    net/ethernet/intel/igb/igb.ko.xz:cbedf99c086598829f143987aaea985f58955fc3911edf9f01cc243e93f19a7c
+    hwmon/pwm-fan.ko.xz:86d8e63487cb22e3ee11b5011f1ad2b3ebc04b0ad339b054f18bc1b8988d64e1
+    hwmon/rp1-adc.ko.xz:2f89a3e83d966992f613cb2362bc9998d61d111a4aa2d930a4fdda94f34e95a9
+    i2c/algos/i2c-algo-bit.ko.xz:ee793aca106c27d542401714761ff56b0384f3e5aabd99b38438ef94f5bd6299
+    i2c/busses/i2c-designware-core.ko.xz:0736d815b747bd1c7c2ca31f1562b61abc54a3e768e6e36c02292b59bde1bf35
+    i2c/busses/i2c-designware-platform.ko.xz:ec237cd75ad13fb176e573fff1ab8c8b0675fa8633ebf7eed57c61e53a139bef
+    i2c/i2c-dev.ko.xz:b4f7b91a47632b7666df9eac04b9a61afd75b0c9d3c547b8d0b2f1c588f93add
+    mmc/host/sdhci-of-dwcmshc.ko.xz:2479ee4c7958f5b9b177352e9140ec5d4b81cde3c2db81b5821c88e17ede9f28
+    spi/spi-dw.ko.xz:91acdc21f820d37b0e9533e8f514beb929c366c0aa7cae811fc212321ad15f8d
+    spi/spi-dw-mmio.ko.xz:28fa44d5ffc5131aa034a600939d1c1fa3ea90672a8a13569bc245f29f70f621
+    spi/spidev.ko.xz:06dd4fe8cbfece7f66ff80b85c9cc217e7f170fd684f1fb2c5a0ee8fbafadea3
+)
 
 die() {
     echo "firmware: $*" >&2
     exit 1
 }
 
+linux_config=$(cd "$(dirname "$0")/.." && pwd -P)/tests/guest/linux/mainline.config
+
 [ $# -ge 1 ] || die "usage: scripts/firmware DIR [OUTPUT...]"
 dir=$1
 shift
 outputs=(bl31.bin u-boot.bin RPI_EFI.fd edk2/bcm2712-rpi-5-b.dtb
-         kernel_2712.img bcm2712-rpi-5-b.dtb overlays/ modules/)
+         kernel_2712.img bcm2712-rpi-5-b.dtb linux/Image overlays/ modules/)
 for output in "$@"; do
     case " ${outputs[*]} " in
         *" $output "*) ;;
@@ -159,6 +179,25 @@ if wanted u-boot.bin && ! made u-boot.bin "$pin"; then
     record u-boot.bin "$pin"
 fi
 
+# Mainline Linux, as small as its RP1 test allows. Its build needs bc.
+pin="linux $LINUX_TAG $LINUX_COMMIT $(sha256sum "$linux_config" | cut -d' ' -f1)"
+if wanted linux/Image && ! made linux/Image "$pin"; then
+    need_cross
+    checkout linux "$LINUX_URL" "$LINUX_TAG" "$LINUX_COMMIT"
+    make -C "$dir/src/linux" O="$dir/src/linux-build" ARCH=arm64 \
+        CROSS_COMPILE="$cross" KCONFIG_ALLCONFIG="$linux_config" allnoconfig
+    # Kconfig leaves out, without a word, what lacks a dependency
+    while read -r option; do
+        grep -qx "$option" "$dir/src/linux-build/.config" ||
+            die "Linux $LINUX_TAG does not take $option"
+    done < <(grep '^CONFIG_' "$linux_config")
+    make -C "$dir/src/linux" O="$dir/src/linux-build" -j"$jobs" ARCH=arm64 \
+        CROSS_COMPILE="$cross" Image
+    mkdir -p "$dir/linux"
+    cp "$dir/src/linux-build/arch/arm64/boot/Image" "$dir/linux/Image"
+    record linux/Image "$pin"
+fi
+
 # The EDK2 release: RPI_EFI.fd is the armstub its config.txt names, with
 # the device tree its config.txt places at 0x1f0000
 pin="edk2 $EDK2_URL $EDK2_SHA256"
@@ -185,8 +224,7 @@ for f in kernel_2712.img:$KERNEL_SHA256 bcm2712-rpi-5-b.dtb:$DTB_SHA256; do
     fi
 done
 
-for f in net/ethernet/intel/igb/igb.ko.xz:$IGB_SHA256 \
-         i2c/algos/i2c-algo-bit.ko.xz:$I2C_ALGO_BIT_SHA256; do
+for f in "${RPI_MODULES[@]}"; do
     path=${f%%:*}
     name=modules/${path##*/}
     pin="$RPI_MODULES_URL/$path ${f#*:}"

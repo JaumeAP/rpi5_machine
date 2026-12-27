@@ -34,7 +34,7 @@
     rng-seed = RANDOM
     kaslr-seed = RANDOM
     rpi-serial64 = "0123456789abcdef"
-    bootargs = "smsc95xx.macaddr=52:54:00:12:34:57 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200"
+    bootargs = "smsc95xx.macaddr=52:54:00:12:34:56 vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200"
     stdout-path = "serial10:115200n8"
 /chosen/power
     power_reset = <0x0>
@@ -49,6 +49,12 @@
     rsts = <0x1000>
     partition = <0x0>
     boot-mode = <0x3>
+/clock-50000000
+    phandle = <0x8025>
+    clock-frequency = <0x2faf080>
+    clock-output-names = "rp1-xosc"
+    #clock-cells = <0x0>
+    compatible = "fixed-clock"
 /sd-io-1v8-reg
     phandle = <0x8022>
     states = <0x1b7740 0x1 0x325aa0 0x0>
@@ -86,6 +92,10 @@
     linux,code = <0x74>
     label = "pwr_button"
 /aliases
+    spi0 = "/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40050000"
+    i2c1 = "/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40074000"
+    ethernet0 = "/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/ethernet@40100000"
+    serial0 = "/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40030000"
     mmc0 = "/soc@107c000000/mmc@fff000"
     console = "/soc@107c000000/serial@7d001000"
     serial10 = "/soc@107c000000/serial@7d001000"
@@ -457,7 +467,7 @@
     compatible = "brcm,bcm2712-pcie"
 /axi/pcie@1000120000
     phandle = <0x801b>
-    status = "disabled"
+    status = "okay"
     aspm-no-l0s
     brcm,vdm-qos-map = <0x8080809 0xa0a0b0b>
     dma-ranges = <0x2000000 0x0 0x0 0x1f 0x0 0x0 0x400000 0x43000000 0x10 0x0 0x0 0x0 0x10 0x0 0x3000000 0xff 0xfffff000 0x10 0x130000 0x0 0x1000>
@@ -479,6 +489,315 @@
     device_type = "pci"
     reg = <0x10 0x120000 0x0 0x9310>
     compatible = "brcm,bcm2712-pcie"
+/axi/pcie@1000120000/pci@0,0
+    #size-cells = <0x2>
+    #address-cells = <0x3>
+    device_type = "pci"
+    bus-range = <0x0 0x1>
+    ranges
+    reg = <0x0 0x0 0x0 0x0 0x0>
+/axi/pcie@1000120000/pci@0,0/dev@0,0
+    #size-cells = <0x2>
+    #address-cells = <0x3>
+    #interrupt-cells = <0x2>
+    interrupt-controller
+    ranges = <0x1 0x0 0x0 0x82010000 0x0 0x0 0x0 0x400000>
+    reg = <0x10000 0x0 0x0 0x0 0x0>
+    compatible = "pci1de4,1"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1
+    #size-cells = <0x2>
+    #address-cells = <0x2>
+    dma-ranges = <0x10 0x0 0x43000000 0x10 0x0 0x10 0x0>
+    ranges = <0x0 0x40000000 0x1 0x0 0x0 0x0 0x400000>
+    compatible = "simple-bus"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/clocks@40018000
+    phandle = <0x8026>
+    assigned-clock-rates = <0x3b9aca00 0xbebc200 0x7735940 0xbebc200>
+    assigned-clocks = <0x8026 0x0 0x8026 0x3 0x8026 0x9 0x8026 0xc>
+    clocks = <0x8025>
+    #clock-cells = <0x1>
+    reg = <0x0 0x40018000 0x0 0x10038>
+    compatible = "raspberrypi,rp1-clocks"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40030000
+    pinctrl-names = "default"
+    pinctrl-0 = <0x802b>
+    status = "okay"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x19 0x4>
+    reg = <0x0 0x40030000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40034000
+    status = "disabled"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x2a 0x4>
+    reg = <0x0 0x40034000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40038000
+    status = "disabled"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x2b 0x4>
+    reg = <0x0 0x40038000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@4003c000
+    status = "disabled"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x2c 0x4>
+    reg = <0x0 0x4003c000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40040000
+    status = "disabled"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x2d 0x4>
+    reg = <0x0 0x40040000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/serial@40044000
+    status = "disabled"
+    clock-names = "uartclk", "apb_pclk"
+    clocks = <0x8026 0xf 0x8026 0xc>
+    interrupts = <0x2e 0x4>
+    reg = <0x0 0x40044000 0x0 0x1000>
+    compatible = "arm,pl011", "arm,primecell"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@4004c000
+    status = "disabled"
+    num-cs = <0x2>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x38 0x4>
+    reg = <0x0 0x4004c000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40050000
+    cs-gpios = <0x8027 0x8 0x1 0x8027 0x7 0x1>
+    pinctrl-names = "default"
+    pinctrl-0 = <0x8029>
+    status = "okay"
+    num-cs = <0x2>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x13 0x4>
+    reg = <0x0 0x40050000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40054000
+    status = "disabled"
+    num-cs = <0x3>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x14 0x4>
+    reg = <0x0 0x40054000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40058000
+    status = "disabled"
+    num-cs = <0x2>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x15 0x4>
+    reg = <0x0 0x40058000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@4005c000
+    status = "disabled"
+    num-cs = <0x2>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x16 0x4>
+    reg = <0x0 0x4005c000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40064000
+    status = "disabled"
+    num-cs = <0x2>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x18 0x4>
+    reg = <0x0 0x40064000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/spi@40068000
+    status = "disabled"
+    num-cs = <0x3>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    clock-names = "ssi_clk"
+    clocks = <0x8026 0xc>
+    interrupts = <0x36 0x4>
+    reg = <0x0 0x40068000 0x0 0x130>
+    compatible = "snps,dw-apb-ssi"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40070000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0x7 0x4>
+    reg = <0x0 0x40070000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40074000
+    pinctrl-names = "default"
+    pinctrl-0 = <0x802a>
+    status = "okay"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0x8 0x4>
+    reg = <0x0 0x40074000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40078000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0x9 0x4>
+    reg = <0x0 0x40078000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@4007c000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0xa 0x4>
+    reg = <0x0 0x4007c000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40080000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0xb 0x4>
+    reg = <0x0 0x40080000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40084000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0xc 0x4>
+    reg = <0x0 0x40084000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/i2c@40088000
+    status = "disabled"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    i2c-scl-falling-time-ns = <0x64>
+    i2c-scl-rising-time-ns = <0x41>
+    clocks = <0x8026 0xc>
+    interrupts = <0xd 0x4>
+    reg = <0x0 0x40088000 0x0 0x1000>
+    compatible = "snps,designware-i2c"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pwm@40098000
+    status = "disabled"
+    #pwm-cells = <0x3>
+    assigned-clock-rates = <0x2faf080>
+    assigned-clocks = <0x8026 0x11>
+    clocks = <0x8026 0x11>
+    reg = <0x0 0x40098000 0x0 0x100>
+    compatible = "raspberrypi,rp1-pwm"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pwm@4009c000
+    status = "disabled"
+    #pwm-cells = <0x3>
+    assigned-clock-rates = <0x2faf080>
+    assigned-clocks = <0x8026 0x12>
+    clocks = <0x8026 0x12>
+    reg = <0x0 0x4009c000 0x0 0x100>
+    compatible = "raspberrypi,rp1-pwm"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pinctrl@400d0000
+    phandle = <0x8027>
+    interrupts = <0x0 0x4 0x1 0x4 0x2 0x4>
+    #interrupt-cells = <0x2>
+    interrupt-controller
+    #gpio-cells = <0x2>
+    gpio-controller
+    reg = <0x0 0x400d0000 0x0 0xc000 0x0 0x400e0000 0x0 0xc000 0x0 0x400f0000 0x0 0xc000>
+    compatible = "raspberrypi,rp1-gpio"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pinctrl@400d0000/uart0-default-state
+    phandle = <0x802b>
+    bias-pull-up
+    groups = "uart0"
+    function = "uart0"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pinctrl@400d0000/i2c1-default-state
+    phandle = <0x802a>
+    bias-pull-up
+    groups = "i2c1_0"
+    function = "i2c1"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pinctrl@400d0000/spi0-default-state
+    phandle = <0x8029>
+    groups = "spi0"
+    function = "spi0"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/pinctrl@400d0000/vbus1-default-state
+    phandle = <0x8028>
+    groups = "vbus1"
+    function = "vbus1"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/ethernet@40100000
+    phy-handle = <0x8024>
+    phy-mode = "rgmii-id"
+    status = "okay"
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+    local-mac-address = [52 54 00 12 34 56]
+    assigned-clock-rates = <0x2faf080 0x7735940>
+    assigned-clocks = <0x8026 0x1d 0x8026 0x10>
+    clock-names = "pclk", "hclk", "tx_clk", "tsu_clk"
+    clocks = <0x8026 0xc 0x8026 0xc 0x8026 0x10 0x8026 0x1d>
+    interrupts = <0x6 0x4>
+    reg = <0x0 0x40100000 0x0 0x4000>
+    compatible = "raspberrypi,rp1-gem"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/ethernet@40100000/mdio
+    reset-delay-us = <0x1388>
+    reset-gpios = <0x8027 0x20 0x1>
+    #size-cells = <0x0>
+    #address-cells = <0x1>
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/ethernet@40100000/mdio/ethernet-phy@1
+    phandle = <0x8024>
+    reg = <0x1>
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/usb@40200000
+    pinctrl-names = "default"
+    pinctrl-0 = <0x8028>
+    status = "okay"
+    snps,tx-thr-num-pkt = [02]
+    snps,tx-max-burst = [08]
+    snps,parkmode-disable-ss-quirk
+    snps,parkmode-disable-hs-quirk
+    snps,dis_rxdet_inp3_quirk
+    usb3-lpm-capable
+    dr_mode = "host"
+    interrupts = <0x1f 0x1>
+    reg = <0x0 0x40200000 0x0 0x100000>
+    compatible = "snps,dwc3"
+/axi/pcie@1000120000/pci@0,0/dev@0,0/pci-ep-bus@1/usb@40300000
+    status = "okay"
+    snps,tx-thr-num-pkt = [02]
+    snps,tx-max-burst = [08]
+    snps,parkmode-disable-ss-quirk
+    snps,parkmode-disable-hs-quirk
+    snps,dis_rxdet_inp3_quirk
+    usb3-lpm-capable
+    dr_mode = "host"
+    interrupts = <0x24 0x1>
+    reg = <0x0 0x40300000 0x0 0x100000>
+    compatible = "snps,dwc3"
 /axi/msi-controller@1000130000
     phandle = <0x801a>
     brcm,msi-offset = <0x0>

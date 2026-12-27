@@ -125,8 +125,9 @@ rebases cleanly onto new releases:
 | Kconfig resolves the machine's devices in a QEMU whose only board is `raspi5b` (configure only) | `tests/configs/raspi5b-only.mak` | `make check-minimal` |
 | The device tree the guest gets: each firmware change, the built-in tree against a checked-in dump (`raspi5b-builtin-tree.txt`), and what each boot gets across resets and migration | `tests/smoke/test_dtb.py` | `make check-smoke` |
 | Built-in device tree against the Linux bindings (dt-schema) | `tests/smoke/test_dt_schema.py` | `make check-dt` |
-| Real firmware with `-bios`: TF-A's `rpi5` BL31 running the bare-metal guests; Linux through TF-A and through U-Boot; the EDK2 port to its shell; the changes to the firmware's own tree (`raspi5b-firmware-fixups.txt`). Pinned and built or fetched by `scripts/firmware` | `tests/smoke/test_firmware.py` | `make check-firmware` |
+| Real firmware with `-bios`: TF-A's `rpi5` BL31 running the bare-metal guests; Linux through TF-A and through U-Boot; the EDK2 port to its shell; the PCIe and RP1 tests, the latter with Raspberry Pi OS's kernel on the firmware's tree and mainline Linux on the built-in one; the changes to the firmware's own tree (`raspi5b-firmware-fixups.txt`). Pinned and built or fetched by `scripts/firmware` | `tests/smoke/test_firmware.py` | `make check-firmware` |
 | `scripts/rpi5-boot`: its overlays and parameters (applied by `dtmerge`), `config.txt` code, partition tables, QEMU's runs and the reboot loop; with the firmware, a Raspberry Pi OS-style first boot | `tests/smoke/test_rpi5_boot.py` | `make check-smoke`, the firmware part by `make check-firmware` |
+| Random accesses to the RP1's peripherals, and random data for their DMA, with ASan and UBSan; what a failure finds is fixed with a qtest that has it | `generic-fuzz-raspi5b-*` in QEMU's `tests/qtest/fuzz/generic_fuzz_configs.h` | `make fuzz` |
 | Linux / firmware boots in QEMU's own test runner | `overlay/tests/functional/aarch64/` (planned, WS9.3) | QEMU functional test runner |
 
 Each new device lands with a qtest for its registers and reset values. The
