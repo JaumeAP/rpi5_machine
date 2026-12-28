@@ -46,6 +46,7 @@
 #define NWSTATUS_IDLE           BIT(2)
 #define DMACFG                  0x010
 #define DMACFG_RX_BUF(size)     ((size) / 64 << 16)
+#define DMACFG_TX_SUM           BIT(11)
 #define DMACFG_RX_EXT           BIT(28)
 #define DMACFG_TX_EXT           BIT(29)
 #define DMACFG_ADDR_64          BIT(30)
@@ -97,6 +98,7 @@
 #define TX_USED                 BIT(31)
 #define TX_WRAP                 BIT(30)
 #define TX_TS_VALID             BIT(23)
+#define TX_NO_CRC               BIT(16)
 #define TX_LAST                 BIT(15)
 #define RX_TS_VALID             BIT(2)
 #define RX_WRAP                 BIT(1)
@@ -224,15 +226,21 @@ static void ring_setup(PTPTest *t)
     gem_writel(t, NWCTRL, NWCTRL_RX | NWCTRL_TX | NWCTRL_MDIO);
 }
 
-static void transmit(PTPTest *t, const uint8_t *frame, size_t len)
+static void transmit_as(PTPTest *t, const uint8_t *frame, size_t len,
+                        uint32_t flags)
 {
     qtest_memwrite(t->qts, TX_BUF, frame, len);
     qtest_memset(t->qts, TX_DESC, 0, DESC_SIZE);
     qtest_writel(t->qts, TX_DESC, TX_BUF);
     qtest_writel(t->qts, TX_DESC + 8, PCI_RAM >> 32);
-    qtest_writel(t->qts, TX_DESC + 4, TX_WRAP | TX_LAST | len);
+    qtest_writel(t->qts, TX_DESC + 4, TX_WRAP | TX_LAST | flags | len);
     gem_writel(t, NWCTRL, gem_readl(t, NWCTRL) | NWCTRL_TX_START);
     g_assert_true(qtest_readl(t->qts, TX_DESC + 4) & TX_USED);
+}
+
+static void transmit(PTPTest *t, const uint8_t *frame, size_t len)
+{
+    transmit_as(t, frame, len, 0);
 }
 
 /* What came out of the cable, past the frames QEMU announces a NIC with */
@@ -1039,6 +1047,32 @@ static void test_phy_receive(void)
 }
 
 /*
+ * Linux pads short frames and computes their FCS: the four bytes are not for
+ * whoever gets the frame, and the MAC computes no checksum in one of these
+ */
+static void test_fcs(void)
+{
+    uint8_t frame[256], got[256];
+    size_t len;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    len = ptp_message(frame, UDP4_HDR, SYNC, 2, 1);
+    stw_be_p(frame + UDP4_HDR - 2, 0x1234);
+    memset(frame + len, 0xff, 4);
+    gem_writel(&t, DMACFG, gem_readl(&t, DMACFG) | DMACFG_TX_SUM);
+
+    transmit_as(&t, frame, len + 4, TX_NO_CRC);
+    g_assert_cmpuint(peer_recv(&t, got, sizeof(got)), ==, len);
+    g_assert_cmpmem(got, len, frame, len);
+
+    transmit(&t, frame, len);
+    g_assert_cmpuint(peer_recv(&t, got, sizeof(got)), ==, len);
+    g_assert_cmphex(lduw_be_p(got + UDP4_HDR - 2), !=, 0x1234);
+    ptp_test_quit(&t);
+}
+
+/*
  * The clocks go on in another QEMU, a train of pulses too, and the time
  * stamps that nobody has read are there
  */
@@ -1234,6 +1268,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-ptp/tsu/frequency", test_tsu_frequency);
     qtest_add_func("/rp1-ptp/tsu/interrupts", test_tsu_interrupts);
     qtest_add_func("/rp1-ptp/tsu/frames", test_tsu_frames);
+    qtest_add_func("/rp1-ptp/fcs", test_fcs);
     qtest_add_func("/rp1-ptp/moving", test_moving);
     qtest_add_func("/rp1-ptp/master", test_master);
     qtest_add_func("/rp1-ptp/recorder-ask", test_recorder_ask);
