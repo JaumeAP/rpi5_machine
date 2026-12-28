@@ -440,6 +440,19 @@ static void test_tsu_interrupts(void)
     gem_writel(&t, IDR, ISR_SECOND);
     qtest_clock_step(t.qts, SECOND);
     g_assert_cmphex(gem_readl(&t, ISR), ==, 0);
+
+    /* Back past 0, to the last of 2^48 seconds, and on to 0 */
+    tsu_start(&t, 0, 0);
+    gem_writel(&t, TSU_ADJUST, TSU_ADJUST_SUBTRACT | 1000);
+    g_assert_cmphex(gem_readl(&t, TSU_SEC_HI), ==, 0xffff);
+    g_assert_cmphex(gem_readl(&t, TSU_SEC), ==, 0xffffffff);
+    gem_writel(&t, IER, ISR_SECOND);
+    qtest_clock_step(t.qts, 1020);
+    g_assert_cmphex(gem_readl(&t, ISR), ==, ISR_SECOND);
+    g_assert_cmpuint(tsu_time(&t), <, 40);
+    qtest_clock_step(t.qts, SECOND);
+    g_assert_cmphex(gem_readl(&t, ISR), ==, ISR_SECOND);
+    g_assert_cmphex(gem_readl(&t, TSU_SEC), ==, 1);
     ptp_test_quit(&t);
 }
 

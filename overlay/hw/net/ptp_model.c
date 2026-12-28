@@ -19,6 +19,13 @@
 
 #define PPT_ONE                 1000000000000ULL
 
+/*
+ * A clock is set to seconds of this many bits, as IEEE 1588 has them. From
+ * there it counts on, so that later is always more: whoever reads it takes
+ * the bits there are.
+ */
+#define PTP_SEC_BITS            48
+
 /* @a * @b / @c, which must fit in 64 bits */
 static uint64_t ptp_muldiv(uint64_t a, uint64_t b, uint64_t c)
 {
@@ -115,6 +122,7 @@ void ptp_clock_set_increment(PTPClock *c, int64_t now, uint64_t inc)
 
 void ptp_clock_set_time(PTPClock *c, int64_t now, PTPTime time)
 {
+    time.sec = extract64(time.sec, 0, PTP_SEC_BITS);
     ptp_clock_next(c, now)->time = time;
 }
 
@@ -131,7 +139,7 @@ void ptp_clock_step(PTPClock *c, int64_t now, int64_t ns)
         left -= NANOSECONDS_PER_SECOND;
         sec++;
     }
-    t->sec += sec;
+    t->sec = extract64(t->sec + sec, 0, PTP_SEC_BITS);
     t->ns = left;
 }
 
