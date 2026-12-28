@@ -50,6 +50,7 @@ and M6 (fuzzing, save and restore, record/replay, both steppings) are done.
 | The HDMI ports' DDC I2C controllers, with a monitor's EDID on HDMI0's bus | done |
 | The board's power button, which `system_powerdown` presses, and its ACT LED, whose changes are trace events | done |
 | SD hosts (SDIO1 with the SD card slot, SDIO2) with SDMA and ADMA2: `-drive if=sd` inserts a card, which the monitor can change and eject at run time, with the slot's card-detect line on GIO AON 5 | done |
+| The Raspberry Pi 4's SD host in QEMU's own `raspi4b`: `-drive if=sd` with ADMA2 and SDR50, registers that take 32-bit accesses only and lose a write that comes too soon, and the firmware's GPIO expander, which switches the slot | done |
 | System reset (PSCI, watchdog, monitor) and power-off | done |
 | Firmware boot contract: EL2 entry, PSCI over SMC (`secure=off`); guest-owned EL3 (`secure=on`) | done |
 | Firmware loaded with `-bios` (`secure=on`) the way the Pi's firmware loads it: TF-A's `rpi5` BL31 runs the bare-metal suite on its own PSCI and boots Linux, directly or through U-Boot; the EDK2 port draws its boot menu on the firmware's framebuffer and reaches the UEFI shell | done |
@@ -78,6 +79,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/arm/raspi5b.c              Raspberry Pi 5 Model B board
   include/hw/arm/bcm2712.h
   tests/functional/aarch64/test_raspi5b.py
+  tests/qtest/bcm2711-emmc2-test.c
   tests/qtest/raspi5b-test.c
   tests/qtest/rp1-test.c
   docs/system/arm/raspi5b.rst
@@ -87,6 +89,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/gpio/brcmstb_gpio.c        Broadcom GPIO controller
   hw/gpio/brcmstb_pinctrl.c     Broadcom pin controller
   hw/i2c/brcmstb_i2c.c          Broadcom BSC I2C controller
+  hw/sd/bcm2711_emmc2.c         BCM2711 SD host controller (raspi4b)
   hw/sd/bcm2712_sdhci.c         BCM2712 SD host controller
   hw/misc/bcm2712_property.c    Raspberry Pi 5 firmware property interface
   hw/misc/rp1.c                 RP1 south bridge

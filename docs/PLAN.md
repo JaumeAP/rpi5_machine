@@ -731,8 +731,8 @@ drain, both soft resets, system reset and `-seed`; the bare-metal suite
 draws 1 KiB (`rng/draw`) and runs Linux's recovery sequence
 (`rng/soft-reset`), and `reset/system-reset` hashes the RNG. Linux
 registers the hwrng and seeds the CRNG from it ("crng init done" follows
-at once). Wiring it into `raspi4b` is out of scope: this repository
-models the Pi 5 only.
+at once). Wiring it into `raspi4b` is out of scope: of the Pi 4, this
+repository models the SD host only (WS5.4).
 
 `brcm,bcm2711-rng200` at `0x10_7d20_8000`, from Linux `iproc-rng200.c`:
 `RNG_CTRL` `0x00` (bit 0 `RBGEN` enable, mask `0x1fff`), `RNG_SOFT_RESET`
@@ -1641,6 +1641,37 @@ node disabled (WS2.3c).
 The bootloader EEPROM behind `spi10` lets `rpi-eeprom-update` run. Only
 worth it if users ask.
 
+#### WS5.4 The Raspberry Pi 4's SD host (done)
+*Delivered:* QEMU's own `raspi4b` gains the card slot a driver written for
+the Pi 5 has to cope with next. A new model, `bcm2711-emmc2`
+(`hw/sd/bcm2711_emmc2.c`), wraps QEMU's `sysbus-sdhci` at `0xfe34_0000`
+(SPI 126) in place of the plain one there, which had no DMA and no card. It
+has the capabilities a Pi 4's Linux logs (`0x45ee6432`, `0x0000a525`: ADMA2
+with 32-bit addresses, 100 MHz, SDR50 but not SDR104) and the two limits
+Linux's `sdhci-iproc.c` works around. Its registers take accesses of 32 bits
+only; others fault. And a write to a register within two cycles of the
+card's clock of the one before is lost, always, where the silicon may lose
+it, with a guest error. Clock Control is left out of that: Linux writes it
+three times in a row when it changes a fast clock, which the first version
+of the model did not let it do. `-drive if=sd` now goes into EMMC2's slot,
+where the board has it, not on the bus that the GPIO's functions switch
+between the two older hosts. The firmware's property channel answers
+`GET/SET_GPIO_STATE` and `GET/SET_GPIO_CONFIG` for the Pi 4's GPIO expander,
+whose lines 6 and 4 switch the card's supply and its signals to 1.8 V. The
+machine changes `emmc2bus`'s `dma-ranges` in the guest's tree as the
+firmware does for the C0 stepping, without which Linux's DMA would go to
+`0xc000_0000`. Patches 0057 to 0059.
+
+A qtest of its own, `bcm2711-emmc2-test`, covers the capabilities, the
+refused widths, the lost write at four clocks, ADMA2 reads, the interrupt,
+the expander and its reset, and a UHS-I card's way to SDR50 and back.
+Debian's Linux 6.12.117 finds the card, brings it to SDR50 at 100 MHz and
+1.8 V through the expander, reads what the image holds and writes to it,
+without a lost write (by hand).
+
+**Done when:** a qtest reads a block with ADMA2 from `-drive if=sd` and
+loses a write that comes too soon; Linux uses the card.
+
 ### WS6: PCIe
 
 The BCM2712 has three Broadcom STB PCIe root complexes (not DesignWare),
@@ -2400,6 +2431,7 @@ Raspberry Pi OS's kernel mounts its root from the SD card.
 | Unmodelled DT nodes are disabled, not deleted | keeps phandles valid |
 | Hardware validation is a parallel track, never a gate | a Pi 5 may not be available; drivers and documentation suffice to make progress, hardware raises confidence later |
 | Firmware behaviour is measured and reproduced, never emulated | the VideoCore firmware is closed; a host-side boot helper (WS3.5) and DT fix-ups (WS3.1) cover what an OS observes |
+| QEMU's `raspi4b` gets the limits of the BCM2711's SD host (WS5.4) | the drivers tested here are to run on a Pi 4 as well, and are only tested if the model refuses what the silicon refuses; the rest of `raspi4b` stays as QEMU has it |
 | TCG only | KVM on a Pi 5 host would need a different GIC and timer story; out of scope |
 
 Serial port map (`-serial` order), fixed now so it never changes:
@@ -2476,3 +2508,5 @@ pin them check the model against itself, not against silicon.
 | P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P37 | the D0 stepping's PCIe root ports: revision `0x30`, which `lspci` shows on some Pi 5 and CM5 boards and `0x21` on others, taken to be the D0s' and the C1s'; everything else in them is a C1's | `overlay/hw/arm/bcm2712.c` | `overlay/tests/qtest/raspi5b-test.c` | WS0.4 |
+| P38 | the BCM2711's EMMC2: its capabilities, which are from the log of one Pi 4, what it does with an access of 8 or 16 bits, and which writes it loses | `overlay/hw/sd/bcm2711_emmc2.c` | `overlay/tests/qtest/bcm2711-emmc2-test.c` | WS5.4 |
+| P39 | the size the Pi 4's firmware writes to `emmc2bus`'s `dma-ranges` for the C0 stepping | `patches/0059-*` (`hw/arm/raspi4b.c`) | — | WS5.4 |

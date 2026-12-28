@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 00:33:47 +0000
+Subject: [PATCH] hw/arm/raspi4b: Put the SD card on EMMC2 with its limits
+
+The Raspberry Pi 4's card slot is on EMMC2. The machine had a plain SDHCI
+without DMA there, and put -drive if=sd on the bus that the GPIO's
+functions switch between the two older hosts, where the board has no slot.
+
+Use the BCM2711's own host, which takes accesses of 32 bits only and loses
+a write that comes too soon, put the card on it, and wire the card's supply
+and the voltage of its signals to the firmware's GPIO expander. The C0
+stepping, which the machine's board revision has, reaches memory at the
+CPUs' addresses: change emmc2bus's dma-ranges as the firmware does. Linux
+then uses ADMA2 and brings a card with uhs-i to SDR50.
+---
+ MAINTAINERS                          |  1 +
+ docs/system/arm/raspi.rst            | 13 +++++++++
+ hw/arm/Kconfig                       |  1 +
+ hw/arm/bcm2838_peripherals.c         | 22 +++++++--------
+ hw/arm/raspi4b.c                     | 40 ++++++++++++++++++++++++++++
+ hw/sd/Kconfig                        |  4 +++
+ hw/sd/meson.build                    |  1 +
+ hw/sd/trace-events                   |  3 +++
+ include/hw/arm/bcm2838_peripherals.h |  4 +--
+ tests/qtest/meson.build              |  2 +-
+ 10 files changed, 77 insertions(+), 14 deletions(-)
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 0b52295..b616844 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -1049,6 +1049,7 @@ F: docs/system/arm/raspi.rst
+ F: docs/system/arm/raspi5b.rst
+ F: tests/functional/arm/test_raspi2.py
+ F: tests/functional/aarch64/test_raspi*.py
++F: tests/qtest/bcm2711-emmc2-test.c
+ F: tests/qtest/raspi5b-test.c
+ 
+ Real View
+diff --git a/docs/system/arm/raspi.rst b/docs/system/arm/raspi.rst
+index a8fc37e..5e58a2a 100644
+--- a/docs/system/arm/raspi.rst
++++ b/docs/system/arm/raspi.rst
+@@ -36,6 +36,8 @@ Implemented devices
+  * VideoCore firmware (property)
+  * Peripheral SPI controller (SPI)
+  * Broadcom Serial Controller (I2C)
++ * SD card slot on the EMMC2 host, for ``-drive if=sd`` (raspi4b)
++ * GPIO expander of the VideoCore firmware (raspi4b)
+  * PCIe Root Complex (raspi4b)
+  * GENET Ethernet Controller (raspi4b)
+ 
+@@ -45,3 +47,14 @@ Missing devices
+  * Pulse Width Modulation (PWM)
+  * PCIe MSI/MSI-X interrupt delivery (raspi4b) -- INTx works; a PCIe
+    device that only signals via MSI/MSI-X needs ``msi=off,msix=off``
++
++SD card of the raspi4b
++----------------------
++
++The Raspberry Pi 4's card slot is on EMMC2, at ``0xfe340000``, and so is a
++card given with ``-drive if=sd``. As on the board, the host takes accesses of
++32 bits only and may lose a write that follows another to the same register
++too soon; the model always loses it and logs it with ``-d guest_errors``. The
++firmware's GPIO expander switches the card's supply (line 6) and its signals
++to 1.8 V (line 4), through the mailbox. ``-global sd-card.uhs-i=on`` gives a
++card above 2 GiB the UHS-I modes, of which the host has SDR50.
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index 4cc8d83..9662d7b 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -349,6 +349,7 @@ config RASPI
+     select PL011 # UART
+     select SDHCI
+     select USB_DWC2
++    select BCM2711_EMMC2
+     select BCM2835_AUX
+     select BCM2835_CPRMAN
+     select BCM2835_DMA
+diff --git a/hw/arm/bcm2838_peripherals.c b/hw/arm/bcm2838_peripherals.c
+index e512a8a..4c1fece 100644
+--- a/hw/arm/bcm2838_peripherals.c
++++ b/hw/arm/bcm2838_peripherals.c
+@@ -23,9 +23,6 @@
+ /* Lower peripheral base address on the VC (GPU) system bus */
+ #define BCM2838_VC_PERI_LOW_BASE 0x7c000000
+ 
+-/* Capabilities for SD controller: no DMA, high-speed, default clocks etc. */
+-#define BCM2835_SDHC_CAPAREG 0x52134b4
+-
+ static void bcm2838_peripherals_init(Object *obj)
+ {
+     BCM2838PeripheralState *s = BCM2838_PERIPHERALS(obj);
+@@ -38,7 +35,7 @@ static void bcm2838_peripherals_init(Object *obj)
+     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->peri_low_mr);
+ 
+     /* Extended Mass Media Controller 2 */
+-    object_initialize_child(obj, "emmc2", &s->emmc2, TYPE_SYSBUS_SDHCI);
++    object_initialize_child(obj, "emmc2", &s->emmc2, TYPE_BCM2711_EMMC2);
+ 
+     /* Random Number Generator */
+     object_initialize_child(obj, "rng200", &s->rng200, TYPE_BCM2838_RNG200);
+@@ -54,6 +51,10 @@ static void bcm2838_peripherals_init(Object *obj)
+     object_initialize_child(obj, "genet", &s->genet, TYPE_BCM2838_GENET);
+     qemu_configure_nic_device(DEVICE(&s->genet), true, NULL);
+ 
++    /* The firmware's GPIO expander, which switches the SD card slot */
++    object_property_set_bool(OBJECT(&s_base->property), "gpio-expander", true,
++                             &error_abort);
++
+     /* GPIO */
+     object_initialize_child(obj, "gpio", &s->gpio, TYPE_BCM2838_GPIO);
+ 
+@@ -123,12 +124,6 @@ static void bcm2838_peripherals_realize(DeviceState *dev, Error **errp)
+     memory_region_add_subregion(&s->peri_low_mr, 0x15D2000, thermal_mr);
+ 
+     /* Extended Mass Media Controller 2 */
+-    object_property_set_uint(OBJECT(&s->emmc2), "sd-spec-version", 3,
+-                             &error_abort);
+-    object_property_set_uint(OBJECT(&s->emmc2), "capareg",
+-                             BCM2835_SDHC_CAPAREG, &error_abort);
+-    object_property_set_bool(OBJECT(&s->emmc2), "pending-insert-quirk", true,
+-                             &error_abort);
+     if (!sysbus_realize(SYS_BUS_DEVICE(&s->emmc2), errp)) {
+         return;
+     }
+@@ -264,7 +259,12 @@ static void bcm2838_peripherals_realize(DeviceState *dev, Error **errp)
+         &s_base->peri_mr, GPIO_OFFSET,
+         sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->gpio), 0));
+ 
+-    object_property_add_alias(OBJECT(s), "sd-bus", OBJECT(&s->gpio), "sd-bus");
++    /*
++     * The SD card slot is on EMMC2, which has its own pins: the GPIO's
++     * functions choose between the other two hosts, for GPIO 48 to 53
++     */
++    object_property_add_alias(OBJECT(s), "sd-bus", OBJECT(&s->emmc2.sdhci),
++                              "sd-bus");
+ 
+     /* BCM2838 RPiVid ASB must be mapped to prevent kernel crash */
+     create_unimp(s_base, &s->asb, "bcm2838-asb", BRDG_OFFSET, 0x24);
+diff --git a/hw/arm/raspi4b.c b/hw/arm/raspi4b.c
+index 600dfe6..f62f587 100644
+--- a/hw/arm/raspi4b.c
++++ b/hw/arm/raspi4b.c
+@@ -57,10 +57,29 @@ static void raspi_add_memory_node(void *fdt, hwaddr mem_base, hwaddr mem_len)
+     g_free(nodename);
+ }
+ 
++/*
++ * EMMC2 of the C0 stepping, which a board of revision 1.5 has, reaches
++ * memory at the addresses the CPUs use. Linux's tree describes the older
++ * steppings, where the first GiB is at 0xc0000000, and has the firmware
++ * change it (bcm2711.dtsi, "emmc2bus").
++ * Unverified (PLAN.md P39): the size the firmware writes.
++ */
++static void raspi4_modify_emmc2bus(void *fdt)
++{
++    static const char path[] = "/emmc2bus";
++
++    if (fdt_path_offset(fdt, path) >= 0) {
++        qemu_fdt_setprop_cells(fdt, path, "dma-ranges", 0, 0, 0, 0,
++                               0xfc000000);
++    }
++}
++
+ static void raspi4_modify_dtb(const struct arm_boot_info *info, void *fdt)
+ {
+     uint64_t ram_size;
+ 
++    raspi4_modify_emmc2bus(fdt);
++
+     ram_size = board_ram_size(info->board_id);
+ 
+     if (ram_size > UPPER_RAM_BASE) {
+@@ -68,6 +87,26 @@ static void raspi4_modify_dtb(const struct arm_boot_info *info, void *fdt)
+     }
+ }
+ 
++/*
++ * The firmware's GPIO expander switches the supply of the card in the
++ * slot and its signals to 1.8 V, which a card with "uhs-i" set heeds
++ */
++static void raspi4b_wire_sd_slot(BCM2838State *soc)
++{
++    BCMSocPeripheralBaseState *ps =
++        BCM_SOC_PERIPHERALS_BASE(&soc->peripherals);
++    DeviceState *property = DEVICE(&ps->property);
++    BusState *bus = qdev_get_child_bus(DEVICE(soc), "sd-bus");
++    BusChild *kid = QTAILQ_FIRST(&bus->children);
++    DeviceState *card = kid->child;
++
++    qdev_connect_gpio_out_named(property, "expgpio", RASPI4_EXPGPIO_SD_PWR_ON,
++                                qdev_get_gpio_in_named(card, "supply", 0));
++    qdev_connect_gpio_out_named(property, "expgpio",
++                                RASPI4_EXPGPIO_VDD_SD_IO_SEL,
++                                qdev_get_gpio_in_named(card, "signal-1v8", 0));
++}
++
+ static void raspi4b_machine_init(MachineState *machine)
+ {
+     Raspi4bMachineState *s = RASPI4B_MACHINE(machine);
+@@ -82,6 +121,7 @@ static void raspi4b_machine_init(MachineState *machine)
+                             board_soc_type(mc->board_rev));
+ 
+     raspi_base_machine_init(machine, &soc->parent_obj);
++    raspi4b_wire_sd_slot(soc);
+ }
+ 
+ static void raspi4b_machine_class_init(ObjectClass *oc, const void *data)
+diff --git a/hw/sd/Kconfig b/hw/sd/Kconfig
+index 017e513..9649b70 100644
+--- a/hw/sd/Kconfig
++++ b/hw/sd/Kconfig
+@@ -32,6 +32,10 @@ config BCM2835_SDHOST
+     bool
+     select SD
+ 
++config BCM2711_EMMC2
++    bool
++    select SDHCI
++
+ config BCM2712_SDHCI
+     bool
+     select SDHCI
+diff --git a/hw/sd/meson.build b/hw/sd/meson.build
+index 388011c..b1e1f70 100644
+--- a/hw/sd/meson.build
++++ b/hw/sd/meson.build
+@@ -6,6 +6,7 @@ system_ss.add(when: 'CONFIG_SSI_SD', if_true: files('ssi-sd.c'))
+ 
+ system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_mmc.c'))
+ system_ss.add(when: 'CONFIG_BCM2835_SDHOST', if_true: files('bcm2835_sdhost.c'))
++system_ss.add(when: 'CONFIG_BCM2711_EMMC2', if_true: files('bcm2711_emmc2.c'))
+ system_ss.add(when: 'CONFIG_BCM2712_SDHCI', if_true: files('bcm2712_sdhci.c'))
+ system_ss.add(when: 'CONFIG_ASPEED_SOC', if_true: files('aspeed_sdhci.c'))
+ system_ss.add(when: 'CONFIG_ALLWINNER_H3', if_true: files('allwinner-sdhost.c'))
+diff --git a/hw/sd/trace-events b/hw/sd/trace-events
+index b618fe8..3090ba4 100644
+--- a/hw/sd/trace-events
++++ b/hw/sd/trace-events
+@@ -74,6 +74,9 @@ pl181_fifo_pop(uint32_t data) "FIFO pop 0x%08" PRIx32
+ pl181_fifo_transfer_complete(void) "FIFO transfer complete"
+ pl181_data_engine_idle(void) "data engine idle"
+ 
++# bcm2711_emmc2.c
++bcm2711_emmc2_lost(uint64_t offset, uint64_t value) "offset 0x%02" PRIx64 " value 0x%08" PRIx64
++
+ # bcm2712_sdhci.c
+ bcm2712_sdhci_cfg_read(const char *id, uint64_t offset, uint32_t value) "%s: offset 0x%03" PRIx64 " value 0x%08" PRIx32
+ bcm2712_sdhci_cfg_write(const char *id, uint64_t offset, uint64_t value) "%s: offset 0x%03" PRIx64 " value 0x%08" PRIx64
+diff --git a/include/hw/arm/bcm2838_peripherals.h b/include/hw/arm/bcm2838_peripherals.h
+index bb18842..44ac260 100644
+--- a/include/hw/arm/bcm2838_peripherals.h
++++ b/include/hw/arm/bcm2838_peripherals.h
+@@ -14,7 +14,7 @@
+ #include "hw/misc/bcm2838_thermal.h"
+ #include "hw/arm/bcm2838_pcie.h"
+ #include "hw/net/bcm2838_genet.h"
+-#include "hw/sd/sdhci.h"
++#include "hw/sd/bcm2711_emmc2.h"
+ #include "hw/gpio/bcm2838_gpio.h"
+ 
+ /* SPI */
+@@ -77,7 +77,7 @@ struct BCM2838PeripheralState {
+ 
+     BCM2838Rng200State rng200;
+     Bcm2838ThermalState thermal;
+-    SDHCIState emmc2;
++    BCM2711EMMC2State emmc2;
+     MemoryRegion pcie_mmio_alias;
+     BCM2838PcieHostState pcie_host;
+     BCM2838GenetState genet;
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 314df37..8319344 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -290,7 +290,7 @@ qtests_aarch64 = \
+   (config_all_devices.has_key('CONFIG_XLNX_VERSAL') ? ['xlnx-canfd-test', 'xlnx-versal-trng-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
+   (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
+-    ['bcm2838-genet-test'] : []) + \
++    ['bcm2711-emmc2-test', 'bcm2838-genet-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test'] : []) +  \
+   (config_all_accel.has_key('CONFIG_TCG') and                                            \
+    config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
