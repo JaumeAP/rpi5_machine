@@ -16,6 +16,7 @@
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "move-machine.h"
 #include "qobject/qdict.h"
 
 #define PI5                     "-machine raspi5b,pcie2-preinit=on -m 1G"
@@ -81,6 +82,7 @@
 #define TXBDCTRL                0x4cc
 #define RXBDCTRL                0x4d0
 #define BDCTRL_TS_PTP_EVENT     (1 << 4)
+#define BDCTRL_TS_PTP           (2 << 4)
 #define BDCTRL_TS_ALL           (3 << 4)
 #define RBQPH                   0x4d4
 
@@ -105,6 +107,7 @@
 #define DELAY_REQ               1
 #define PDELAY_REQ              2
 #define PDELAY_RESP             3
+#define FOLLOW_UP               8
 #define PTP_LEN                 54      /* of a Pdelay_Req or Pdelay_Resp */
 #define L2_HDR                  14
 #define UDP4_HDR                (14 + 20 + 8)
@@ -370,6 +373,9 @@ static void test_tsu_clock(void)
     g_assert_cmpuint(tsu_time(&t), ==, t0 + 2520);
     gem_writel(&t, TSU_ADJUST, TSU_ADJUST_SUBTRACT | 3000);
     g_assert_cmpuint(tsu_time(&t), ==, t0 - 480);
+    /* Over the end of the second */
+    gem_writel(&t, TSU_ADJUST, 999999999);
+    g_assert_cmpuint(tsu_time(&t), ==, t0 - 480 + 999999999);
     ptp_test_quit(&t);
 }
 
@@ -487,6 +493,15 @@ static void test_tsu_frames(void)
     g_assert_cmphex(gem_readl(&t, ISR), ==, ISR_PDELAY_REQ_RX);
     g_assert_cmpuint(gem_readl(&t, TSU_PEER_RX + 4), ==, 5000);
     g_assert_cmpuint(gem_readl(&t, TSU_EVENT_RX + 4), ==, 4000);
+
+    /* A general message is no event, but it is PTP */
+    len = ptp_message(frame, L2_HDR, FOLLOW_UP, 2, 3);
+    desc = peer_send(&t, frame, len);
+    g_assert_false(qtest_readl(t.qts, desc) & RX_TS_VALID);
+    gem_writel(&t, RXBDCTRL, BDCTRL_TS_PTP);
+    desc = peer_send(&t, frame, len);
+    g_assert_true(qtest_readl(t.qts, desc) & RX_TS_VALID);
+    gem_writel(&t, RXBDCTRL, BDCTRL_TS_PTP_EVENT);
 
     /* To a unicast address, only the one it is given */
     ptp_message(frame, UDP4_HDR, SYNC, 2, 4);
@@ -932,9 +947,20 @@ static void test_phy_transmit(void)
     g_assert_cmpmem(got + UDP6_HDR + 44, PTP_LEN - 44,
                     frame + UDP6_HDR + 44, PTP_LEN - 44);
 
-    /* Without the slice, nothing */
+    /* The store has room for eight; what comes then has none */
     tx_timestamp(&t, SYNC, 8);
+    for (int i = 0; i < 10; i++) {
+        transmit(&t, frame, ptp_message(frame, L2_HDR, SYNC, 2, 20 + i));
+        peer_recv(&t, got, sizeof(got));
+    }
+    for (int i = 0; i < 8; i++) {
+        tx_timestamp(&t, SYNC, 20 + i);
+    }
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* Without the slice, nothing */
     exp_write(&t, SLICE_CTRL, 0);
+    len = ptp_message(frame, UDP6_HDR, SYNC, 2, 8);
     transmit(&t, frame, len);
     peer_recv(&t, got, sizeof(got));
     g_assert_cmpmem(got, len, frame, len);
@@ -1009,6 +1035,62 @@ static void test_phy_receive(void)
     stw_be_p(frame + 12, 0x88b5);
     g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len);
     g_assert_cmpmem(got, len, frame, len);
+    ptp_test_quit(&t);
+}
+
+/*
+ * The clocks go on in another QEMU, a train of pulses too, and the time
+ * stamps that nobody has read are there
+ */
+static void test_moving(void)
+{
+    uint8_t frame[256], got[256];
+    int64_t phy_start, tsu_begin, edge, sent, now;
+    uint64_t time;
+    PTPTest src, t;
+
+    cm5_init(&src, "");
+    phy_start = phy_settime(&src, 6000, NCO_FREQ_MDIO_SEL);
+    tsu_begin = time_now(&src);
+    tsu_start(&src, 600, 0);
+    exp_write(&src, SYNC_IN_DIVIDER, 1);
+    exp_write(&src, TIME_SYNC, 1);
+    exp_write(&src, TX_TS_CAPTURE, 1);
+    exp_write(&src, SLICE_CTRL, BIT(0));
+    perout_load(&src, 6000 * SECOND + 20 * MILLISECOND, 10, MILLISECOND / 8, 2,
+                0);
+    sent = time_now(&src);
+    transmit(&src, frame, ptp_message(frame, L2_HDR, SYNC, 2, 77));
+    peer_recv(&src, got, sizeof(got));
+    /* An edge from outside, ahead of the train */
+    exp_write(&src, NSE_CTRL, NSE_MODE_CPU | 2 | NSE_SYNC_IN1 | NSE_CAPTURE);
+    edge = pulse(&src);
+    exp_write(&src, NSE_CTRL, NSE_MODE_CPU | 2);
+    now = time_now(&src);
+    g_assert_cmpint(now, <, phy_start + 20 * MILLISECOND);
+
+    ptp_test_init(&t, CM5, "-incoming defer");
+    move_machine(src.qts, t.qts, now);
+    ptp_test_quit(&src);
+
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, INTR_HEARTBEAT | INTR_TX);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     6000 * SECOND + (edge + 32 - phy_start) / 8 * 8);
+    g_assert_cmpuint(tx_timestamp(&t, SYNC, 77), ==,
+                     6000 * SECOND + (sent - phy_start) / 8 * 8);
+    now = time_now(&t);
+    g_assert_cmpuint(tsu_time(&t), ==,
+                     600 * SECOND + (now - tsu_begin) / 20 * 20);
+
+    exp_write(&t, NSE_CTRL, NSE_MODE_CPU | 2 | NSE_SYNC_IN1 | NSE_CAPTURE);
+    now = time_now(&t);
+    qtest_clock_step(t.qts, phy_start + 31 * MILLISECOND + 500000 - now);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     6000 * SECOND + 31 * MILLISECOND + 40);
+
+    /* Last, as it takes the train's mode away */
+    now = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 6000 * SECOND + (now - phy_start) / 8 * 8);
     ptp_test_quit(&t);
 }
 
@@ -1152,6 +1234,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-ptp/tsu/frequency", test_tsu_frequency);
     qtest_add_func("/rp1-ptp/tsu/interrupts", test_tsu_interrupts);
     qtest_add_func("/rp1-ptp/tsu/frames", test_tsu_frames);
+    qtest_add_func("/rp1-ptp/moving", test_moving);
     qtest_add_func("/rp1-ptp/master", test_master);
     qtest_add_func("/rp1-ptp/recorder-ask", test_recorder_ask);
 

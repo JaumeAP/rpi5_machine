@@ -14,6 +14,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "libqtest.h"
+#include "move-machine.h"
 #include "qobject/qdict.h"
 
 #define MACHINE         "-machine raspi5b,pcie2-preinit=on -m 1G "
@@ -662,7 +663,96 @@ static void test_exec(void)
                     FLAG_TXOVER);
     g_assert_cmpint(pio16(&t, SM_DRAIN_TX, sm), ==, 0);
     g_assert_cmphex(fifo_state(&t, sm, true), ==, 1 << 16);
+
+    /* PUSH: a ninth is lost without BLOCK, and waits for room with it */
+    for (int i = 0; i < 9; i++) {
+        g_assert_cmpint(pio16(&t, SM_EXEC, sm, SET_(X, i), 0), ==, 0);
+        g_assert_cmpint(pio16(&t, SM_EXEC, sm, MOV(ISR, X), 0), ==, 0);
+        g_assert_cmpint(pio16(&t, SM_EXEC, sm, PUSH_NOBLOCK, 2), ==, 0);
+    }
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, SET_(X, 9), 0), ==, 0);
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, MOV(ISR, X), 0), ==, 0);
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, PUSH, 2), ==, -11);
+    for (int i = 0; i < 8; i++) {
+        g_assert_cmpuint(get(&t, sm), ==, i);
+    }
+    g_assert_cmpuint(get(&t, sm), ==, 9);
+    g_assert_cmphex(fifo_state(&t, sm, false), ==, 1 << 16);
+
+    /* WAIT 1 IRQ takes the flag it has waited for */
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, IRQ_SET(5), 2), ==, 0);
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, WAIT_IRQ(1, 5), 2), ==, 0);
+    g_assert_cmpint(pio16(&t, SM_EXEC, sm, WAIT_IRQ(1, 5), 2), ==, -11);
     g_array_unref(pio_test_quit(&t));
+}
+
+/* Six pins from 27 on: that, four without a place on the header, and 0 */
+static void test_round(void)
+{
+    static const uint16_t program[] = { PULL, OUT(PINS, 6), JMP(2) };
+    g_autoptr(GArray) edges = NULL;
+    g_autoptr(GArray) up = NULL;
+    g_autoptr(GArray) last = NULL;
+    PIOTest t;
+    int sm;
+
+    pio_test_init(&t, "");
+    sm = setup(&t, program, ARRAY_SIZE(program), (Config) {
+        .clkdiv = DIV(1, 0),
+        .shiftctrl = OUT_RIGHT,
+        .pinctrl = OUT_PINS(27, 6),
+    });
+    setup_pins(&t, sm, 27, 1, true);
+    setup_pins(&t, sm, 0, 1, true);
+    enable(&t, sm, true);
+    g_assert_cmpint(put(&t, sm, BIT(5), true), ==, 0);
+    qtest_clock_step(t.qts, MILLISECOND);
+
+    edges = pio_test_quit(&t);
+    up = times_of(edges, 0, 1);
+    last = times_of(edges, 27, 1);
+    g_assert_cmpint(up->len, ==, 1);
+    g_assert_cmpint(last->len, ==, 0);
+}
+
+/*
+ * A state machine in the middle of a wait of 5 ms goes on in another QEMU,
+ * with what is in its registers and FIFOs. A recorder cannot move.
+ */
+static void test_moving(void)
+{
+    static const uint16_t program[] = {
+        PULL, MOV(X, OSR), JMP_X_DEC(2), PULL, MOV(ISR, OSR), PUSH,
+    };
+    PIOTest t = { .qts = qtest_init(MACHINE), .record = NULL };
+    uint32_t feature = 'P' << 24 | 'I' << 16 | 'O' << 8 | ' ';
+    uint32_t reply[2];
+    QTestState *dst;
+    int64_t now;
+    int sm;
+
+    qtest_clock_step(t.qts, MILLISECOND);
+    g_assert_cmpint(request(&t, 2, &feature, 4, reply, sizeof(reply)), ==, 8);
+    t.base = reply[0];
+    sm = setup(&t, program, ARRAY_SIZE(program), (Config) {
+        .clkdiv = DIV(1, 0),
+    });
+    g_assert_cmpint(put(&t, sm, 1000000, true), ==, 0);
+    g_assert_cmpint(put(&t, sm, 0x12345678, true), ==, 0);
+    enable(&t, sm, true);
+    now = qtest_clock_step(t.qts, 2 * MILLISECOND);
+
+    dst = qtest_init(MACHINE "-incoming defer");
+    move_machine(t.qts, dst, now);
+    qtest_quit(t.qts);
+    t.qts = dst;
+
+    g_assert_cmpint(pio16(&t, SM_IS_CLAIMED, BIT(sm)), ==, 1);
+    qtest_clock_step(t.qts, 2900000);
+    g_assert_cmphex(fifo_state(&t, sm, false), ==, 1 << 16);
+    qtest_clock_step(t.qts, 100000);
+    g_assert_cmphex(get(&t, sm), ==, 0x12345678);
+    qtest_quit(t.qts);
 }
 
 /* A program that interrupts the host and waits for it */
@@ -779,6 +869,8 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-pio/shift-out", test_shift_out);
     qtest_add_func("/rp1-pio/input", test_input);
     qtest_add_func("/rp1-pio/exec", test_exec);
+    qtest_add_func("/rp1-pio/round", test_round);
+    qtest_add_func("/rp1-pio/moving", test_moving);
     qtest_add_func("/rp1-pio/irq", test_irq);
     qtest_add_func("/rp1-pio/two", test_two);
     qtest_add_func("/rp1-pio/flags-wait", test_flags_wait);

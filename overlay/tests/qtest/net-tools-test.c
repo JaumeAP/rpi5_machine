@@ -271,6 +271,38 @@ static void test_impair_jitter(void)
                       3125);
 }
 
+/* Even when it is more than what is between two frames, 7.8 ms */
+static void test_impair_order(void)
+{
+    g_autoptr(GArray) all = impaired("delay=50000000,jitter=10000000");
+
+    g_assert_cmpuint(all->len, >, MANY - 20);
+    for (int i = 0; i < all->len; i++) {
+        g_assert_cmpuint(message(all, i)->sequence, ==, i);
+    }
+}
+
+/*
+ * One frame under way for 100 ms, 12.8 times what is between two Syncs: the
+ * 13th after one is the next to pass, unless an Announce came before it
+ */
+static void test_impair_limit(void)
+{
+    g_autoptr(GArray) all = impaired("delay=100000000,limit=1");
+    int next = 0;
+
+    for (int i = 1; i < all->len; i++) {
+        int gap = message(all, i)->sequence - message(all, i - 1)->sequence;
+
+        g_assert_cmpint(gap, >=, 13);
+        g_assert_cmpint(gap, <=, 26);
+        next += gap == 13;
+    }
+    /* An Announce comes every 2 s, and at most one gap is longer for it */
+    g_assert_cmpint(next, >=, all->len - 1 - 51);
+    g_assert_cmpint(all->len, >, MANY / 13 - 52);
+}
+
 /* All may change at any time, and what happened is counted */
 static void test_impair_control(void)
 {
@@ -314,6 +346,8 @@ int main(int argc, char **argv)
     qtest_add_func("/net-tools/impair/duplicate", test_impair_duplicate);
     qtest_add_func("/net-tools/impair/reorder", test_impair_reorder);
     qtest_add_func("/net-tools/impair/jitter", test_impair_jitter);
+    qtest_add_func("/net-tools/impair/order", test_impair_order);
+    qtest_add_func("/net-tools/impair/limit", test_impair_limit);
     qtest_add_func("/net-tools/impair/control", test_impair_control);
     return g_test_run();
 }
