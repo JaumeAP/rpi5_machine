@@ -145,18 +145,26 @@ static void test_sync_out(void)
     assert_edge(edges, 2, SECOND + 100000, "SYNC_OUT", 0);
 }
 
-/* A clock 1 ppm fast has each second 1000 ns early, as many times over */
+/* A clock that is e too fast shows n seconds after n / (1 + e) of them */
 static void test_frequency(void)
 {
-    g_autoptr(GArray) edges = record(PI5,
-        "-device pulse-source,pin=GPIO4,error-ppt=1000000", "GPIO4",
-        101 * SECOND);
-    g_autoptr(GArray) times = rises(edges);
+    /* 1 ppm; and 1000, for which 1 - e would be 1 us off after a second */
+    const int64_t ppts[] = { 1000000, 1000000000, -1000000000 };
 
-    g_assert_cmpuint(times->len, ==, 101);
-    for (int i = 0; i < times->len; i++) {
-        g_assert_cmpint(g_array_index(times, int64_t, i), ==,
-                        SECOND + i * SECOND - i * 1000LL);
+    for (int n = 0; n < ARRAY_SIZE(ppts); n++) {
+        g_autofree char *args = g_strdup_printf(
+            "-device pulse-source,pin=GPIO4,error-ppt=%" PRId64, ppts[n]);
+        g_autoptr(GArray) edges = record(PI5, args, "GPIO4",
+                                         101 * SECOND + 500 * MILLISECOND);
+        g_autoptr(GArray) times = rises(edges);
+
+        g_assert_cmpuint(times->len, ==, 101);
+        for (int i = 0; i < times->len; i++) {
+            double after = i * 1e9 / (1 + ppts[n] * 1e-12);
+
+            g_assert_cmpfloat(fabs(g_array_index(times, int64_t, i) - SECOND -
+                                   after), <, 1);
+        }
     }
 }
 
@@ -194,9 +202,9 @@ static void set_source(QTestState *qts, const char *property, int64_t value)
 
 /*
  * The clock goes on while the pulses are off, at the frequency it has: 1000
- * ppm fast, each period makes the next pulse 1000 ns earlier. At 100.5 ms the
- * next is number 101, and the period after it is under way, so those from 102
- * on, at the nominal frequency again, are all 102 us early.
+ * ppm fast, each period makes the next pulse 999.001 ns earlier. At 100.5 ms
+ * the next is number 101, and the period after it is under way, so those from
+ * 102 on, at the nominal frequency again, are all 101898 ns early.
  */
 static void test_off(void)
 {
@@ -222,7 +230,7 @@ static void test_off(void)
     g_assert_cmpuint(edges->len, ==, 1 + 2 * 3);
     assert_edge(edges, 1, SECOND, "GPIO4", 1);
     for (int i = 0; i < 2; i++) {
-        int64_t rise = SECOND + (201 + i) * MILLISECOND - 102000;
+        int64_t rise = SECOND + (201 + i) * MILLISECOND - 101898;
 
         assert_edge(edges, 3 + 2 * i, rise, "GPIO4", 1);
         assert_edge(edges, 4 + 2 * i, rise + 100000, "GPIO4", 0);

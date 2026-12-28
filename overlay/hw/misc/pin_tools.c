@@ -133,6 +133,14 @@ struct PulseSourceState {
     uint64_t sent;
 };
 
+/* A clock that is e too fast is ahead by e / (1 + e) of each true period */
+static double pulse_source_gain(PulseSourceState *s)
+{
+    double error = (s->error_ppt + s->walk) * 1e-12;
+
+    return s->period * error / (1 + error);
+}
+
 /* Work out the next pulse; each takes the same numbers, used or not */
 static void pulse_source_next(PulseSourceState *s)
 {
@@ -145,7 +153,7 @@ static void pulse_source_next(PulseSourceState *s)
 
     s->walk += wander * s->wander_ppt *
                sqrt((double)s->period / NANOSECONDS_PER_SECOND);
-    s->phase += s->period * (s->error_ppt + s->walk) * 1e-12;
+    s->phase += pulse_source_gain(s);
     s->count++;
 }
 
@@ -182,8 +190,7 @@ static void pulse_source_catch_up(PulseSourceState *s)
         uint64_t past = (now - s->rise) / s->period;
 
         s->count += past;
-        s->phase += (double)past * s->period * (s->error_ppt + s->walk) *
-                    1e-12;
+        s->phase += past * pulse_source_gain(s);
     }
     while (s->rise < now) {
         pulse_source_next(s);
