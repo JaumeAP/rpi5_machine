@@ -657,6 +657,29 @@ class MachineTest(unittest.TestCase):
         self.wait_for_qemu()
         lab.kill(self.pi)
 
+    def test_clone_fails(self):
+        """It leaves no half a card that looks like one"""
+        def fail(_source, dest):
+            Path(dest).write_bytes(b"ca")
+            raise OSError(28, "No space left on device")
+        new = lab.Pi(self.tmp / "new")
+        with mock.patch.object(lab, "copy_image", fail), \
+             self.assertRaises(OSError):
+            lab.clone(self.pi, new)
+        self.assertEqual(list(new.path.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS's cp shares blocks")
+    def test_shared_copy(self):
+        """Whatever other cp is first in PATH"""
+        other = self.tmp / "cp"
+        other.write_text("#!/bin/sh\nexit 1\n")
+        other.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=str(self.tmp)), \
+             mock.patch.object(lab.shutil, "copyfile",
+                               side_effect=AssertionError):
+            lab.copy_image(self.pi.card, self.tmp / "copy")
+        self.assertEqual((self.tmp / "copy").read_bytes(), b"card")
+
     def test_speed(self):
         """"status" says the speed that was last set"""
         state = {"pid": 1, "port": 1, "mode": "fast", "accel": "hvf",

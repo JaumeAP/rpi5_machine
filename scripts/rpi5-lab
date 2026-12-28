@@ -329,8 +329,10 @@ def end_group(group):
 def copy_image(source, dest):
     """A copy that shares its blocks with the source where the file system
     can do that"""
-    options = ["-c"] if sys.platform == "darwin" else ["--reflink=auto"]
-    if subprocess.run(["cp", *options, source, dest], check=False,
+    # Not the cp of PATH, which may be GNU's on a Mac, too
+    command = ["/bin/cp", "-c"] if sys.platform == "darwin" else \
+        ["cp", "--reflink=auto"]
+    if subprocess.run([*command, source, dest], check=False,
                       stderr=subprocess.DEVNULL).returncode:
         shutil.copyfile(source, dest)
 
@@ -396,7 +398,12 @@ def clone(pi, new):
     if new.card.exists():
         raise LabError(f"{new.path} already has a Pi; remove it first")
     new.path.mkdir(parents=True, exist_ok=True)
-    copy_image(pi.card, new.card)
+    partial = new.path / "card.new"
+    try:
+        copy_image(pi.card, partial)
+        partial.rename(new.card)
+    finally:
+        partial.unlink(missing_ok=True)
     for name in ("key", "key.pub", "known_hosts"):
         if (pi.path / name).exists():
             shutil.copy2(pi.path / name, new.path / name)
