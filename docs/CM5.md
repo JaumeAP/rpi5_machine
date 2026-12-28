@@ -59,8 +59,8 @@ The exit code of `run` and `test` is the command's, or one of these:
 | Exit code | |
 | --- | --- |
 | 123 | a power cut of the test ended the command, and it was not run again |
-| 124 | it did not end in time, and was ended |
-| 125 | an error of `rpi5-lab`: a wrong option or scenario, a missing file or tool, a machine that did not come up, a `setup` that failed. Also a test whose command passed, but not at the speed asked for |
+| 124 | it did not end in time, and was ended; or a power cut of the test was still to come |
+| 125 | an error of `rpi5-lab`: a wrong option or scenario, a missing file or tool, a machine that did not come up or that ended by itself, a `setup` that failed. Also a test whose command passed, but not at the speed asked for |
 | 130 | interrupted, with Ctrl-C |
 
 The guest has two network interfaces: `eth0`, the board's, whose cable goes
@@ -161,10 +161,13 @@ files = ["/home/pi/result.txt"]
 ```
 
 The file is checked before the machine is switched on. An event has one action:
-two at one time are two events. Events go by the guest's clock on a CM5, and by the host's on the plain Pi 5 and
-after a power cut. An event comes when `rpi5-lab` gets to it, some hundredths of a
-second late; `result.json` has when it did. After a power cut, recordings go to
-files of their own (`pins-2.txt`), as the machine's time starts again.
+two at one time are two events. Events go by the guest's clock on a CM5, and by
+the host's on the plain Pi 5 and after a power cut. The time that the machine is
+off and boots again counts neither for them nor for the timeout. An event comes
+when `rpi5-lab` gets to it, some hundredths of a second late; `result.json` has
+when it did. Those after the command's end do not come, but for a power cut. After
+one, recordings go to files of their own (`pins-2.txt`), as the machine's time
+starts again.
 
 | File | What is in it |
 | --- | --- |
@@ -177,9 +180,10 @@ files of their own (`pins-2.txt`), as the machine's time starts again.
 
 A file of `[collect]` that is not there, a recorder that could not write and a
 machine that did not shut down do not change the exit code: they are in `errors`.
-A speed limit does, as the program ran at another speed than was asked: it held if
-no more than 1 % of the periods were too slow or stalled
-([speed/README.md](../speed/README.md)).
+So are the events that did not happen. A speed limit does, as the program ran at
+another speed than was asked. It is judged by the time of the command alone: it held
+if no more than 1 % of the periods were too slow and no more than 1 % stalled, and no
+more than 2 % of any one second were either ([speed/README.md](../speed/README.md)).
 
 ## 4. Instruments
 
