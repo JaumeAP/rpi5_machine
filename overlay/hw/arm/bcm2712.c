@@ -27,6 +27,7 @@
 #include "qobject/qlist.h"
 #include "system/address-spaces.h"
 #include "system/device_tree.h"
+#include "system/hw_accel.h"
 #include "system/system.h"
 #include <libfdt.h>
 
@@ -274,13 +275,21 @@ static void bcm2712_create_catchall(BCM2712Device dev)
                             BCM2712_CATCHALL_PRIORITY);
 }
 
+/*
+ * With hardware acceleration the guest runs on the host's own cores: their
+ * ID registers and the frequency of their counter are the host's, and they
+ * start in EL1, as neither EL2 nor EL3 is there.
+ */
 static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
 {
+    bool accelerated = hvf_enabled() || kvm_enabled();
+
     for (unsigned i = 0; i < s->num_cpus; i++) {
         Object *cpu;
 
         object_initialize_child(OBJECT(s), "cpu[*]", &s->cpu[i],
-                                ARM_CPU_TYPE_NAME("cortex-a76"));
+                                accelerated ? TYPE_ARM_HOST_CPU
+                                            : ARM_CPU_TYPE_NAME("cortex-a76"));
         cpu = OBJECT(&s->cpu[i]);
 
         /*
@@ -292,13 +301,15 @@ static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
         object_property_set_uint(cpu, "mp-affinity", i << ARM_AFF1_SHIFT,
                                  &error_abort);
         object_property_set_bool(cpu, "mpidr-mt", true, &error_abort);
-        object_property_set_uint(cpu, "cntfrq", BCM2712_CNTFRQ_HZ,
-                                 &error_abort);
-        /*
-         * Without EL3 the guest starts in EL2, as it does when the VideoCore
-         * firmware hands over through its resident TF-A BL31.
-         */
-        object_property_set_bool(cpu, "has_el3", s->has_el3, &error_abort);
+        if (!accelerated) {
+            object_property_set_uint(cpu, "cntfrq", BCM2712_CNTFRQ_HZ,
+                                     &error_abort);
+            /*
+             * Without EL3 the guest starts in EL2, as it does when the
+             * VideoCore firmware hands over through its resident TF-A BL31.
+             */
+            object_property_set_bool(cpu, "has_el3", s->has_el3, &error_abort);
+        }
 
         if (!qdev_realize(DEVICE(cpu), NULL, errp)) {
             return false;

@@ -53,6 +53,7 @@
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/device_tree.h"
+#include "system/hw_accel.h"
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
@@ -1600,6 +1601,17 @@ static void raspi5b_machine_init(MachineState *machine)
         error_report("Raspberry Pi 5 boards have 1, 2, 4, 8 or 16 GiB of RAM");
         exit(EXIT_FAILURE);
     }
+    if (hvf_enabled() || kvm_enabled()) {
+        if (s->secure) {
+            error_report("secure=on needs EL3, which hardware acceleration "
+                         "does not offer; use -accel tcg");
+            exit(EXIT_FAILURE);
+        }
+        warn_report("with hardware acceleration the CPUs are the host's and "
+                    "time is real time: the PTP clocks, the pins and the "
+                    "speed of anything are not those of the board. Use "
+                    "-accel tcg for them");
+    }
     if (machine->firmware && !s->secure) {
         error_report("-bios loads firmware that runs at EL3; "
                      "use -M raspi5b,secure=on");
@@ -1921,10 +1933,31 @@ static void raspi_cm5_machine_class_init(ObjectClass *oc, const void *data)
         "Raspberry Pi Compute Module 5 Lite on its IO Board (BCM2712)";
 }
 
+/* The end of PCIe2's window is the highest address the machine decodes */
+static int raspi5b_physical_address_range(MachineState *machine,
+                                          int default_bits, int max_bits)
+{
+    const BCM2712MemMapEntry *top = &bcm2712_memmap[BCM2712_PCIE2_MEM];
+    int bits = 64 - clz64(top->base + top->size - 1);
+
+    if (bits <= default_bits) {
+        return default_bits;
+    }
+    if (bits > max_bits) {
+        error_report("the machine has %d-bit physical addresses, and this "
+                     "host's hypervisor offers %d; use -accel tcg", bits,
+                     max_bits);
+        return -1;
+    }
+    return max_bits;
+}
+
 static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
 {
+    /* The host's stands for the Cortex-A76 with hardware acceleration */
     static const char *const valid_cpu_types[] = {
         ARM_CPU_TYPE_NAME("cortex-a76"),
+        ARM_CPU_TYPE_NAME("host"),
         NULL
     };
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1933,6 +1966,7 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
     mc->init = raspi5b_machine_init;
     mc->default_cpu_type = valid_cpu_types[0];
     mc->valid_cpu_types = valid_cpu_types;
+    mc->get_physical_address_range = raspi5b_physical_address_range;
     mc->min_cpus = 1;
     mc->max_cpus = BCM2712_NUM_CPUS;
     mc->default_cpus = BCM2712_NUM_CPUS;
