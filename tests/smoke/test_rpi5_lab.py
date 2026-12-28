@@ -236,6 +236,11 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(lab.cable_netdev("host"), "user,id=cable")
         self.assertEqual(lab.cable_netdev("dgram,remote.type=unix"),
                          "dgram,id=cable,remote.type=unix")
+        self.assertIn("nic,netdev=cable",
+                      lab.qemu_arguments(self.arguments(), 1, None))
+        self.assertIn("nic,netdev=cable,macaddr=02:00:00:00:00:01",
+                      lab.qemu_arguments(self.arguments(
+                          "--mac", "02:00:00:00:00:01"), 1, None))
 
     def test_property(self):
         path = lab.Pi.property_path

@@ -44,7 +44,7 @@ setup = [
     "sudo nmcli -w 20 con add type ethernet ifname eth0 con-name cable connection.autoconnect-priority 100 ipv4.method manual ipv4.addresses 192.0.2.50/24 ipv6.method disabled",
     "sudo nmcli -w 20 con up cable",
 ]
-command = "sudo timeout -s INT 90 /usr/sbin/ptp4l -f ptp-client.conf -i eth0"
+command = "sudo timeout --preserve-status -s INT 90/usr/sbin/ptp4l -f ptp-client.conf -i eth0"
 timeout = 1800
 
 [[event]]                   # the second domain, listened to only

@@ -399,7 +399,8 @@ def qemu_arguments(args, port, accel):
     cmd = ["-m", args.memory, "-qmp", f"unix:{QMP},server=on,wait=off",
            "-pidfile", PIDFILE,
            "-netdev", cable_netdev(args.network),
-           "-net", f"nic,netdev={CABLE}",
+           "-net", f"nic,netdev={CABLE}" +
+           (f",macaddr={args.mac}" if args.mac else ""),
            # A second network interface, of USB, for the shell: not on the
            # same addresses as the network of the host on the cable
            "-netdev", "user,id=shell,net=10.0.3.0/24,"
@@ -556,7 +557,7 @@ def load_command(load):
 SCENARIO = {
     "machine": {"board", "mode", "speed", "period", "memory", "shift",
                 "append", "qemu_args", "boot_timeout"},
-    "network": {"eth0"},
+    "network": {"eth0", "mac"},
     "run": {"command", "setup", "timeout", "again_after_power_cut"},
     "collect": {"files", "commands"},
 }
@@ -612,8 +613,10 @@ class Test:
         for number, device in enumerate(self.scenario.get("device", [])):
             argv += ["--device", device_option(number, device, self.results,
                                                self.power_on)]
-        argv += ["--network",
-                 self.scenario.get("network", {}).get("eth0", "none")]
+        network = self.scenario.get("network", {})
+        argv += ["--network", network.get("eth0", "none")]
+        if "mac" in network:
+            argv += ["--mac", network["mac"]]
         args = parser().parse_args(["start", str(self.pi.path), *argv])
         args.qemu_args = qemu_args
         return args
@@ -826,6 +829,9 @@ def machine_options(sub):
                      "instruments, host (the host's network, by address "
                      "translation) or one of QEMU's netdevs, as in its "
                      "manual but without an id (default: none)")
+    sub.add_argument("--mac", metavar="ADDRESS",
+                     help="the one of eth0; two Pis on one network need two "
+                     "(default: 52:54:00:12:34:56)")
     sub.add_argument("--device", action="append", default=[],
                      metavar="TYPE,...", help="an instrument, as QEMU's "
                      "-device; again for more. The cable is netdev=cable")
