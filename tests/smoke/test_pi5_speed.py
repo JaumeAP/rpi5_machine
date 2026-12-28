@@ -1,14 +1,21 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (c) 2026 Jaume Puig
 #
-# speed/pi5-speed: the limit that a calibration leaves behind.
+# speed/pi5-speed: the limit that a calibration leaves behind, and what its
+# library says of a virtual CPU that did not run.
 
 import importlib.machinery
 import importlib.util
 import io
 import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -73,6 +80,56 @@ class CalibrateTest(unittest.TestCase):
         with self.assertRaises(OSError):
             self.calibrate(fail)
         self.assertEqual(float(self.control.read_text().split()[0]), 1)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64"
+                     and shutil.which("clang"), "needs a Mac's clang")
+class MeasureTest(unittest.TestCase):
+
+    def measure(self, stop, times, calm=0):
+        """What the library says of a virtual CPU that is stopped for @stop
+        seconds in each of so many, at 0.3 of the processor, and that is not
+        for @calm more"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            subprocess.run(
+                ["clang", "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-Wno-gnu-folding-constant", "-I", ROOT / "speed", "-o",
+                 state / "fake", ROOT / "tests/smoke/fake-hypervisor.c"],
+                check=True)
+            speed.set_speed(state, 0.3)
+            with subprocess.Popen([state / "fake"], env=dict(
+                    os.environ, VCPU_SPEED_CONTROL=str(state / "control"),
+                    VCPU_SPEED_STATUS=str(state / "status"))) as proc:
+                try:
+                    speed.measure(state)
+                    for _ in range(times):
+                        time.sleep(1 - stop)
+                        proc.send_signal(signal.SIGSTOP)
+                        time.sleep(stop)
+                        proc.send_signal(signal.SIGCONT)
+                    time.sleep(calm)
+                    ended = speed.measure(state)
+                    time.sleep(1.5)
+                    return ended, speed.measure(state)
+                finally:
+                    proc.kill()
+
+    def test_stall(self):
+        """All that was lost counts, and is forgotten with the measurement"""
+        during, after = self.measure(0.1, 3)
+        self.assertGreater(during["stalled_percent"], 7)
+        self.assertGreater(during["worst_second_percent"], 7)
+        self.assertGreater(during["longest_stall_ms"], 99)
+        self.assertLess(after["stalled_percent"], during["stalled_percent"])
+        self.assertLess(after["longest_stall_ms"], 99)
+
+    def test_one_stall(self):
+        """The worst second tells of one that is little of the whole"""
+        during, _ = self.measure(0.1, 1, calm=6)
+        self.assertGreater(during["worst_second_percent"], 7)
+        self.assertGreater(during["worst_second_percent"],
+                           2 * during["stalled_percent"])
 
 
 if __name__ == "__main__":

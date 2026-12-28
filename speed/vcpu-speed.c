@@ -19,10 +19,15 @@
  * milliseconds.
  *
  * Environment:
- *   VCPU_SPEED_CONTROL  file with "SHARE PERIOD_US REFERENCE", read again five
- *                       times per second. SHARE 1 means full speed; REFERENCE 0
- *                       means a constant share.
- *   VCPU_SPEED_STATUS   file written once per second while SHARE is below 1.
+ *   VCPU_SPEED_CONTROL  file with "SHARE PERIOD_US REFERENCE MARK", read again
+ *                       five times per second. SHARE 1 means full speed;
+ *                       REFERENCE 0 means a constant share. A change of any,
+ *                       as of MARK, a number, ends a measurement and begins
+ *                       another.
+ *   VCPU_SPEED_STATUS   file with the measurement so far, written once per
+ *                       second while SHARE is below 1; with ".last" after its
+ *                       name, the one that ended last. Empty if it measured
+ *                       nothing.
  *
  * Copyright (c) 2026 Jaume Puig
  *
@@ -34,15 +39,18 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <time.h>
 #include <unistd.h>
 
 #define LARGEST_SHARE 0.95 /* the rest of the period is needed to measure the speed */
 #define MAX_VCPUS 64
+#define NS_PER_S 1000000000LL
 #define LATE_NS 100000 /* a virtual CPU that leaves the guest this late was stalled */
 
 static struct {
@@ -52,9 +60,18 @@ static struct {
 
 /* Counters of one virtual CPU, since the last change of the control file. */
 static struct vcpu {
-    _Alignas(128) _Atomic uint64_t periods, slow, stalled;
+    _Alignas(128) _Atomic uint64_t periods, held, slow;
+    _Atomic uint64_t lost[2]; /* by whether QEMU had it, for the work of a device */
+    _Atomic int64_t longest_ns[2]; /* that was lost at once */
     _Atomic double speed_sum, share_sum;
+    _Atomic int64_t due; /* what it does now is over by then; 0 if it may take its time */
+    _Atomic bool in_qemu;
+    hv_vcpu_exit_t *exit;
+    /* Of write_status(): the counters at the start of this second, and the worst one */
+    int64_t window_periods, window_bad;
+    double worst;
 } vcpus[MAX_VCPUS];
+static long mark; /* of the measurement, from the control file */
 static _Atomic int vcpu_count;
 static _Atomic hv_vcpu_t handles[MAX_VCPUS];
 
@@ -92,10 +109,49 @@ static hv_return_t create(hv_vcpu_t *handle, hv_vcpu_exit_t **exit, hv_vcpu_conf
         pthread_setschedparam(pthread_self(), SCHED_RR, &priority);
         if (number < MAX_VCPUS) {
             handles[number] = *handle;
+            vcpus[number].exit = *exit;
             vcpu_count = number + 1; /* QEMU creates its virtual CPUs one at a time */
         }
     }
     return result;
+}
+
+/* How many periods a virtual CPU has lost that was to be ready at @due */
+static uint64_t periods_lost(int64_t due, int64_t now)
+{
+    int64_t period = wanted.period_ns;
+
+    return due && now > due + LATE_NS ? (now - due + period - 1) / period : 0;
+}
+
+/*
+ * What the calling virtual CPU did is over, and the next, in QEMU or not, is to
+ * be by @due. The periods that went by meanwhile are counted all, and not only
+ * as one: also those in which nobody took it out of the guest, which ran too
+ * fast in them.
+ */
+static void next_stage(struct vcpu *vcpu, bool in_qemu, int64_t due)
+{
+    int64_t now = now_ns();
+    uint64_t periods = periods_lost(vcpu->due, now);
+
+    if (periods) {
+        vcpu->lost[vcpu->in_qemu] += periods;
+        vcpu->periods += periods - 1; /* hold() counts the one it is in */
+        if (now - vcpu->due > vcpu->longest_ns[vcpu->in_qemu])
+            vcpu->longest_ns[vcpu->in_qemu] = now - vcpu->due;
+    }
+    vcpu->in_qemu = in_qemu;
+    vcpu->due = wanted.share < 1 ? due : 0;
+}
+
+/* Whether the guest asked for a rest, or for a CPU to be switched on or off */
+static bool rests(const hv_vcpu_exit_t *exit)
+{
+    uint32_t class = exit->exception.syndrome >> 26;
+
+    return exit->reason == HV_EXIT_REASON_EXCEPTION &&
+           (class == 0x01 /* WFI, WFE */ || class == 0x16 /* HVC */ || class == 0x17 /* SMC */);
 }
 
 /* Hold the calling virtual CPU if the held part of this period is not over. */
@@ -114,11 +170,13 @@ static void hold(struct vcpu *vcpu)
     vcpu->slow += share > LARGEST_SHARE;
     if (share > LARGEST_SHARE)
         share = LARGEST_SHARE;
+    next_stage(vcpu, false, start + (int64_t)(period * (1 - share)));
     now_speed = spin(start + (int64_t)(period * (1 - share)));
     if (now_speed > 0)
         speed = speed > 0 ? speed + (now_speed - speed) / 32 : now_speed;
     if (speed > 0) {
         vcpu->periods++;
+        vcpu->held++;
         vcpu->speed_sum = vcpu->speed_sum + speed;
         vcpu->share_sum = vcpu->share_sum + share;
     }
@@ -127,7 +185,7 @@ static void hold(struct vcpu *vcpu)
 static hv_return_t run(hv_vcpu_t handle)
 {
     static _Thread_local struct vcpu *vcpu;
-    int64_t begin, period = wanted.period_ns;
+    int64_t period = wanted.period_ns;
     hv_return_t result;
 
     for (int i = 0; !vcpu && i < vcpu_count; i++)
@@ -136,10 +194,10 @@ static hv_return_t run(hv_vcpu_t handle)
     if (!vcpu)
         return hv_vcpu_run(handle);
     hold(vcpu);
-    begin = now_ns();
+    next_stage(vcpu, false, (now_ns() / period + 1) * period);
     result = hv_vcpu_run(handle);
-    if (wanted.share < 1 && now_ns() > (begin / period + 1) * period + LATE_NS)
-        vcpu->stalled++;
+    /* QEMU does its part at once, but for a CPU that has nothing to do */
+    next_stage(vcpu, true, rests(vcpu->exit) ? 0 : now_ns());
     return result;
 }
 
@@ -190,47 +248,101 @@ static void *kick(void *unused)
     return NULL;
 }
 
-static void read_control(const char *path)
+/*
+ * The measurement since the last change of the control file. The worst second
+ * is of the CPU that lost most of one, as "too slow" or stalled: an average
+ * hides what a program with a deadline does not forgive. What QEMU's devices took
+ * is told apart, and is not in it: that is no doing of this host's, and a guest
+ * that loses it is not faster for that.
+ */
+static void write_status(const char *path, const char *suffix)
 {
-    double share, reference;
-    long period_us;
-    FILE *file = fopen(path, "r");
-
-    if (!file)
-        return;
-    if (fscanf(file, "%lf %ld %lf", &share, &period_us, &reference) == 3 && share >= 0.05 &&
-        share <= 1 && period_us >= 100 && period_us <= 100000 && reference >= 0 &&
-        (share != wanted.share || reference != wanted.reference ||
-         period_us * 1000 != wanted.period_ns)) {
-        wanted.share = share;
-        wanted.reference = reference;
-        wanted.period_ns = period_us * 1000;
-        for (int i = 0; i < vcpu_count; i++) {
-            vcpus[i].periods = vcpus[i].slow = vcpus[i].stalled = 0;
-            vcpus[i].speed_sum = vcpus[i].share_sum = 0;
-        }
-    }
-    fclose(file);
-}
-
-static void write_status(const char *path)
-{
-    uint64_t periods = 0, slow = 0, stalled = 0;
-    double speed = 0, share = 0;
+    uint64_t periods = 0, held = 0, slow = 0, lost[2] = { 0 };
+    double speed = 0, share = 0, worst = 0;
+    int64_t longest[2] = { 0 }, now = now_ns();
+    char name[1024], partial[1032];
     FILE *file;
 
     for (int i = 0; i < vcpu_count; i++) {
-        periods += vcpus[i].periods;
-        slow += vcpus[i].slow;
-        stalled += vcpus[i].stalled;
-        speed += vcpus[i].speed_sum;
-        share += vcpus[i].share_sum;
+        struct vcpu *vcpu = &vcpus[i];
+        int64_t all = vcpu->periods, bad = vcpu->slow + vcpu->lost[0];
+        /* Read after those, as next_stage() writes it: a stall that ends now counts once */
+        int64_t due = vcpu->due;
+        int64_t more = periods_lost(due, now); /* one that is stalled still */
+        /* Of a CPU that rested, or of less than a second, as of a whole one */
+        int64_t whole = NS_PER_S / wanted.period_ns;
+
+        all += more;
+        if (!vcpu->in_qemu)
+            bad += more;
+        vcpu->worst = MAX(vcpu->worst, MIN(100, 100.0 * (bad - vcpu->window_bad) /
+                                                    MAX(all - vcpu->window_periods, whole)));
+        vcpu->window_periods = all;
+        vcpu->window_bad = bad;
+        worst = MAX(worst, vcpu->worst);
+        for (int q = 0; q < 2; q++) {
+            lost[q] += vcpu->lost[q];
+            longest[q] = MAX(longest[q], vcpu->longest_ns[q]);
+        }
+        if (more) {
+            lost[vcpu->in_qemu] += more;
+            longest[vcpu->in_qemu] = MAX(longest[vcpu->in_qemu], now - due);
+        }
+        periods += all;
+        slow += vcpu->slow;
+        held += vcpu->held;
+        speed += vcpu->speed_sum;
+        share += vcpu->share_sum;
     }
-    if (!periods || !(file = fopen(path, "w")))
+    snprintf(name, sizeof(name), "%s%s", path, suffix);
+    snprintf(partial, sizeof(partial), "%s.new", name);
+    file = fopen(partial, "w");
+    if (!file)
         return;
-    fprintf(file, "speed=%.1f\nshare=%.3f\ntoo_slow_percent=%.2f\nstalled_percent=%.2f\n",
-            speed / periods, share / periods, 100.0 * slow / periods, 100.0 * stalled / periods);
+    if (held)
+        fprintf(file,
+                "speed=%.1f\nshare=%.3f\ntoo_slow_percent=%.2f\nstalled_percent=%.2f\n"
+                "worst_second_percent=%.2f\nlongest_stall_ms=%.2f\n"
+                "devices_percent=%.2f\nlongest_device_ms=%.2f\n",
+                speed / held, share / held, 100.0 * slow / periods,
+                100.0 * lost[0] / periods, worst, longest[0] / 1e6,
+                100.0 * lost[1] / periods, longest[1] / 1e6);
     fclose(file);
+    rename(partial, name);
+}
+
+static void read_control(const char *path, const char *status)
+{
+    double share, reference;
+    long period_us, new_mark = 0;
+    FILE *file = fopen(path, "r");
+    int count;
+
+    if (!file)
+        return;
+    count = fscanf(file, "%lf %ld %lf %ld", &share, &period_us, &reference, &new_mark);
+    fclose(file);
+    if (count < 3 || share < 0.05 || share > 1 || period_us < 100 || period_us > 100000 ||
+        reference < 0 ||
+        (share == wanted.share && reference == wanted.reference && new_mark == mark &&
+         period_us * 1000 == wanted.period_ns))
+        return;
+    if (status)
+        write_status(status, ".last");
+    mark = new_mark;
+    wanted.share = share;
+    wanted.reference = reference;
+    wanted.period_ns = period_us * 1000;
+    for (int i = 0; i < vcpu_count; i++) {
+        struct vcpu *vcpu = &vcpus[i];
+
+        vcpu->periods = vcpu->held = vcpu->slow = 0;
+        vcpu->speed_sum = vcpu->share_sum = 0;
+        for (int q = 0; q < 2; q++)
+            vcpu->lost[q] = vcpu->longest_ns[q] = 0;
+        vcpu->window_periods = vcpu->window_bad = 0;
+        vcpu->worst = 0;
+    }
 }
 
 static void *follow_files(void *unused)
@@ -241,9 +353,9 @@ static void *follow_files(void *unused)
     pthread_setname_np("vcpu-speed files");
     for (unsigned turn = 0;; turn++) {
         if (control)
-            read_control(control);
+            read_control(control, status);
         if (status && turn % 5 == 0 && wanted.share < 1)
-            write_status(status);
+            write_status(status, "");
         usleep(200000);
     }
     return NULL;

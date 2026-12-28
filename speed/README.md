@@ -21,6 +21,7 @@ pi5-speed --state DIR install   --ssh "ssh -p 2222 pi@127.0.0.1"    # benchmarks
 pi5-speed --state DIR calibrate --ssh "ssh -p 2222 pi@127.0.0.1"    # about 20 minutes
 pi5-speed --state DIR limit fp        # int, fp, a share such as 0.4, or off
 pi5-speed --state DIR status
+pi5-speed --state DIR measure         # what status says, and begins it anew
 ```
 
 1. The guest needs `gcc`, `gcc-12`, `curl` and `dpkg-deb`. The benchmarks are
@@ -32,10 +33,32 @@ pi5-speed --state DIR status
    hardened runtime.
 
 **Use `fp` for signal processing and for loads with several threads. Use `int` for
-one thread of integer code.** `status` tells whether a run is valid:
-`too_slow_percent` (the Mac could not give the wanted speed) and `stalled_percent`
-(macOS did not run a virtual CPU) must be close to zero. `rpi5-lab test` reads them:
-a test that passes with either above 1 %, or with no `status`, fails.
+one thread of integer code.** `status` tells whether a run is valid, since the last
+`limit` or `measure`; `measure` tells it too, and begins anew:
+
+| | |
+| --- | --- |
+| `too_slow_percent` | periods in which the Mac could not give the wanted speed |
+| `stalled_percent` | periods lost because macOS did not run a virtual CPU, or did not take it out of the guest |
+| `worst_second_percent` | both, in the worst second of the CPU that had it worst |
+| `longest_stall_ms` | the longest time that was lost at once |
+| `devices_percent`, `longest_device_ms` | periods lost while QEMU did a device's work, such as reading from the card, and the longest such time. A Pi waits less for its devices |
+
+`rpi5-lab test` measures the time of the command alone. A test that passes fails with
+either of the first two above 1 %, the worst second above 2 %, or no answer. That of
+the devices does not count: the guest gets less work done for it, never more. It may
+be why a program missed a deadline, though.
+
+Measured with four busy CPUs for 20 s at `fp`, on the Mac of the next section at a
+load average of 9 to 16, while the QEMU process was stopped on purpose, 12 times:
+
+| Stopped for | `stalled_percent` | `worst_second_percent` | `longest_stall_ms` |
+| --- | --- | --- | --- |
+| never | 0.01 | 0.1 to 0.2 | 0.15 to 0.17 |
+| never, beside 36 busy loops | 0.01 | 0.1 | 0.17 |
+| 20 ms | 1.43 | 4.5 | 32 |
+| 30 ms, only once | 0.20 | 3.7 | 38 |
+| 100 ms | 6.42 | 11.2 | 113 |
 
 ## Method
 

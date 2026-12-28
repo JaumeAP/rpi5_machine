@@ -8,6 +8,7 @@
   pi5-speed --state DIR calibrate --ssh "ssh -p 2222 pi@127.0.0.1"
   pi5-speed --state DIR limit int|fp|SHARE|off [--period MICROSECONDS]
   pi5-speed --state DIR status
+  pi5-speed --state DIR measure     what status says, and begins it anew
 
 DIR is a folder of this QEMU process; the calibration in it (shares.json) can
 be copied to the folder of another machine on the same Mac. Needs clang (Xcode
@@ -29,6 +30,7 @@ PERIOD_US = 500
 PI5 = {"int": 3305, "int4": 11830, "fp": 4136, "memcpy": 6025}
 # A small theft for the calibration, enough to measure the speed of the cores
 PROBE = 0.9
+SHARES, PERIODS = (0.05, 1), (100, 100000)
 
 
 def die(message):
@@ -36,10 +38,13 @@ def die(message):
 
 
 def set_speed(state, share, reference=0.0, period=PERIOD_US):
-    if not (0.05 <= share <= 1 and 100 <= period <= 100000):
-        die("the share must be from 0.05 to 1 and the period from 100 to "
-            "100000")
-    write_control(state, f"{share:.4f} {period} {reference:.1f}\n")
+    if not (SHARES[0] <= share <= SHARES[1] and
+            PERIODS[0] <= period <= PERIODS[1]):
+        die("the share must be from {} to {} and the period from {} to {}"
+            .format(*SHARES, *PERIODS))
+    # The last number is another each time, which begins a new measurement
+    write_control(state, f"{share:.4f} {period} {reference:.1f} "
+                         f"{time.time_ns() // 1000}\n")
 
 
 def write_control(state, text):
@@ -49,13 +54,26 @@ def write_control(state, text):
     partial.replace(state / "control")
 
 
-def read_status(state):
+def read_status(state, name="status"):
     try:
-        lines = (state / "status").read_text().split()
+        lines = (state / name).read_text().split()
     except FileNotFoundError:
         return {}
     return {name: float(value)
             for name, value in (line.split("=") for line in lines)}
+
+
+def measure(state):
+    """End a measurement and begin another, with the same limit. The library
+    has done both when this returns what it says of the one that ended."""
+    (state / "status.last").unlink(missing_ok=True)
+    share, period, reference = (state / "control").read_text().split()[:3]
+    set_speed(state, float(share), float(reference), int(period))
+    for _ in range(50):
+        if (state / "status.last").exists():
+            break
+        time.sleep(0.1)
+    return read_status(state, "status.last")
 
 
 def limit(state, wanted, period=PERIOD_US):
@@ -165,6 +183,7 @@ def main():
                          help="microseconds between two holds, 100 to 100000 "
                          "(default: 500)")
     commands.add_parser("status")
+    commands.add_parser("measure")
     for name in ("install", "calibrate"):
         command = commands.add_parser(name)
         command.add_argument("--ssh", required=True,
@@ -181,6 +200,9 @@ def main():
         install(options.ssh)
     elif options.command == "calibrate":
         calibrate(state, options.ssh, options.runs)
+    elif options.command == "measure":
+        for name, value in measure(state).items():
+            print(f"{name}={value}")
     else:
         print((state / "control").read_text().strip())
         for name, value in read_status(state).items():
