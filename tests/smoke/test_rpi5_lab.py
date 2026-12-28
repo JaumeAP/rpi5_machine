@@ -88,6 +88,11 @@ class FakePi:
         self.properties = dict(properties)
         self.state = {"pid": 1}
         self.boots = 0
+        self.host = 0.0
+
+    def host_time(self):
+        self.host += 0.001
+        return self.host
 
     def guest_time(self):
         self.now += 0.01
@@ -363,6 +368,7 @@ class RunTest(ScenarioCase):
         def start(_pi, options, *_args):
             pi.done.append(("start", options.mode))
             pi.boots += 1
+            pi.host += 100
             pi.state = {"pid": 1, "mode": options.mode, "accel": "hvf",
                         "speed": options.speed}
             if status is not None:
@@ -382,7 +388,8 @@ class RunTest(ScenarioCase):
         with redirect_stderr(io.StringIO()) as self.log, \
              mock.patch.multiple(lab, start=start, stop=off("stop"),
                                  kill=off("kill")), \
-             mock.patch.object(lab.time, "sleep"):
+             mock.patch.object(lab.time, "sleep"), \
+             mock.patch.object(lab.time, "monotonic", pi.host_time):
             try:
                 ended = test.run()
             except (lab.LabError, KeyboardInterrupt) as err:
@@ -468,6 +475,7 @@ class RunTest(ScenarioCase):
         [run]
         command = "work"
         again_after_power_cut = {}
+        timeout = 150
         [[device]]
         type = "pin-recorder"
         [[event]]
@@ -490,6 +498,13 @@ class RunTest(ScenarioCase):
         self.assertEqual(self.run_test(self.CUT.format("false"), pi), 123)
         self.assertEqual(self.result["ended"], "power cut")
         self.assertIsNone(self.result["exit_code"])
+
+    def test_power_cut_near_timeout(self):
+        """The time to boot again is no reason to say it timed out"""
+        pi = FakePi()
+        text = self.CUT.format("false").replace("150", "50")
+        self.assertEqual(self.run_test(text, pi), 123)
+        self.assertNotIn(("end",), pi.done)
 
     def test_power_cut_after_end(self):
         pi = FakePi(code=7, command_takes=0.2)

@@ -268,11 +268,13 @@ SHA-256 against the one Raspberry Pi publishes.
    part's registers can tell: 1 ns in the PHY's framesyncs, with the counter's
    steps of 8 ns only in its frequency.
 4. **Repeatable** are runs in which nothing comes from outside: two boots of
-   copies of one card, with `-- -seed 1 -rtc base=2026-01-01T00:00:00`, had the
-   same 420 lines of kernel log with the same microseconds, on a busy host. The
-   date is otherwise the host's, a reset of the machine takes effect when the
-   host gets to it, and `rpi5-lab` logs in from outside, which arrives when it
-   arrives. What the instruments do depends on none of these.
+   copies of one card, with `--no-wait -- -seed 1 -rtc base=2026-01-01T00:00:00`,
+   had the same 425 lines of kernel log with the same microseconds, on a busy
+   host. The date is otherwise the host's, a reset of the machine takes effect
+   when the host gets to it, and `rpi5-lab` logs in from outside, which arrives
+   when it arrives: `start` without `--no-wait` tries to from the first second,
+   and two such boots differ before the login. What the instruments do depends on
+   none of these.
 5. **The cost.** On an Apple M5 Max with other work, Raspberry Pi OS boots to the
    shell in one to three minutes in the exact mode, 20 s in the fast one. An
    idle guest keeps up with real time; one that works falls behind, and a pulse

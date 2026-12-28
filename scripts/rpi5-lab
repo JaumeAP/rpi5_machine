@@ -1057,7 +1057,9 @@ class Test:
                not any(event.action == "power_cut" for event in pending):
                 break
             if time.monotonic() - self.began > timeout:
-                return self.no_end(timeout)
+                if self.command.poll() is None:
+                    return self.no_end(timeout)
+                break
             time.sleep(0.02)
         if self.ended == "power cut":
             log("the power cut ended the command")
