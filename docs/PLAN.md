@@ -2139,8 +2139,8 @@ SPI/UART/audio. Defer until a consumer needs it; keep T0.
 ADC and temperature sensor at `0xc8000` (T2, settable value), PWM0/1 at
 `0x98000/0x9c000` (T1), mailbox `0x8000`, SDIO0/1 at `0x180000/0x184000`
 (`rp1-dwcmshc` via `TYPE_SYSBUS_SDHCI`), I²S0–2 (T1), CSI/DSI/DPI/VEC
-(T0), PIO at `0x178000` (T0; a PIO state-machine model is a separate
-project).
+(T0), PIO at `0x178000` (modelled since, with its firmware's mailbox:
+[CM5.md](CM5.md)).
 
 *WS7.11 delivered (in M5):* `rp1_adc.c`, `rp1_pwm.c` and `rp1_sdio.c`. The
 ADC measures its `temperature` and `input0` to `input3` properties and has
@@ -2149,9 +2149,9 @@ outputs' duty cycles as properties; the SD hosts are QEMU's SDHCI on buses
 `rp1-sdio0` and `rp1-sdio1`, with their clock generators. `/rp1/adc/*`,
 `/rp1/pwm` and `/rp1/sdio` test them; in `Rp1Test` Linux reads the ADC, runs
 the fan by the SoC's temperature and reads and writes a card. Deviations:
-the mailbox stays a placeholder, since what answers it is the firmware on
-RP1's processors, which is not modelled, and so does I²S, which would only
-have been registers without the DMA controller to feed it; the PWMs'
+the mailbox answers only for the PIO, since what answers it is the firmware on
+RP1's processors, which are not modelled, and I²S stays a placeholder: it would
+only have been registers without the DMA controller to feed it; the PWMs'
 counters do not run.
 
 #### WS7.12 RP1 integration (S)

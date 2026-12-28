@@ -9,6 +9,14 @@ first hardware target is the Pi 5, boots on, and more generally to run
 the Pi 5's own boot chain, bare-metal code and Raspberry Pi OS without
 the hardware.
 
+This is a fork of
+[swva-technologies/rpi5_machine](https://github.com/swva-technologies/rpi5_machine).
+It adds a Compute Module 5 with its PTP clocks and the RP1's PIO, instruments
+for the pins and the network, hardware acceleration with a speed limit, and
+`rpi5-lab`, which runs a program in the machine from a script or a CI job.
+[docs/CM5.md](docs/CM5.md) says how, what is reproduced, what is not, and what is
+assumed.
+
 **Out-of-tree, not for upstream.** The model is not submitted to QEMU.
 QEMU's code-provenance policy (`docs/devel/code-provenance.rst`)
 declines contributions that include or derive from AI-generated
@@ -66,7 +74,11 @@ and M6 (fuzzing, save and restore, record/replay, both steppings) are done.
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
 | RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its SPI masters, for `-device ...,bus=rp1-spi0`; its ADC, whose temperature and voltages the monitor sets; its PWMs, one of which drives the fan; its SD hosts, for `-device sd-card,bus=rp1-sdio0`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers on the firmware's device tree, UART0 as the console and a USB drive as the root file system, and with mainline Linux's on the built-in one | done (M5) |
-| RP1's other peripherals (DMA, I²S, PIO, video), … | see [docs/PLAN.md](docs/PLAN.md) |
+| Compute Module 5 (`-M raspi-cm5`): the BCM54210PE with its IEEE 1588 clock, time stamps and SYNC_OUT pin, and its known faults | done, partly on assumptions ([docs/CM5.md](docs/CM5.md)) |
+| The IEEE 1588 unit of the RP1's Ethernet MAC, and the RP1's PIO behind its firmware (`/dev/pio0`) | done, without DMA to the PIO |
+| Instruments: a pulse source, a recorder and a wire for pins, a PTP grandmaster, an impairment and a recorder for the network | done |
+| Hardware acceleration: `-accel hvf` on Apple silicon, and `-accel kvm` | done; KVM is not tested |
+| RP1's other peripherals (DMA, I²S, video), … | see [docs/PLAN.md](docs/PLAN.md) |
 
 ## Repository layout
 
@@ -99,11 +111,20 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/sd/rp1_sdio.c              RP1 SD host and its clock generator
   hw/gpio/rp1_gpio.c            RP1 GPIO
   hw/ssi/dw_apb_ssi.c           DesignWare SPI controller (RP1)
+  hw/misc/rp1_pio.c             RP1 PIO: the state machines
+  hw/misc/rp1_firmware.c        the RP1's firmware, as the PIO's driver sees it
+  hw/misc/pin_tools.c           pulse source, recorder and wire for pins
+  hw/net/bcm54210pe.c           Ethernet PHY of the Compute Module 5
+  hw/net/cadence_gem_tsu.c      time stamp unit of the RP1's Ethernet MAC
+  hw/net/ptp_model.c            clocks and frames for both
+  hw/net/net_tools.c            PTP master, impairment and recorder
 patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware
                tests boot; rpi5-boot: boots an SD card image as a Pi 5's
-               firmware does
+               firmware does; rpi5-lab: runs a program in a simulated Pi
+speed/         a limit to the speed of a Pi 5, for -accel hvf
+examples/      scenarios for rpi5-lab
 tests/guest/   bare-metal runtime, smoke guest and test suite, and a Linux
                /init for the rpi5-boot tests (clang + lld, no GCC)
 tests/smoke/   end-to-end tests that boot the guests
@@ -217,8 +238,29 @@ checkout's `build/dtmerge`, or the one `DTMERGE` or `--dtmerge` names
 (which must be no older than the pinned one, whose security fixes
 matter here: it reads what is on the card).
 
+### Testing a program on a simulated Pi
+
+`scripts/rpi5-lab` sets such a card up, runs a program on it and returns its exit
+code, output and the edges on the pins, in one of two modes: `exact`, whose time
+follows from the instructions, for clocks and pins, and `fast`, on the host's own
+Arm processor, for load tests. A scenario file adds instruments and faults: a
+grandmaster whose clock drifts, lost packets, a cable that is pulled, a power cut.
+
+```
+$ scripts/rpi5-lab prepare pis/one raspios-lite.img
+$ scripts/rpi5-lab start pis/one
+$ scripts/rpi5-lab push pis/one my-program .
+$ scripts/rpi5-lab run pis/one ./my-program
+$ scripts/rpi5-lab stop pis/one
+$ scripts/rpi5-lab test pis/one examples/pps.toml
+```
+
+[docs/CM5.md](docs/CM5.md) has the commands, the instruments, the scenario
+files, what of the Compute Module 5 is reproduced and what is not.
+
 ## Documentation
 
+* [docs/CM5.md](docs/CM5.md): the Compute Module 5, its clocks, and `rpi5-lab`
 * [docs/PLAN.md](docs/PLAN.md): the implementation workstreams, and the
   provisional values and deferred work (its section 10)
 * [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): workflow, conventions, tests
