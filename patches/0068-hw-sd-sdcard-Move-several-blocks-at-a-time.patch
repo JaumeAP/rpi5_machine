@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:40:02 +0100
+Subject: [PATCH] hw/sd/sdcard: Move several blocks at a time
+
+READ_MULTIPLE_BLOCK asked the host for one block of 512 bytes after the
+other, each a trip to a thread and back, with the big lock held: a program
+that wrote to the card stopped all the others. Read up to 64 KiB at once, for
+as long as the command goes on. WRITE_MULTIPLE_BLOCK gathers as much, and
+gives it to the host at the next command, which ends the transfer, after the
+last block when their number was set, or when the machine stops.
+---
+ hw/sd/sd.c | 86 ++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 84 insertions(+), 2 deletions(-)
+
+diff --git a/hw/sd/sd.c b/hw/sd/sd.c
+index 4f4c4c8..59c763f 100644
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -39,6 +39,7 @@
+ #include "hw/core/irq.h"
+ #include "hw/core/registerfields.h"
+ #include "system/block-backend.h"
++#include "system/runstate.h"
+ #include "hw/sd/sd.h"
+ #include "migration/vmstate.h"
+ #include "qapi/error.h"
+@@ -214,6 +215,15 @@ struct SDState {
+     bool host_1v8;
+     bool signal_1v8;
+     char *preset_auth_key;
++
++    /* What READ_MULTIPLE_BLOCK is to send next, up to the next command */
++    uint64_t ahead_start;
++    uint32_t ahead_len;
++    uint8_t ahead[64 * KiB];
++    /* What of WRITE_MULTIPLE_BLOCK is still in there, not on the host */
++    uint64_t behind_start;
++    uint32_t behind_len;
++    VMChangeStateEntry *vmstate_change;
+ };
+ 
+ static void sd_realize(DeviceState *dev, Error **errp);
+@@ -952,6 +962,19 @@ static inline uint64_t sd_addr_to_wpnum(uint64_t addr)
+     return addr >> (HWBLOCK_SHIFT + SECTOR_SHIFT + WPGROUP_SHIFT);
+ }
+ 
++/* Give the host what sd_blk_write_behind() has kept from it */
++static void sd_blk_write_out(SDState *sd)
++{
++    uint32_t len = sd->behind_len;
++
++    sd->behind_len = 0;
++    if (len && (!sd->blk ||
++                blk_pwrite(sd->blk, sd->behind_start + sd_part_offset(sd), len,
++                           sd->ahead, 0) < 0)) {
++        fprintf(stderr, "sd_blk_write: write error on host side\n");
++    }
++}
++
+ static void sd_reset(DeviceState *dev)
+ {
+     SDState *sd = SDMMC_COMMON(dev);
+@@ -960,6 +983,7 @@ static void sd_reset(DeviceState *dev)
+     uint64_t sect;
+ 
+     trace_sdcard_reset();
++    sd_blk_write_out(sd);
+     if (sd->blk) {
+         blk_get_geometry(sd->blk, &sect);
+     } else {
+@@ -1179,6 +1203,7 @@ static int sd_vmstate_post_load(void *opaque, int version_id)
+     if (sd->blk_len > sizeof(sd->data)) {
+         return -EINVAL;
+     }
++    sd->ahead_len = 0;
+ 
+     return 0;
+ }
+@@ -1234,6 +1259,33 @@ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
+     }
+ }
+ 
++/*
++ * The same for one block of many: each request to the host has a cost, much
++ * the same for one block as for 128
++ */
++static void sd_blk_read_ahead(SDState *sd, uint64_t addr, uint32_t len)
++{
++    if (addr < sd->ahead_start ||
++        addr + len > sd->ahead_start + sd->ahead_len) {
++        uint64_t left = MIN(sd->size - addr, sizeof(sd->ahead));
++
++        if (sd->multi_blk_cnt) {
++            left = MIN(left, (uint64_t)sd->multi_blk_cnt * len);
++        }
++        if (!sd->blk || blk_pread(sd->blk, addr + sd_part_offset(sd), left,
++                                  sd->ahead, 0) < 0) {
++            /* Whatever it can read, it does, and tells what it cannot */
++            sd->ahead_len = 0;
++            sd_blk_read(sd, addr, len);
++            return;
++        }
++        sd->ahead_start = addr;
++        sd->ahead_len = left;
++    }
++    trace_sdcard_read_block(addr, len);
++    memcpy(sd->data, sd->ahead + (addr - sd->ahead_start), len);
++}
++
+ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_write_block(addr, len);
+@@ -1243,6 +1295,31 @@ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+     }
+ }
+ 
++/* One block of many, as in sd_blk_read_ahead(); they come in order */
++static void sd_blk_write_behind(SDState *sd, uint64_t addr, uint32_t len)
++{
++    trace_sdcard_write_block(addr, len);
++    if (sd->behind_len + len > sizeof(sd->ahead)) {
++        sd_blk_write_out(sd);
++    }
++    if (!sd->behind_len) {
++        sd->behind_start = addr;
++    }
++    memcpy(sd->ahead + sd->behind_len, sd->data, len);
++    sd->behind_len += len;
++    if (sd->multi_blk_cnt == 1) {
++        /* The last of a set number: no command has to come after it */
++        sd_blk_write_out(sd);
++    }
++}
++
++static void sd_vm_state_change(void *opaque, bool running, RunState state)
++{
++    if (!running) {
++        sd_blk_write_out(opaque);
++    }
++}
++
+ /*
+  * Erased blocks read as zeroes, as the card tells the host: in the SCR's
+  * DATA_STAT_AFTER_ERASE, and in an eMMC's EXT_CSD ERASED_MEM_CONT.
+@@ -2711,6 +2788,8 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         return 0;
+     }
++    sd->ahead_len = 0;
++    sd_blk_write_out(sd);
+ 
+     /* Without supply, or at another level than the host, it hears nothing */
+     if (sd->uhs_i && (!sd->supplied || sd_is_switching(sd) ||
+@@ -2954,7 +3033,7 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+                 emmc_rpmb_blk_write(sd, sd->data_start, sd->data_offset);
+             } else {
+-                sd_blk_write(sd, sd->data_start, sd->data_offset);
++                sd_blk_write_behind(sd, sd->data_start, sd->data_offset);
+             }
+             sd->blk_written++;
+             sd->data_start += blk_len;
+@@ -3101,7 +3180,7 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
+             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+                 emmc_rpmb_blk_read(sd, sd->data_start, blk_len);
+             } else {
+-                sd_blk_read(sd, sd->data_start, blk_len);
++                sd_blk_read_ahead(sd, sd->data_start, blk_len);
+             }
+         }
+         *value = sd->data[sd->data_offset++];
+@@ -3301,6 +3380,8 @@ static void sd_instance_init(Object *obj)
+     sd->ocr_power_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sd_ocr_powerup, sd);
+     /* The slot is powered, unless the board or the host says otherwise */
+     sd->supplied = true;
++    sd->vmstate_change = qemu_add_vm_change_state_handler(sd_vm_state_change,
++                                                          sd);
+     qdev_init_gpio_in_named(DEVICE(obj), sd_supply_handler, "supply", 1);
+     qdev_init_gpio_in_named(DEVICE(obj), sd_signal_1v8_handler,
+                             "signal-1v8", 1);
+@@ -3310,6 +3391,7 @@ static void sd_instance_finalize(Object *obj)
+ {
+     SDState *sd = SDMMC_COMMON(obj);
+ 
++    qemu_del_vm_change_state_handler(sd->vmstate_change);
+     timer_free(sd->ocr_power_timer);
+ }
+ 
