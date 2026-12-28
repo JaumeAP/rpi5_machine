@@ -292,11 +292,60 @@ static void test_wander(void)
     }
 }
 
+/*
+ * When what is behind the file does not take more, here because nobody reads
+ * a pipe any longer, the recorder says that it failed; and it ends there, as
+ * the hole would not show if it went on
+ */
+static void test_failed(void)
+{
+    g_autofree char *name = NULL;
+    char buf[4096];
+    QTestState *qts;
+    QDict *rsp;
+    int reader;
+    int fd = g_file_open_tmp("pin-tools-XXXXXX", &name, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    unlink(name);
+    g_assert_cmpint(mkfifo(name, 0600), ==, 0);
+    /* QEMU must not get it too */
+    reader = open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    g_assert_cmpint(reader, >=, 0);
+    qts = qtest_initf(PI5 " -device pulse-source,pin=GPIO4,period=1000000,"
+                      "width=1000 -device pin-recorder,id=rec,pins=GPIO4,"
+                      "file=%s", name);
+
+    for (int i = 0; i < 2; i++) {
+        /* 2000 pulses are some 60000 bytes, more than stdio keeps */
+        qtest_clock_step(qts, SECOND + i * 2 * SECOND);
+        rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+            "'path': '/machine/peripheral/rec', 'property': 'failed' }}");
+        g_assert_true(qdict_haskey(rsp, "return"));
+        g_assert_cmpint(qdict_get_bool(rsp, "return"), ==, i == 1);
+        qobject_unref(rsp);
+        if (i == 0) {
+            close(reader);
+        }
+    }
+
+    reader = open(name, O_RDONLY | O_NONBLOCK);
+    g_assert_cmpint(reader, >=, 0);
+    qtest_clock_step(qts, 2 * SECOND);
+    g_assert_cmpint(read(reader, buf, sizeof(buf)), <=, 0);
+    qtest_quit(qts);
+    g_assert_cmpint(read(reader, buf, sizeof(buf)), <=, 0);
+    close(reader);
+    unlink(name);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/pin-tools/wire", test_wire);
+    qtest_add_func("/pin-tools/failed", test_failed);
     qtest_add_func("/pin-tools/sync-out", test_sync_out);
     qtest_add_func("/pin-tools/frequency", test_frequency);
     qtest_add_func("/pin-tools/control", test_control);

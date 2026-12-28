@@ -14,7 +14,7 @@ the doorbells of SYSCFG and the shared SRAM.
  3 files changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 2650cd0..29a209c 100644
+index a980d1d..df14ced 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
 @@ -102,7 +102,7 @@ system_ss.add(when: 'CONFIG_BCM2835_THERMAL', if_true: files('bcm2835_thermal.c'
@@ -23,9 +23,9 @@ index 2650cd0..29a209c 100644
  system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
 -system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_pwm.c'))
 +system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_firmware.c', 'rp1_pio.c', 'rp1_pwm.c'))
+ system_ss.add(when: 'CONFIG_INSTRUMENTS', if_true: files('instruments.c'))
  system_ss.add(when: 'CONFIG_PIN_TOOLS', if_true: files('pin_tools.c'))
  system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
- system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
 index a7a67a9..bf1cbed 100644
 --- a/hw/misc/trace-events

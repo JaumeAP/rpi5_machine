@@ -114,10 +114,16 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/misc/rp1_pio.c             RP1 PIO: the state machines
   hw/misc/rp1_firmware.c        the RP1's firmware, as the PIO's driver sees it
   hw/misc/pin_tools.c           pulse source, recorder and wire for pins
+  hw/misc/instruments.c         what the instruments have in common
   hw/net/bcm54210pe.c           Ethernet PHY of the Compute Module 5
   hw/net/cadence_gem_tsu.c      time stamp unit of the RP1's Ethernet MAC
-  hw/net/ptp_model.c            clocks and frames for both
-  hw/net/net_tools.c            PTP master, impairment and recorder
+  hw/net/ptp_model.c            clocks for both
+  hw/net/ptp_message.c          PTP messages, for these and what follows
+  hw/net/ptp_master.c           PTP master for a guest's network
+  hw/net/ptp_recorder.c         recorder of its PTP messages
+  hw/net/net_impair.c           loss, duplication, reordering and delay
+  hw/net/wire_time.c            when a frame left, between two machines
+  hw/net/net_tap.c              where these four touch the cable
 patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware

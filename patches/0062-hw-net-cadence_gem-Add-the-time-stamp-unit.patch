@@ -18,14 +18,14 @@ they are at 0x1f0 to 0x1fc.
 is, also while the machine runs, and "tsu-time" reads the unit's time with
 the virtual time it was read at, for tests that compare the two.
 ---
- hw/net/cadence_gem.c         | 232 ++++++++++++++++++++++++++++++++++-
+ hw/net/cadence_gem.c         | 229 ++++++++++++++++++++++++++++++++++-
  hw/net/meson.build           |   2 +-
  include/hw/net/cadence_gem.h |   6 +
  tests/qtest/meson.build      |   2 +-
- 4 files changed, 236 insertions(+), 6 deletions(-)
+ 4 files changed, 233 insertions(+), 6 deletions(-)
 
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index d7b46ce..bee0237 100644
+index d7b46ce..6b2f0d4 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -31,8 +31,12 @@
@@ -342,7 +342,7 @@ index d7b46ce..bee0237 100644
          s->regs[R_IMR] |= write_val;
          gem_update_int_status(s);
          break;
-@@ -1851,6 +2007,40 @@ static void gem_realize(DeviceState *dev, Error **errp)
+@@ -1851,6 +2007,37 @@ static void gem_realize(DeviceState *dev, Error **errp)
                    MAX_FRAME_SIZE);
          return;
      }
@@ -362,7 +362,7 @@ index d7b46ce..bee0237 100644
 +    CadenceGEMState *s = CADENCE_GEM(obj);
 +    int64_t ppt;
 +
-+    if (!visit_type_int64(v, name, &ppt, errp)) {
++    if (!ptp_visit_error_ppt(v, name, &ppt, errp)) {
 +        return;
 +    }
 +    if (DEVICE(obj)->realized) {
@@ -375,15 +375,12 @@ index d7b46ce..bee0237 100644
 +/* What the time stamp unit shows, and when: two times in nanoseconds */
 +static char *gem_get_tsu_time(Object *obj, Error **errp)
 +{
-+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-+    PTPTime time = ptp_clock_get(&CADENCE_GEM(obj)->tsu.clock, now);
-+
-+    return g_strdup_printf("%" PRId64 " %" PRIu64 ".%09" PRIu32, now, time.sec,
-+                           time.ns);
++    return ptp_clock_describe(&CADENCE_GEM(obj)->tsu.clock,
++                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
  }
  
  static void gem_init(Object *obj)
-@@ -1866,6 +2056,25 @@ static void gem_init(Object *obj)
+@@ -1866,6 +2053,25 @@ static void gem_init(Object *obj)
      sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
  }
  
@@ -409,7 +406,7 @@ index d7b46ce..bee0237 100644
  static const VMStateDescription vmstate_cadence_gem = {
      .name = "cadence_gem",
      .version_id = 5,
-@@ -1882,6 +2091,10 @@ static const VMStateDescription vmstate_cadence_gem = {
+@@ -1882,6 +2088,10 @@ static const VMStateDescription vmstate_cadence_gem = {
          VMSTATE_UINT32_2DARRAY_V(rx_desc, CadenceGEMState,
                                   MAX_PRIORITY_QUEUES, DESC_MAX_NUM_WORDS, 5),
          VMSTATE_END_OF_LIST(),
@@ -420,7 +417,7 @@ index d7b46ce..bee0237 100644
      }
  };
  
-@@ -1901,6 +2114,8 @@ static const Property gem_properties[] = {
+@@ -1901,6 +2111,8 @@ static const Property gem_properties[] = {
                         jumbo_max_len, 10240),
      DEFINE_PROP_BOOL("pcs-enabled", CadenceGEMState,
                         pcs_enabled, false),
@@ -429,7 +426,7 @@ index d7b46ce..bee0237 100644
      DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
      DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
                       TYPE_CADENCE_GEM, CadenceGEMState *),
-@@ -1917,6 +2132,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
+@@ -1917,6 +2129,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
      device_class_set_props(dc, gem_properties);
      dc->vmsd = &vmstate_cadence_gem;
      device_class_set_legacy_reset(dc, gem_reset);
@@ -446,7 +443,7 @@ index d7b46ce..bee0237 100644
  
  static const TypeInfo gem_info = {
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index ef85b85..4f2ba0b 100644
+index ef85b85..13735f0 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
 @@ -28,7 +28,7 @@ system_ss.add(when: 'CONFIG_ALLWINNER_SUN8I_EMAC', if_true: files('allwinner-sun
@@ -454,7 +451,7 @@ index ef85b85..4f2ba0b 100644
  system_ss.add(when: 'CONFIG_MSF2', if_true: files('msf2-emac.c'))
  
 -system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c'))
-+system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'ptp_model.c'))
++system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'ptp_message.c', 'ptp_model.c'))
  system_ss.add(when: 'CONFIG_STELLARIS_ENET', if_true: files('stellaris_enet.c'))
  system_ss.add(when: 'CONFIG_LANCE', if_true: files('lance.c'))
  system_ss.add(when: 'CONFIG_LASI_82596', if_true: files('lasi_i82596.c'))

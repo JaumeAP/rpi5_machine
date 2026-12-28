@@ -10,6 +10,7 @@
 #define HW_GPIO_RP1_GPIO_H
 
 #include "hw/core/sysbus.h"
+#include "hw/core/timed_irq.h"
 #include "qom/object.h"
 #include "qemu/notify.h"
 #include "qemu/units.h"
@@ -73,5 +74,7 @@ struct RP1GpioState {
     uint64_t input;                         /* past its input buffer */
     uint64_t to_peri;                       /* and past INOVER */
 };
+
+TimedPin rp1_gpio_get_pin(RP1GpioState *s, unsigned pin);
 
 #endif /* HW_GPIO_RP1_GPIO_H */

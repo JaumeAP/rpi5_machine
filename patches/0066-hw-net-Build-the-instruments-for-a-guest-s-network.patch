@@ -3,17 +3,18 @@ From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 11:50:29 +0100
 Subject: [PATCH] hw/net: Build the instruments for a guest's network
 
-net_tools.c is a PTP grandmaster, an impairment and a recorder of PTP
-messages, which sit on the cable of any network interface. A frame may now
-have a time of its own, as the change of a line has, which the MAC takes as
-the one it passed at.
+ptp_master.c is a PTP grandmaster, net_impair.c an impairment, ptp_recorder.c
+a recorder of PTP messages and wire_time.c what tells two QEMUs on one cable
+when a frame left the other. They sit on the cable of any network interface,
+which net_tap.c gives them. A frame may now have a time of its own, as the
+change of a line has, which the MAC takes as the one it passed at.
 ---
  hw/arm/Kconfig          | 1 +
- hw/net/Kconfig          | 6 ++++++
+ hw/net/Kconfig          | 7 +++++++
  hw/net/cadence_gem.c    | 6 +++++-
  hw/net/meson.build      | 1 +
  tests/qtest/meson.build | 2 +-
- 5 files changed, 14 insertions(+), 2 deletions(-)
+ 5 files changed, 15 insertions(+), 2 deletions(-)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index f25e4ba..2cc775d 100644
@@ -28,10 +29,10 @@ index f25e4ba..2cc775d 100644
      select RP1
  
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
-index f54b380..5a26eab 100644
+index f54b380..049830b 100644
 --- a/hw/net/Kconfig
 +++ b/hw/net/Kconfig
-@@ -91,12 +91,18 @@ config IMX_FEC
+@@ -91,12 +91,19 @@ config IMX_FEC
  
  config CADENCE
      bool
@@ -45,13 +46,14 @@ index f54b380..5a26eab 100644
 +config NET_TOOLS
 +    bool
 +    depends on CADENCE
++    select INSTRUMENTS
 +    select TIMED_IRQ
 +
  config STELLARIS_ENET
      bool
  
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index d36b12f..36d357d 100644
+index b56b992..3b63aa2 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -29,6 +29,7 @@
@@ -62,7 +64,7 @@ index d36b12f..36d357d 100644
  #include "migration/vmstate.h"
  #include "qapi/error.h"
  #include "qapi/qapi-builtin-type-infos.h"
-@@ -1206,7 +1207,7 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1202,7 +1203,7 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
      bool first_desc = true;
      int maf;
      int q = 0;
@@ -71,17 +73,13 @@ index d36b12f..36d357d 100644
      size_t frame_len = size;
      bool stamped = false;
      PTPTime time;
-@@ -1583,6 +1584,8 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1573,9 +1574,12 @@ static void gem_transmit(CadenceGEMState *s)
                      qemu_receive_packet(qemu_get_queue(s->nic), s->tx_packet,
                                          total_bytes);
                  } else {
 +                    int64_t outer = timed_enter(when);
 +
-                     if (s->phy && GEM_PHY_GET_CLASS(s->phy)->transmit) {
-                         GEM_PHY_GET_CLASS(s->phy)->transmit(s->phy,
-                             s->tx_packet, total_bytes, when);
-@@ -1594,6 +1597,7 @@ static void gem_transmit(CadenceGEMState *s)
-                     }
+                     gem_phy_transmit(s->phy, s->tx_packet, total_bytes, when);
                      qemu_send_packet(qemu_get_queue(s->nic), s->tx_packet,
                                       total_bytes);
 +                    timed_leave(outer);
@@ -89,14 +87,14 @@ index d36b12f..36d357d 100644
  
                  /* Prepare for next packet */
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index a29fb81..3aa640d 100644
+index bf621c5..abf1a40 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
 @@ -30,6 +30,7 @@ system_ss.add(when: 'CONFIG_MSF2', if_true: files('msf2-emac.c'))
  
- system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'ptp_model.c'))
+ system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'gem_phy.c', 'ptp_message.c', 'ptp_model.c'))
  system_ss.add(when: 'CONFIG_BCM54210PE', if_true: files('bcm54210pe.c'))
-+system_ss.add(when: 'CONFIG_NET_TOOLS', if_true: files('net_tools.c'))
++system_ss.add(when: 'CONFIG_NET_TOOLS', if_true: files('net_impair.c', 'net_tap.c', 'ptp_master.c', 'ptp_recorder.c', 'wire_time.c'))
  system_ss.add(when: 'CONFIG_STELLARIS_ENET', if_true: files('stellaris_enet.c'))
  system_ss.add(when: 'CONFIG_LANCE', if_true: files('lance.c'))
  system_ss.add(when: 'CONFIG_LASI_82596', if_true: files('lasi_i82596.c'))

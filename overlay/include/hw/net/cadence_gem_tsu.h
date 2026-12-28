@@ -9,7 +9,7 @@
 #ifndef HW_NET_CADENCE_GEM_TSU_H
 #define HW_NET_CADENCE_GEM_TSU_H
 
-#include "hw/net/ptp_model.h"
+#include "hw/net/ptp_message.h"
 #include "qemu/timer.h"
 
 /* The event registers: event and peer event messages, each way */

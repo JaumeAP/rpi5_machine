@@ -22,8 +22,6 @@
 
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
-#include "qemu/error-report.h"
-#include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-type-infos.h"
@@ -35,18 +33,10 @@
 #include "hw/misc/instruments.h"
 #include "hw/net/bcm54210pe.h"
 #include "migration/vmstate.h"
-#include "system/system.h"
 
 #define SYNC_OUT_NAME   "SYNC_OUT"
 
-typedef struct Pin {
-    NotifierList *watchers;
-    unsigned number;
-    qemu_irq drive;             /* from outside: 0, 1, or -1 for nothing */
-    bool level;                 /* as this was filled in */
-} Pin;
-
-static bool pin_find(const char *name, Pin *pin, Error **errp)
+static bool pin_find(const char *name, TimedPin *pin, Error **errp)
 {
     Object *obj;
     unsigned n;
@@ -63,11 +53,7 @@ static bool pin_find(const char *name, Pin *pin, Error **errp)
                        ": the raspi-cm5 has");
             return false;
         }
-        *pin = (Pin) {
-            .watchers = &BCM54210PE(obj)->watchers,
-            .drive = qdev_get_gpio_in_named(DEVICE(obj), "sync", 0),
-            .level = BCM54210PE(obj)->pin_level,
-        };
+        *pin = bcm54210pe_get_sync_pin(BCM54210PE(obj));
         return true;
     }
     obj = object_resolve_path_type("", TYPE_RP1_GPIO, NULL);
@@ -81,12 +67,7 @@ static bool pin_find(const char *name, Pin *pin, Error **errp)
                    SYNC_OUT_NAME, name, RP1_GPIO_NUM_PINS - 1);
         return false;
     }
-    *pin = (Pin) {
-        .watchers = &RP1_GPIO(obj)->watchers,
-        .number = n,
-        .drive = qdev_get_gpio_in(DEVICE(obj), n),
-        .level = extract64(RP1_GPIO(obj)->level, n, 1),
-    };
+    *pin = rp1_gpio_get_pin(RP1_GPIO(obj), n);
     return true;
 }
 
@@ -121,7 +102,7 @@ struct PulseSourceState {
     uint64_t seed;
     bool enabled;
 
-    Pin pin;
+    TimedPin pin;
     QEMUTimer *timer;
     Noise noise;
     uint64_t count;             /* of periods */
@@ -330,13 +311,11 @@ static void pulse_source_class_init(ObjectClass *klass, const void *data)
 #define TYPE_PIN_RECORDER "pin-recorder"
 OBJECT_DECLARE_SIMPLE_TYPE(PinRecorderState, PIN_RECORDER)
 
-#define PIN_RECORDER_FLUSH_MS   100
-
 typedef struct RecordedPin {
     Notifier notifier;
     PinRecorderState *recorder;
     char *name;
-    Pin pin;
+    TimedPin pin;
 } RecordedPin;
 
 /*
@@ -344,7 +323,8 @@ typedef struct RecordedPin {
  * the order QEMU got to them, which may differ from that of the times by
  * microseconds. First, a line for each pin with its level at the start.
  * "pins" are separated by colons; all that have a name on the 40-pin header
- * and SYNC_OUT without it.
+ * and SYNC_OUT without it. "failed" is true once the file cannot be written
+ * to; it ends there.
  */
 struct PinRecorderState {
     DeviceState parent_obj;
@@ -352,26 +332,15 @@ struct PinRecorderState {
     char *pins;
     char *file_name;
 
-    FILE *file;
+    InstrumentLog log;
     RecordedPin *pin;
     unsigned num_pins;
-    QEMUTimer *flush;
-    Notifier exit;
 };
 
 static void pin_recorder_write(RecordedPin *p, int64_t when, bool level)
 {
-    PinRecorderState *s = p->recorder;
-
-    if (fprintf(s->file, "%" PRId64 " %s %d\n", when, p->name, level) < 0) {
-        error_report_once("pin-recorder: cannot write to %s: %s",
-                          s->file_name, strerror(errno));
-    }
-    /* What a killed QEMU leaves lacks at most this */
-    if (!timer_pending(s->flush)) {
-        timer_mod(s->flush, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
-                            PIN_RECORDER_FLUSH_MS);
-    }
+    instrument_log_printf(&p->recorder->log, "%" PRId64 " %s %d\n", when,
+                          p->name, level);
 }
 
 static void pin_recorder_notify(Notifier *notifier, void *data)
@@ -382,16 +351,6 @@ static void pin_recorder_notify(Notifier *notifier, void *data)
     if (edge->pin == p->pin.number) {
         pin_recorder_write(p, edge->when, edge->level);
     }
-}
-
-static void pin_recorder_flush(void *opaque)
-{
-    fflush(PIN_RECORDER(opaque)->file);
-}
-
-static void pin_recorder_exit(Notifier *notifier, void *data)
-{
-    fflush(container_of(notifier, PinRecorderState, exit)->file);
 }
 
 static char *pin_recorder_all_pins(void)
@@ -416,22 +375,15 @@ static void pin_recorder_realize(DeviceState *dev, Error **errp)
     unsigned num = g_strv_length(names);
     g_autofree RecordedPin *pins = g_new0(RecordedPin, num);
 
-    if (!s->file_name) {
-        error_setg(errp, "a pin-recorder needs a file");
-        return;
-    }
     for (unsigned i = 0; i < num; i++) {
         if (!pin_find(names[i], &pins[i].pin, errp)) {
             return;
         }
     }
-    s->file = fopen(s->file_name, "w");
-    if (!s->file) {
-        error_setg_file_open(errp, errno, s->file_name);
+    if (!instrument_log_open(&s->log, TYPE_PIN_RECORDER, s->file_name, errp)) {
         return;
     }
     instrument_check_time(TYPE_PIN_RECORDER);
-    s->flush = timer_new_ms(QEMU_CLOCK_REALTIME, pin_recorder_flush, s);
     s->pin = g_steal_pointer(&pins);
     s->num_pins = num;
     for (unsigned i = 0; i < num; i++) {
@@ -444,22 +396,23 @@ static void pin_recorder_realize(DeviceState *dev, Error **errp)
                            p->pin.level);
         notifier_list_add(p->pin.watchers, &p->notifier);
     }
-    s->exit.notify = pin_recorder_exit;
-    qemu_add_exit_notifier(&s->exit);
 }
 
 static void pin_recorder_unrealize(DeviceState *dev)
 {
     PinRecorderState *s = PIN_RECORDER(dev);
 
-    qemu_remove_exit_notifier(&s->exit);
     for (unsigned i = 0; i < s->num_pins; i++) {
         notifier_remove(&s->pin[i].notifier);
         g_free(s->pin[i].name);
     }
     g_free(s->pin);
-    timer_free(s->flush);
-    fclose(s->file);
+    instrument_log_close(&s->log);
+}
+
+static bool pin_recorder_get_failed(Object *obj, Error **errp)
+{
+    return PIN_RECORDER(obj)->log.failed;
 }
 
 static const Property pin_recorder_properties[] = {
@@ -482,6 +435,8 @@ static void pin_recorder_class_init(ObjectClass *klass, const void *data)
     dc->vmsd = &vmstate_pin_recorder;
     device_class_set_props(dc, pin_recorder_properties);
     set_bit(DEVICE_CATEGORY_MISC, dc->categories);
+    object_class_property_add_bool(klass, "failed", pin_recorder_get_failed,
+                                   NULL);
 }
 
 /*
@@ -498,8 +453,8 @@ struct PinWireState {
     char *from_name;
     char *to_name;
 
-    Pin from;
-    Pin to;
+    TimedPin from;
+    TimedPin to;
     Notifier notifier;
 };
 

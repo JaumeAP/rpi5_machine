@@ -52,4 +52,19 @@ struct GemPhyClass {
                       uint8_t *out, size_t max, int64_t when);
 };
 
+/*
+ * What the MAC calls. @phy may be NULL, and then nothing happens; so it does
+ * if the PHY has no such method. The first two say whether they did it.
+ */
+bool gem_phy_vendor_read(GemPhyState *phy, unsigned reg, int64_t when,
+                         uint16_t *value);
+bool gem_phy_vendor_write(GemPhyState *phy, unsigned reg, uint16_t value,
+                          int64_t when);
+void gem_phy_cold_reset(GemPhyState *phy);
+void gem_phy_soft_reset(GemPhyState *phy);
+void gem_phy_link(GemPhyState *phy, bool up);
+void gem_phy_transmit(GemPhyState *phy, uint8_t *buf, size_t len, int64_t when);
+size_t gem_phy_receive(GemPhyState *phy, const uint8_t *buf, size_t len,
+                       uint8_t *out, size_t max, int64_t when);
+
 #endif /* HW_NET_GEM_PHY_H */

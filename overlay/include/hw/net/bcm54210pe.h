@@ -9,6 +9,7 @@
 #ifndef HW_NET_BCM54210PE_H
 #define HW_NET_BCM54210PE_H
 
+#include "hw/core/timed_irq.h"
 #include "hw/net/gem_phy.h"
 #include "hw/net/ptp_model.h"
 #include "qemu/notify.h"
@@ -30,7 +31,7 @@ typedef struct BCM54210PETimestamp {
  * Named GPIO input "sync": what a device outside drives the SYNC_OUT pin to.
  * Named GPIO input "reset": the reset pin, active low. It resets what this
  * device has; the registers below 16 are the MAC model's.
- * Named GPIO output "sync-out":the level of that pin, whoever drives it.
+ * Named GPIO output "sync-out": the level of that pin, whoever drives it.
  * Named GPIO output "int": the interrupt pin, low while there is one.
  *
  * Properties, all times in nanoseconds; the ones without a source for their
@@ -100,5 +101,8 @@ struct BCM54210PEState {
     int64_t edge;                           /* when the output changes */
     QEMUTimer *timer;
 };
+
+/* SYNC_OUT */
+TimedPin bcm54210pe_get_sync_pin(BCM54210PEState *s);
 
 #endif /* HW_NET_BCM54210PE_H */

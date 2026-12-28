@@ -1340,6 +1340,86 @@ static void test_recorder_ask(void)
         "0.000000000\n");
 }
 
+/* An error out of range is refused, and the one there was stays */
+static void test_error_range(void)
+{
+    static const char *const clock[][2] = {
+        { PHY, "clock-error-ppt" }, { "/machine/rp1/gem", "tsu-error-ppt" },
+    };
+    PTPTest t;
+
+    cm5_init(&t, "");
+    for (int i = 0; i < ARRAY_SIZE(clock); i++) {
+        qtest_qmp_assert_success(t.qts, "{ 'execute': 'qom-set',"
+            " 'arguments': { 'path': %s, 'property': %s,"
+            " 'value': -1000000000 } }", clock[i][0], clock[i][1]);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            QDict *rsp = qtest_qmp(t.qts, "{ 'execute': 'qom-set',"
+                " 'arguments': { 'path': %s, 'property': %s, 'value': %d } }",
+                clock[i][0], clock[i][1], sign * 1000000001);
+
+            g_assert_true(qdict_haskey(rsp, "error"));
+            qobject_unref(rsp);
+            rsp = qtest_qmp(t.qts, "{ 'execute': 'qom-get',"
+                " 'arguments': { 'path': %s, 'property': %s } }",
+                clock[i][0], clock[i][1]);
+            g_assert_cmpint(qdict_get_int(rsp, "return"), ==, -1000000000);
+            qobject_unref(rsp);
+        }
+    }
+    ptp_test_quit(&t);
+}
+
+/*
+ * Two machines on one cable tell each other when a frame was on it: the time
+ * by the host's clock follows the frame, after a mark. Here the test is the
+ * other machine, which finds how far apart that clock and this machine's are
+ * in the first frame it gets.
+ */
+static void test_wire_time(void)
+{
+    uint8_t frame[256], got[256];
+    uint64_t desc;
+    int64_t offset, now;
+    size_t len;
+    PTPTest t;
+
+    ptp_test_init(&t, PI5, "-device wire-time,netdev=cable "
+                  "-device ptp-master,netdev=cable,"
+                  "transport=l2,time=1000 -device net-impair,netdev=cable,"
+                  "direction=to-guest,delay=250");
+    ring_setup(&t);
+    tsu_start(&t, 0, 0);
+    gem_writel(&t, RXBDCTRL, BDCTRL_TS_ALL);
+    qtest_clock_step(t.qts, MILLISECOND);
+
+    now = time_now(&t);
+    len = ptp_message(frame, L2_HDR, SYNC, 2, 7);
+    transmit(&t, frame, len);
+    g_assert_cmpuint(peer_recv(&t, got, sizeof(got)), ==, len + 16);
+    g_assert_cmpmem(got, len, frame, len);
+    offset = now - (int64_t)ldq_be_p(got + len + 8);
+
+    /* It left 5 us ago, and the impairment adds to that */
+    memcpy(frame + len, got + len, 8);
+    stq_be_p(frame + len + 8, now - 5000 - offset);
+    desc = peer_send(&t, frame, len + 16);
+    g_assert_cmpuint(desc_time(&t, desc), ==, (now - 5000 + 250) / 20 * 20);
+    /* The mark is gone */
+    g_assert_cmpuint(qtest_readl(t.qts, desc + 4) & 0x1fff, ==, len);
+
+    /* What an instrument sends keeps its time, although QEMU is late */
+    qtest_qmp_assert_success(t.qts, "{ 'execute': 'stop' }");
+    qtest_clock_step(t.qts, 1500 * MILLISECOND);
+    qtest_qmp_assert_success(t.qts, "{ 'execute': 'cont' }");
+    qtest_clock_step(t.qts, MILLISECOND);
+    desc += 2 * DESC_SIZE;
+    g_assert_cmphex(qtest_readb(t.qts, RX_BUF + 2 * RX_BUF_SIZE + L2_HDR), ==,
+                    SYNC);
+    g_assert_cmpuint(desc_time(&t, desc), ==, SECOND + 240);
+    ptp_test_quit(&t);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1360,6 +1440,8 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-ptp/moving", test_moving);
     qtest_add_func("/rp1-ptp/master", test_master);
     qtest_add_func("/rp1-ptp/recorder-ask", test_recorder_ask);
+    qtest_add_func("/rp1-ptp/wire-time", test_wire_time);
+    qtest_add_func("/rp1-ptp/error-range", test_error_range);
 
     return g_test_run();
 }

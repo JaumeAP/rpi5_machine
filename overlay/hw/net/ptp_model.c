@@ -8,14 +8,11 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
-#include "qemu/bswap.h"
+#include "qapi/visitor.h"
+#include "qemu/bitops.h"
 #include "qemu/host-utils.h"
 #include "qemu/timer.h"
-#include "exec/icount.h"
-#include "net/net.h"
-#include "system/cpu-timers.h"
 #include "hw/net/ptp_model.h"
-#include "net/eth.h"
 
 #define PPT_ONE                 1000000000000ULL
 
@@ -102,7 +99,7 @@ void ptp_clock_set_oscillator(PTPClock *c, int64_t now, uint32_t hz,
     uint64_t lo = 0, hi = hz;
 
     assert(hz < NANOSECONDS_PER_SECOND);
-    ppt = MAX(MIN(ppt, PTP_CLOCK_MAX_ERROR_PPT), -PTP_CLOCK_MAX_ERROR_PPT);
+    assert(ppt >= -PTP_CLOCK_MAX_ERROR_PPT && ppt <= PTP_CLOCK_MAX_ERROR_PPT);
     /* Rounded up, so that a whole number of ticks is over when it should be */
     if (divu128(&lo, &hi, NANOSECONDS_PER_SECOND)) {
         lo++;
@@ -204,6 +201,30 @@ int64_t ptp_clock_when(const PTPClock *c, PTPTime time)
     return span->start + lo + more;
 }
 
+char *ptp_clock_describe(const PTPClock *c, int64_t when)
+{
+    PTPTime time = ptp_clock_get(c, when);
+
+    return g_strdup_printf("%" PRId64 " %" PRIu64 ".%09" PRIu32, when, time.sec,
+                           time.ns);
+}
+
+bool ptp_visit_error_ppt(Visitor *v, const char *name, int64_t *ppt,
+                         Error **errp)
+{
+    int64_t value;
+
+    if (!visit_type_int64(v, name, &value, errp)) {
+        return false;
+    }
+    if (value < -PTP_CLOCK_MAX_ERROR_PPT || value > PTP_CLOCK_MAX_ERROR_PPT) {
+        error_setg(errp, "%s is up to 10^9, a part in a thousand", name);
+        return false;
+    }
+    *ppt = value;
+    return true;
+}
+
 const VMStateDescription vmstate_ptp_time = {
     .name = "ptp-time",
     .version_id = 1,
@@ -254,95 +275,3 @@ const VMStateDescription vmstate_ptp_clock = {
         VMSTATE_END_OF_LIST()
     }
 };
-
-bool ptp_frame_parse(const uint8_t *buf, size_t len, PTPFrame *ptp)
-{
-    const size_t l3 = sizeof(struct eth_header);
-    uint16_t port = PTP_EVENT_PORT;
-
-    ptp->udp = 0;
-    if (len < l3) {
-        return false;
-    }
-
-    switch (lduw_be_p(buf + 12)) {
-    case ETH_P_PTP:
-        ptp->transport = PTP_OVER_ETHERNET;
-        ptp->header = l3;
-        break;
-    case ETH_P_IP:
-        /* Version 4 and a header of 20 bytes, UDP, not a later fragment */
-        if (len < l3 + 28 || buf[l3] != 0x45 || buf[l3 + 9] != IP_PROTO_UDP ||
-            (lduw_be_p(buf + l3 + 6) & 0x1fff)) {
-            return false;
-        }
-        ptp->transport = PTP_OVER_UDP4;
-        ptp->udp = l3 + 20;
-        ptp->header = ptp->udp + 8;
-        break;
-    case ETH_P_IPV6:
-        if (len < l3 + 48 || buf[l3] >> 4 != 6 || buf[l3 + 6] != IP_PROTO_UDP) {
-            return false;
-        }
-        ptp->transport = PTP_OVER_UDP6;
-        ptp->udp = l3 + 40;
-        ptp->header = ptp->udp + 8;
-        break;
-    default:
-        return false;
-    }
-
-    if (ptp->udp) {
-        port = lduw_be_p(buf + ptp->udp + 2);
-        if (port != PTP_EVENT_PORT && port != PTP_GENERAL_PORT) {
-            return false;
-        }
-    }
-    if (len < ptp->header + PTP_HDR_LEN ||
-        (buf[ptp->header + 1] & 0xf) != 2) {
-        return false;
-    }
-
-    ptp->multicast = buf[0] & 1;
-    ptp->type = buf[ptp->header] & 0xf;
-    ptp->minor = buf[ptp->header + 1] >> 4;
-    ptp->sequence_id = lduw_be_p(buf + ptp->header + PTP_HDR_SEQUENCE_ID);
-    ptp->event = port == PTP_EVENT_PORT && ptp->type <= PTP_MSG_PDELAY_RESP;
-    return true;
-}
-
-static const uint8_t ptp_wire_magic[8] = "\x1fwire\x15\x88\x02";
-
-size_t ptp_wire_seal(uint8_t *buf, size_t len, int64_t when)
-{
-    if (icount_enabled()) {
-        return len;
-    }
-    memcpy(buf + len, ptp_wire_magic, sizeof(ptp_wire_magic));
-    stq_be_p(buf + len + sizeof(ptp_wire_magic),
-             when - cpu_get_clock_offset());
-    return len + PTP_WIRE_TRAILER_LEN;
-}
-
-size_t ptp_wire_open(const uint8_t *buf, size_t len, int64_t *when)
-{
-    const uint8_t *trailer = buf + len - PTP_WIRE_TRAILER_LEN;
-
-    *when = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    if (len < sizeof(struct eth_header) + PTP_WIRE_TRAILER_LEN ||
-        memcmp(trailer, ptp_wire_magic, sizeof(ptp_wire_magic))) {
-        return len;
-    }
-    if (!icount_enabled()) {
-        *when = ldq_be_p(trailer + sizeof(ptp_wire_magic)) +
-                cpu_get_clock_offset();
-    }
-    return len - PTP_WIRE_TRAILER_LEN;
-}
-
-void ptp_timestamp_put(uint8_t *buf, PTPTime time)
-{
-    stw_be_p(buf, time.sec >> 32);
-    stl_be_p(buf + 2, time.sec);
-    stl_be_p(buf + 6, time.ns);
-}

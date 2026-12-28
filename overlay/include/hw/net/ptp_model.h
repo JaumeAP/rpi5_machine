@@ -52,7 +52,7 @@ void ptp_clock_reset(PTPClock *c, int64_t now);
 
 /*
  * Settings that hold from @now on. An oscillator of 0 Hz stands still; the
- * others are below 1 GHz, and @ppt parts in 10^12 too fast.
+ * others are below 1 GHz, and @ppt parts in 10^12 too fast, or slow.
  */
 void ptp_clock_set_oscillator(PTPClock *c, int64_t now, uint32_t hz,
                               int64_t ppt);
@@ -62,6 +62,13 @@ void ptp_clock_step(PTPClock *c, int64_t now, int64_t ns);
 
 /* What the clock shows, or did, at @when */
 PTPTime ptp_clock_get(const PTPClock *c, int64_t when);
+
+/* That, for a person or a script: @when, and seconds with nanoseconds */
+char *ptp_clock_describe(const PTPClock *c, int64_t when);
+
+/* Read a property for @ppt, which it leaves alone if the value is too large */
+bool ptp_visit_error_ppt(Visitor *v, const char *name, int64_t *ppt,
+                         Error **errp);
 
 /*
  * The first nanosecond of QEMU_CLOCK_VIRTUAL at which the clock shows @time
@@ -83,66 +90,5 @@ static inline int ptp_time_cmp(PTPTime a, PTPTime b)
 
 extern const VMStateDescription vmstate_ptp_clock;
 extern const VMStateDescription vmstate_ptp_time;
-
-/* IEEE 1588-2019, annexes C and E: UDP destination ports, and an EtherType */
-#define PTP_EVENT_PORT          319
-#define PTP_GENERAL_PORT        320
-#define ETH_P_PTP               0x88f7
-
-/* messageType of the messages whose passage is timed, IEEE 1588-2019 13.3 */
-enum {
-    PTP_MSG_SYNC = 0,
-    PTP_MSG_DELAY_REQ = 1,
-    PTP_MSG_PDELAY_REQ = 2,
-    PTP_MSG_PDELAY_RESP = 3,
-};
-
-/* Offsets in the header common to all messages, and what follows it */
-#define PTP_HDR_LEN             34
-#define PTP_HDR_CORRECTION      8
-#define PTP_HDR_SEQUENCE_ID     30
-#define PTP_TIMESTAMP_LEN       10
-
-typedef enum PTPTransport {
-    PTP_OVER_ETHERNET,
-    PTP_OVER_UDP4,
-    PTP_OVER_UDP6,
-} PTPTransport;
-
-typedef struct PTPFrame {
-    PTPTransport transport;
-    size_t header;          /* where the PTP header starts in the frame */
-    size_t udp;             /* where the UDP header does, but on Ethernet */
-    bool multicast;         /* the destination Ethernet address is */
-    bool event;             /* an event message, whose passage is timed */
-    uint8_t type;           /* messageType */
-    uint8_t minor;          /* minorVersionPTP */
-    uint16_t sequence_id;
-} PTPFrame;
-
-/*
- * Whether the Ethernet frame @buf is a PTP version 2 message, in Ethernet or
- * to UDP ports 319 and 320 over IPv4 or IPv6, and what of it matters to a
- * time stamper. Frames with a VLAN tag and IP packets with options or
- * extension headers are not looked into.
- */
-bool ptp_frame_parse(const uint8_t *buf, size_t len, PTPFrame *ptp);
-
-/*
- * The time at which a frame passed, for models that share one host clock but
- * not one QEMU_CLOCK_VIRTUAL. The sender appends to the frame when it left,
- * by the host's clock; the receiver takes that off and turns it into its own
- * virtual time. Frames without the trailer passed now, as do all of them
- * under -icount, whose virtual time is not tied to the host's.
- */
-#define PTP_WIRE_TRAILER_LEN    16
-
-/* Append @when to the @len bytes of @buf, which has room; the new length */
-size_t ptp_wire_seal(uint8_t *buf, size_t len, int64_t when);
-/* Read when the frame passed into @when; its length without the trailer */
-size_t ptp_wire_open(const uint8_t *buf, size_t len, int64_t *when);
-
-/* Write @time as the Timestamp of a message, IEEE 1588-2019 5.3.3 */
-void ptp_timestamp_put(uint8_t *buf, PTPTime time);
 
 #endif /* HW_NET_PTP_MODEL_H */

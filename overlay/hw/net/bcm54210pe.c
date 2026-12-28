@@ -41,6 +41,7 @@
 #include "hw/core/registerfields.h"
 #include "hw/core/timed_irq.h"
 #include "hw/net/bcm54210pe.h"
+#include "hw/net/ptp_message.h"
 #include "migration/vmstate.h"
 #include "trace.h"
 
@@ -359,6 +360,15 @@ static void bcm54210pe_set_sync(void *opaque, int n, int level)
 
     s->ext_level = level > 0;
     bcm54210pe_update_pin(s, timed_irq_when());
+}
+
+TimedPin bcm54210pe_get_sync_pin(BCM54210PEState *s)
+{
+    return (TimedPin) {
+        .watchers = &s->watchers,
+        .drive = qdev_get_gpio_in_named(DEVICE(s), "sync", 0),
+        .level = s->pin_level,
+    };
 }
 
 static uint16_t bcm54210pe_exp_read(BCM54210PEState *s, unsigned reg)
@@ -725,7 +735,7 @@ static void bcm54210pe_set_error(Object *obj, Visitor *v, const char *name,
 {
     BCM54210PEState *s = BCM54210PE(obj);
 
-    if (visit_type_int64(v, name, &s->clock_error_ppt, errp) &&
+    if (ptp_visit_error_ppt(v, name, &s->clock_error_ppt, errp) &&
         DEVICE(obj)->realized) {
         bcm54210pe_update_oscillator(s, bcm54210pe_now());
     }
@@ -733,11 +743,7 @@ static void bcm54210pe_set_error(Object *obj, Visitor *v, const char *name,
 
 static char *bcm54210pe_get_time(Object *obj, Error **errp)
 {
-    int64_t now = bcm54210pe_now();
-    PTPTime time = ptp_clock_get(&BCM54210PE(obj)->clock, now);
-
-    return g_strdup_printf("%" PRId64 " %" PRIu64 ".%09" PRIu32, now, time.sec,
-                           time.ns);
+    return ptp_clock_describe(&BCM54210PE(obj)->clock, bcm54210pe_now());
 }
 
 static const VMStateDescription vmstate_bcm54210pe_timestamp = {

@@ -195,6 +195,11 @@ nanoseconds of the machine's time, and errors in parts in 10^12 (`ppt`: 1 ppb is
    <time stamp>`, with the grandmaster and priorities of an Announce. `ask=on`
    makes it a client that asks the guest's master for its time, so that the
    file has the four time stamps of an exchange.
+7. `wire-time,netdev=cable`: for two Pis on one cable, in the fast mode (section
+   6). What a `net-impair` does to a frame counts in its time stamps.
+
+The two recorders have a property `failed`, true once their file cannot be
+written to; a recording ends there, and QEMU says so in `console.log`.
 
 Masters are at the far end of the cable; the others follow in the order of the
 command line, the last the nearest to the guest. `vlan` makes a master one of
@@ -260,16 +265,16 @@ SHA-256 against the one Raspberry Pi publishes.
    clocks work there and are not to be trusted.
 
 Two Pis on one cable, in the fast mode, can tell each other when a frame left by
-the host's clock. Without it a delay of the host counts as one of the cable, and
+the host's clock, with a `wire-time` on each. Without it a delay of the host counts as one of the cable, and
 `ptp4l` is hundreds of microseconds off; with it, tens of nanoseconds. In the
 exact mode each has a time of its own, so that this is refused there.
 
 ```
 $ cable=dgram,local.type=inet,local.host=127.0.0.1,remote.type=inet,remote.host=127.0.0.1
 $ scripts/rpi5-lab start pis/one --mode fast --mac 02:00:00:00:00:01 \
-      --network $cable,local.port=23101,remote.port=23102 -- -global cadence_gem.wire-time=on
+      --network $cable,local.port=23101,remote.port=23102 --device wire-time,netdev=cable
 $ scripts/rpi5-lab start pis/two --mode fast --mac 02:00:00:00:00:02 \
-      --network $cable,local.port=23102,remote.port=23101 -- -global cadence_gem.wire-time=on
+      --network $cable,local.port=23102,remote.port=23101 --device wire-time,netdev=cable
 ```
 
 ## 7. What is reproduced

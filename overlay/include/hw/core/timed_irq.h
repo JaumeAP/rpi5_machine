@@ -10,6 +10,7 @@
 #define HW_CORE_TIMED_IRQ_H
 
 #include "hw/core/irq.h"
+#include "qemu/notify.h"
 
 /*
  * A device that drives a line from a timer runs some microseconds after the
@@ -37,5 +38,13 @@ typedef struct TimedEdge {
     bool level;
     int64_t when;
 } TimedEdge;
+
+/* A pin as those devices give it to whoever is beside the board */
+typedef struct TimedPin {
+    NotifierList *watchers;     /* of its changes, and maybe of other pins' */
+    unsigned number;            /* the one of its TimedEdges */
+    qemu_irq drive;             /* from outside: 0, 1, or -1 for nothing */
+    bool level;                 /* now */
+} TimedPin;
 
 #endif /* HW_CORE_TIMED_IRQ_H */

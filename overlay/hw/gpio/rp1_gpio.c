@@ -228,6 +228,16 @@ static bool rp1_gpio_to_peri(RP1GpioState *s, unsigned pin)
                              extract64(s->input, pin, 1));
 }
 
+TimedPin rp1_gpio_get_pin(RP1GpioState *s, unsigned pin)
+{
+    return (TimedPin) {
+        .watchers = &s->watchers,
+        .number = pin,
+        .drive = qdev_get_gpio_in(DEVICE(s), pin),
+        .level = extract64(s->level, pin, 1),
+    };
+}
+
 /* Work out the pin's level again, and latch the edges that makes */
 static void rp1_gpio_update_level(RP1GpioState *s, unsigned pin)
 {
