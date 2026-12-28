@@ -27,7 +27,6 @@
 + /soc@107c000000/nvmem/nvmem_cust:status = "disabled"
 + /soc@107c000000/nvmem/nvmem_mac:status = "disabled"
 + /soc@107c000000/nvmem/nvmem_priv:status = "disabled"
-~ /axi/pcie@1000120000/rp1/mailbox@8000:status = "disabled" (was "okay")
 - /axi/pcie@1000120000/rp1/spi@4c000:dmas
 - /axi/pcie@1000120000/rp1/spi@4c000:dma-names
 - /axi/pcie@1000120000/rp1/spi@50000:dmas
@@ -47,7 +46,6 @@
 - /axi/pcie@1000120000/rp1/spi@6c000:dmas
 - /axi/pcie@1000120000/rp1/spi@6c000:dma-names
 ~ /axi/pcie@1000120000/rp1/ethernet@100000:local-mac-address = [52 54 00 12 34 56] (was [00 00 00 00 00 00])
-~ /axi/pcie@1000120000/rp1/pio@178000:status = "disabled" (was "okay")
 ~ /axi/pcie@1000120000/rp1/dma@188000:status = "disabled" (was "okay")
 + /axi/iommu@5100:status = "disabled"
 + /axi/iommu@5200:status = "disabled"
@@ -59,7 +57,6 @@
 + /axi/codec@800000:status = "disabled"
 ~ /axi/pisp_be@880000:status = "disabled" (was "okay")
 + /axi/mmc@1100000/wifi@1:status = "disabled"
-+ /rp1_firmware:status = "disabled"
 + /chosen:rpi-sdram-size-gbit = <0x10>
 + /chosen:overlay_prefix = "overlays/"
 + /chosen:os_prefix = ""
