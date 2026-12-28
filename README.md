@@ -116,6 +116,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/misc/pin_tools.c           pulse source, recorder and wire for pins
   hw/misc/instruments.c         what the instruments have in common
   hw/net/bcm54210pe.c           Ethernet PHY of the Compute Module 5
+  hw/net/gem_phy.c              what the Ethernet MAC's driver may choose of a PHY
   hw/net/cadence_gem_tsu.c      time stamp unit of the RP1's Ethernet MAC
   hw/net/ptp_model.c            clocks for both
   hw/net/ptp_message.c          PTP messages, for these and what follows

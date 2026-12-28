@@ -3,8 +3,9 @@ From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 11:17:05 +0100
 Subject: [PATCH] hw/misc: Build the instruments for a Raspberry Pi's pins
 
-instruments.c is what instruments have in common, and pin_tools.c is a pulse source, a recorder of pin changes and a wire, for
-the pins of the RP1 and of the BCM54210PE.
+instruments.c is what instruments have in common, and pin_tools.c is a
+pulse source, a recorder of pin changes and a wire, for the pins of the
+RP1 and of the BCM54210PE.
 ---
  hw/arm/Kconfig          |  1 +
  hw/misc/Kconfig         | 10 ++++++++++
