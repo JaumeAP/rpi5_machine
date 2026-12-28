@@ -169,7 +169,7 @@ static uint32_t rp1_gpio_status(RP1GpioState *s, unsigned pin)
     status = FIELD_DP32(status, STATUS, INFROMPAD, in);
     status = FIELD_DP32(status, STATUS, INFILTERED, in);
     status = FIELD_DP32(status, STATUS, INTOPERI,
-        rp1_gpio_override(FIELD_EX32(ctrl, CTRL, INOVER), in));
+                        extract64(s->to_peri, pin, 1));
     status |= in ? R_EVENT_LEVEL_HIGH_MASK | R_EVENT_DB_LEVEL_HIGH_MASK
                  : R_EVENT_LEVEL_LOW_MASK | R_EVENT_DB_LEVEL_LOW_MASK;
 
@@ -222,6 +222,12 @@ static void rp1_gpio_update_irq(RP1GpioState *s, unsigned bank)
     qemu_set_irq(s->irq[bank], !!rp1_gpio_ints(s, DEST_PCIE, bank));
 }
 
+static bool rp1_gpio_to_peri(RP1GpioState *s, unsigned pin)
+{
+    return rp1_gpio_override(FIELD_EX32(s->ctrl[pin], CTRL, INOVER),
+                             extract64(s->input, pin, 1));
+}
+
 /* Work out the pin's level again, and latch the edges that makes */
 static void rp1_gpio_update_level(RP1GpioState *s, unsigned pin)
 {
@@ -242,6 +248,15 @@ static void rp1_gpio_update_level(RP1GpioState *s, unsigned pin)
         s->input = deposit64(s->input, pin, 1, in);
         s->edges[pin] |= in ? R_EVENT_EDGE_HIGH_MASK | R_EVENT_F_EDGE_HIGH_MASK
                             : R_EVENT_EDGE_LOW_MASK | R_EVENT_F_EDGE_LOW_MASK;
+    }
+    in = rp1_gpio_to_peri(s, pin);
+    if (in != extract64(s->to_peri, pin, 1)) {
+        s->to_peri = deposit64(s->to_peri, pin, 1, in);
+        notifier_list_notify(&s->input_watchers, &(TimedEdge) {
+            .pin = pin,
+            .level = in,
+            .when = timed_irq_when(),
+        });
     }
 }
 
@@ -575,6 +590,7 @@ static void rp1_gpio_init(Object *obj)
         sysbus_init_irq(sbd, &s->irq[bank]);
     }
     notifier_list_init(&s->watchers);
+    notifier_list_init(&s->input_watchers);
     qdev_init_gpio_in(DEVICE(obj), rp1_gpio_set_input, RP1_GPIO_NUM_PINS);
     qdev_init_gpio_in_named(DEVICE(obj), rp1_gpio_set_func_out, "func-out",
                             RP1_GPIO_NUM_FUNCS * RP1_GPIO_NUM_PINS);
@@ -589,10 +605,21 @@ static void rp1_gpio_init(Object *obj)
     }
 }
 
+static int rp1_gpio_post_load(void *opaque, int version_id)
+{
+    RP1GpioState *s = RP1_GPIO(opaque);
+
+    for (unsigned pin = 0; pin < RP1_GPIO_NUM_PINS; pin++) {
+        s->to_peri = deposit64(s->to_peri, pin, 1, rp1_gpio_to_peri(s, pin));
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_rp1_gpio = {
     .name = TYPE_RP1_GPIO,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = rp1_gpio_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(ctrl, RP1GpioState, RP1_GPIO_NUM_PINS),
         VMSTATE_UINT32_ARRAY(edges, RP1GpioState, RP1_GPIO_NUM_PINS),

@@ -51,7 +51,9 @@ struct RP1GpioState {
     MemoryRegion pads;
     qemu_irq irq[RP1_GPIO_NUM_BANKS];
     qemu_irq pin[RP1_GPIO_NUM_PINS];
-    NotifierList watchers;                  /* of every pin: a TimedEdge */
+    /* Of every pin, a TimedEdge: its level, and what the peripherals see */
+    NotifierList watchers;
+    NotifierList input_watchers;
 
     uint32_t ctrl[RP1_GPIO_NUM_PINS];
     uint32_t edges[RP1_GPIO_NUM_PINS];      /* STATUS's latched events */
@@ -69,6 +71,7 @@ struct RP1GpioState {
     uint64_t func_level[RP1_GPIO_NUM_FUNCS];
     uint64_t level;                         /* of the pin */
     uint64_t input;                         /* past its input buffer */
+    uint64_t to_peri;                       /* and past INOVER */
 };
 
 #endif /* HW_GPIO_RP1_GPIO_H */

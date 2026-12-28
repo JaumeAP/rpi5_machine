@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:35:36 +0100
+Subject: [PATCH] hw/misc: Add the RP1's programmable I/O and its firmware's
+ interface
+
+rp1_pio.c is the block, four state machines that run programs on the
+header's pins; rp1_firmware.c answers the host's requests to use it, by
+the doorbells of SYSCFG and the shared SRAM.
+---
+ hw/misc/meson.build     | 2 +-
+ hw/misc/trace-events    | 8 ++++++++
+ tests/qtest/meson.build | 2 +-
+ 3 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index 2650cd0..29a209c 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -102,7 +102,7 @@ system_ss.add(when: 'CONFIG_BCM2835_THERMAL', if_true: files('bcm2835_thermal.c'
+ system_ss.add(when: 'CONFIG_BCM2838_RNG200', if_true: files('bcm2838_rng200.c'))
+ system_ss.add(when: 'CONFIG_BCM2838_THERMAL', if_true: files('bcm2838_thermal.c'))
+ system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
+-system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_pwm.c'))
++system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_firmware.c', 'rp1_pio.c', 'rp1_pwm.c'))
+ system_ss.add(when: 'CONFIG_PIN_TOOLS', if_true: files('pin_tools.c'))
+ system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
+ system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
+diff --git a/hw/misc/trace-events b/hw/misc/trace-events
+index a7a67a9..bf1cbed 100644
+--- a/hw/misc/trace-events
++++ b/hw/misc/trace-events
+@@ -434,6 +434,14 @@ rp1_adc_write(uint64_t offset, uint64_t value) "[0x%04" PRIx64 "] <- 0x%08" PRIx
+ rp1_clocks_read(uint64_t offset, uint32_t value) "[0x%05" PRIx64 "] -> 0x%08" PRIx32
+ rp1_clocks_write(uint64_t offset, uint64_t value) "[0x%05" PRIx64 "] <- 0x%08" PRIx64
+ 
++# rp1_firmware.c
++rp1_firmware(unsigned op, uint32_t len, int rc, uint32_t reply_len) "request 0x%04x of %u bytes: %d, %u bytes"
++
++# rp1_pio.c
++rp1_pio_read(uint32_t offset, uint32_t value) "[0x%03x] -> 0x%08x"
++rp1_pio_write(uint32_t offset, uint32_t value) "[0x%03x] <- 0x%08x"
++rp1_pio_pins(int64_t when, uint32_t out, uint32_t oe) "at %" PRId64 ": out 0x%08x, enabled 0x%08x"
++
+ # rp1_pwm.c
+ rp1_pwm_read(const char *id, uint64_t offset, uint32_t value) "%s: [0x%04" PRIx64 "] -> 0x%08" PRIx32
+ rp1_pwm_write(const char *id, uint64_t offset, uint64_t value) "%s: [0x%04" PRIx64 "] <- 0x%08" PRIx64
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index efa1f6d..4390ecf 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -291,7 +291,7 @@ qtests_aarch64 = \
+   (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
+   (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
+     ['bcm2711-emmc2-test', 'bcm2838-genet-test'] : []) + \
+-  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test', 'pin-tools-test'] : []) +  \
++  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test', 'rp1-pio-test', 'pin-tools-test'] : []) +  \
+   (config_all_accel.has_key('CONFIG_TCG') and                                            \
+    config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_ASPEED_SOC') ? qtests_aspeed64 : []) + \

@@ -330,17 +330,14 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "brcm,syscon-piarbctl",
     "brcm,brcm2711-dvp",
     "brcm,bcm2835-spi",
-    /* Clients of the VideoCore firmware (mailbox) or of RP1's */
+    /* A client of the VideoCore firmware (mailbox) */
     "raspberrypi,rpi-otp",
-    "raspberrypi,rp1-firmware",
     /*
      * The firmware's framebuffer, whose Linux driver (bcm2708_fb) takes a
      * channel of the DMA controller above
      */
     "brcm,bcm2708-fb",
     /* The RP1's peripherals */
-    "raspberrypi,rp1-mbox",
-    "raspberrypi,rp1-pio",
     "snps,axi-dma-1.01a",
     /*
      * Behind modelled devices: the Bluetooth radio on UARTA, the Wi-Fi

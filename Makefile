@@ -9,7 +9,7 @@
 BUILD_DIR   ?= build
 QEMU_SRC    := $(CURDIR)/qemu
 QEMU_BIN    := $(BUILD_DIR)/qemu-system-aarch64
-QTESTS      := raspi5b-test rp1-test rp1-ptp-test pin-tools-test \
+QTESTS      := raspi5b-test rp1-test rp1-ptp-test rp1-pio-test pin-tools-test \
                bcm2711-emmc2-test
 QTEST_BINS  := $(QTESTS:%=$(BUILD_DIR)/tests/qtest/%)
 DTMERGE     := $(BUILD_DIR)/dtmerge

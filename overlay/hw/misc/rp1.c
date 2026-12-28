@@ -80,6 +80,7 @@ REG32(INTSTATH,                 0x10c)
                                  R_MSIX_CFG_TC_MASK | R_MSIX_CFG_FUNC_MASK)
 
 #define RP1_SYSINFO_BASE        0x000000
+#define RP1_SYSCFG_BASE         0x008000
 #define RP1_CLOCKS_BASE         0x018000
 #define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
@@ -91,6 +92,7 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_PADS_BASE           0x0f0000
 #define RP1_ETH_BASE            0x100000
 #define RP1_PCIE_CFG_BASE       0x108000
+#define RP1_PIO_BASE            0x178000
 #define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
 
@@ -144,9 +146,11 @@ enum {
     RP1_INT_USBHOST1_0 = 36,
     RP1_INT_PWM1 = 41,
     RP1_INT_UART1,
+    RP1_INT_PIO_0 = 50,
     RP1_INT_ADC_FIFO = 52,
     RP1_INT_SPI6 = 54,
     RP1_INT_SPI8 = 56,
+    RP1_INT_SYSCFG = 58,
 };
 
 /*
@@ -159,7 +163,6 @@ static const struct {
     uint32_t size;
 } rp1_unimp[] = {
     { "rp1.tbman",             0x004000, RP1_BLOCK_SIZE },
-    { "rp1.syscfg",            0x008000, RP1_BLOCK_SIZE },
     { "rp1.otp",               0x00c000, RP1_BLOCK_SIZE },
     { "rp1.power",             0x010000, RP1_BLOCK_SIZE },
     { "rp1.resets",            0x014000, RP1_BLOCK_SIZE },
@@ -189,7 +192,6 @@ static const struct {
     { "rp1.rosc1",             0x16c000, RP1_BLOCK_SIZE },
     { "rp1.vbusctrl",          0x170000, RP1_BLOCK_SIZE },
     { "rp1.ticks",             0x174000, RP1_BLOCK_SIZE },
-    { "rp1.pio",               0x178000, RP1_BLOCK_SIZE },
     { "rp1.dma",               0x188000, RP1_BLOCK_SIZE },
     /*
      * Under the models, whose DWC3 has no device-mode registers: Linux
@@ -437,6 +439,30 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     for (int i = 0; i < RP1_GPIO_NUM_BANKS; i++) {
         sysbus_connect_irq(sbd, i, qdev_get_gpio_in(dev, RP1_INT_IO_BANK0 + i));
     }
+
+    sbd = SYS_BUS_DEVICE(&s->pio);
+    object_property_set_link(OBJECT(sbd), "gpio", OBJECT(&s->gpio),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_PIO_BASE);
+    for (int i = 0; i < RP1_PIO_NUM_IRQS; i++) {
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(dev, RP1_INT_PIO_0 + i));
+    }
+
+    sbd = SYS_BUS_DEVICE(&s->firmware);
+    object_property_set_link(OBJECT(sbd), "pio", OBJECT(&s->pio),
+                             &error_abort);
+    object_property_set_link(OBJECT(sbd), "periph", OBJECT(&s->periph),
+                             &error_abort);
+    object_property_set_link(OBJECT(sbd), "sram", OBJECT(&s->sram),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_SYSCFG_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_SYSCFG));
 
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         sbd = SYS_BUS_DEVICE(&s->uart[i]);
@@ -709,6 +735,8 @@ static void rp1_init(Object *obj)
 
     object_initialize_child(obj, "clocks", &s->clocks, TYPE_RP1_CLOCKS);
     object_initialize_child(obj, "gpio", &s->gpio, TYPE_RP1_GPIO);
+    object_initialize_child(obj, "pio", &s->pio, TYPE_RP1_PIO);
+    object_initialize_child(obj, "firmware", &s->firmware, TYPE_RP1_FIRMWARE);
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
     }

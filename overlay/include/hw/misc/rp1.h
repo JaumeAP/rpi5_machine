@@ -15,6 +15,8 @@
 #include "hw/i2c/designware_i2c.h"
 #include "hw/misc/rp1_adc.h"
 #include "hw/misc/rp1_clocks.h"
+#include "hw/misc/rp1_firmware.h"
+#include "hw/misc/rp1_pio.h"
 #include "hw/misc/rp1_pwm.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
@@ -72,6 +74,8 @@ struct RP1State {
 
     RP1ClocksState clocks;
     RP1GpioState gpio;
+    RP1PIOState pio;
+    RP1FirmwareState firmware;
     PL011State uart[RP1_NUM_UARTS];
     DesignWareI2CState i2c[RP1_NUM_I2C];
     /* Of the masters: SPI4 and SPI7 are slaves, without a model */
