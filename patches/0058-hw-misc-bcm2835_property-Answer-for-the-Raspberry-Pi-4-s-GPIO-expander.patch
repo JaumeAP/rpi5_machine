@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 00:33:46 +0000
+Subject: [PATCH] hw/misc/bcm2835_property: Answer for the Raspberry Pi 4's
+ GPIO expander
+
+Eight lines of the Raspberry Pi 4 hang on a GPIO expander that only the
+VideoCore firmware reaches. Linux reads and sets them with GET_GPIO_STATE,
+SET_GPIO_STATE and the two CONFIG tags (gpio-raspberrypi-exp.c), and has
+the SD card's supply and the voltage of its signals on them. With the new
+property "gpio-expander", answer these tags, keep the lines' levels, which
+migrate and reset to a card supplied at 3.3 V, and drive the "expgpio"
+outputs with them.
+---
+ hw/misc/bcm2835_property.c         | 123 +++++++++++++++++++++++++++++
+ include/hw/misc/bcm2835_property.h |  15 ++++
+ 2 files changed, 138 insertions(+)
+
+diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
+index a1bbb18..3330610 100644
+--- a/hw/misc/bcm2835_property.c
++++ b/hw/misc/bcm2835_property.c
+@@ -27,6 +27,9 @@
+ /* GET_FIRMWARE_HASH: the git hash of the firmware build */
+ #define FIRMWARE_HASH_SIZE      20
+ 
++/* GET/SET_GPIO_CONFIG: the direction, as Linux's gpio-raspberrypi-exp.c */
++#define RPI_EXPGPIO_DIR_OUT     1
++
+ /* https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface */
+ 
+ /*
+@@ -72,6 +75,74 @@ void bcm2835_property_put32(BCM2835PropertyState *s, hwaddr value,
+     }
+ }
+ 
++static void bcm2835_property_expgpio_update(BCM2835PropertyState *s)
++{
++    for (int i = 0; i < BCM2835_EXPGPIO_NUM; i++) {
++        qemu_set_irq(s->expgpio_out[i], extract32(s->expgpio, i, 1));
++    }
++}
++
++/*
++ * The state of a line of the GPIO expander: GET_GPIO_STATE answers the
++ * request's second word with it, SET_GPIO_STATE takes it from there. The
++ * first word is the line's number, and in the answer 0, or an error for
++ * a line that does not exist.
++ */
++static size_t bcm2835_property_expgpio(BCM2835PropertyState *s, uint32_t tag,
++                                       hwaddr value, uint32_t bufsize)
++{
++    uint32_t line = bcm2835_property_get32(s, value, bufsize, 0) -
++                    BCM2835_EXPGPIO_BASE;
++    uint32_t state = bcm2835_property_get32(s, value, bufsize, 4);
++
++    if (line >= BCM2835_EXPGPIO_NUM) {
++        bcm2835_property_put32(s, value, bufsize, 0, UINT32_MAX);
++        return 8;
++    }
++    if (tag == RPI_FWREQ_SET_GPIO_STATE) {
++        s->expgpio = deposit32(s->expgpio, line, 1, state != 0);
++        bcm2835_property_expgpio_update(s);
++    } else {
++        bcm2835_property_put32(s, value, bufsize, 4,
++                               extract32(s->expgpio, line, 1));
++    }
++    bcm2835_property_put32(s, value, bufsize, 0, 0);
++    return 8;
++}
++
++/*
++ * How a line of the GPIO expander is set up: its direction, polarity and
++ * pulls, and for SET_GPIO_CONFIG the state it starts with. Every line is
++ * an output here, active high and without pulls.
++ */
++static size_t bcm2835_property_expgpio_config(BCM2835PropertyState *s,
++                                              uint32_t tag, hwaddr value,
++                                              uint32_t bufsize)
++{
++    uint32_t line = bcm2835_property_get32(s, value, bufsize, 0) -
++                    BCM2835_EXPGPIO_BASE;
++    uint32_t direction = bcm2835_property_get32(s, value, bufsize, 4);
++    uint32_t state = bcm2835_property_get32(s, value, bufsize, 20);
++
++    if (line >= BCM2835_EXPGPIO_NUM) {
++        bcm2835_property_put32(s, value, bufsize, 0, UINT32_MAX);
++        return 4;
++    }
++    bcm2835_property_put32(s, value, bufsize, 0, 0);
++    if (tag == RPI_FWREQ_SET_GPIO_CONFIG) {
++        if (direction == RPI_EXPGPIO_DIR_OUT) {
++            s->expgpio = deposit32(s->expgpio, line, 1, state != 0);
++            bcm2835_property_expgpio_update(s);
++        }
++        return 4;
++    }
++    bcm2835_property_put32(s, value, bufsize, 4, RPI_EXPGPIO_DIR_OUT);
++    for (int i = 8; i < 20; i += 4) {
++        bcm2835_property_put32(s, value, bufsize, i, 0);
++    }
++    return 20;
++}
++
+ /*
+  * Answer the tag @tag, whose header is at @value and whose value buffer
+  * holds @bufsize bytes; returns the response length. A change to the
+@@ -377,6 +448,20 @@ static size_t bcm2835_property_answer_tag(BCM2835PropertyState *s,
+         resplen = 0;
+         break;
+ 
++    case RPI_FWREQ_GET_GPIO_STATE:
++    case RPI_FWREQ_SET_GPIO_STATE:
++        if (s->has_expgpio) {
++            resplen = bcm2835_property_expgpio(s, tag, value, bufsize);
++        }
++        break;
++
++    case RPI_FWREQ_GET_GPIO_CONFIG:
++    case RPI_FWREQ_SET_GPIO_CONFIG:
++        if (s->has_expgpio) {
++            resplen = bcm2835_property_expgpio_config(s, tag, value, bufsize);
++        }
++        break;
++
+     case RPI_FWREQ_VCHIQ_INIT:
+         bcm2835_property_put32(s, value, bufsize, 0, 0);
+         resplen = VCHI_BUSADDR_SIZE;
+@@ -698,6 +783,24 @@ static const MemoryRegionOps bcm2835_property_ops = {
+     .valid.max_access_size = 4,
+ };
+ 
++static bool bcm2835_property_expgpio_needed(void *opaque)
++{
++    BCM2835PropertyState *s = opaque;
++
++    return s->has_expgpio;
++}
++
++static const VMStateDescription vmstate_bcm2835_property_expgpio = {
++    .name = TYPE_BCM2835_PROPERTY "/gpio-expander",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = bcm2835_property_expgpio_needed,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT8(expgpio, BCM2835PropertyState),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ const VMStateDescription vmstate_bcm2835_property = {
+     .name = TYPE_BCM2835_PROPERTY,
+     .version_id = 1,
+@@ -707,6 +810,10 @@ const VMStateDescription vmstate_bcm2835_property = {
+         VMSTATE_UINT32(addr, BCM2835PropertyState),
+         VMSTATE_BOOL(pending, BCM2835PropertyState),
+         VMSTATE_END_OF_LIST()
++    },
++    .subsections = (const VMStateDescription * const []) {
++        &vmstate_bcm2835_property_expgpio,
++        NULL
+     }
+ };
+ 
+@@ -725,6 +832,17 @@ static void bcm2835_property_init(Object *obj)
+ 
+     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
+     sysbus_init_irq(SYS_BUS_DEVICE(s), &s->mbox_irq);
++    qdev_init_gpio_out_named(DEVICE(s), s->expgpio_out, "expgpio",
++                             BCM2835_EXPGPIO_NUM);
++}
++
++/* The firmware leaves the SD card slot on, its signals at 3.3 V */
++static void bcm2835_property_reset_hold(Object *obj, ResetType type)
++{
++    BCM2835PropertyState *s = BCM2835_PROPERTY(obj);
++
++    s->expgpio = BIT(RASPI4_EXPGPIO_SD_PWR_ON);
++    bcm2835_property_expgpio_update(s);
+ }
+ 
+ static void bcm2835_property_reset(DeviceState *dev)
+@@ -762,12 +880,17 @@ static const Property bcm2835_property_props[] = {
+     /* The DMA channels the firmware leaves to the ARM; 2-5 by default */
+     DEFINE_PROP_UINT32("dma-channel-mask", BCM2835PropertyState,
+                        dma_channel_mask, 0x003c),
++    /* The Raspberry Pi 4's GPIO expander */
++    DEFINE_PROP_BOOL("gpio-expander", BCM2835PropertyState, has_expgpio,
++                     false),
+ };
+ 
+ static void bcm2835_property_class_init(ObjectClass *klass, const void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
++    ResettableClass *rc = RESETTABLE_CLASS(klass);
+ 
++    rc->phases.hold = bcm2835_property_reset_hold;
+     device_class_set_props(dc, bcm2835_property_props);
+     dc->realize = bcm2835_property_realize;
+     dc->vmsd = &vmstate_bcm2835_property;
+diff --git a/include/hw/misc/bcm2835_property.h b/include/hw/misc/bcm2835_property.h
+index 7572d85..9f16286 100644
+--- a/include/hw/misc/bcm2835_property.h
++++ b/include/hw/misc/bcm2835_property.h
+@@ -14,6 +14,16 @@
+ #include "hw/nvram/bcm2835_otp.h"
+ #include "qom/object.h"
+ 
++/*
++ * The Raspberry Pi 4's GPIO expander, whose lines only the firmware can
++ * reach: the properties' GPIO numbers count its lines from 128 on. The
++ * names are those of Linux's bcm2711-rpi-4-b.dts.
++ */
++#define BCM2835_EXPGPIO_BASE            128
++#define BCM2835_EXPGPIO_NUM             8
++#define RASPI4_EXPGPIO_VDD_SD_IO_SEL    4   /* high: signals at 1.8 V */
++#define RASPI4_EXPGPIO_SD_PWR_ON        6
++
+ #define TYPE_BCM2835_PROPERTY "bcm2835-property"
+ OBJECT_DECLARE_TYPE(BCM2835PropertyState, BCM2835PropertyClass,
+                     BCM2835_PROPERTY)
+@@ -37,6 +47,11 @@ struct BCM2835PropertyState {
+     uint32_t addr;
+     char *command_line;
+     bool pending;
++
++    /* With gpio-expander: its lines, also the "expgpio" outputs */
++    bool has_expgpio;
++    uint8_t expgpio;
++    qemu_irq expgpio_out[BCM2835_EXPGPIO_NUM];
+ };
+ 
+ struct BCM2835PropertyClass {

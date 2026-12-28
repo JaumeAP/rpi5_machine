@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 00:33:45 +0000
+Subject: [PATCH] hw/sd/sdhci: Accept capabilities with an embedded slot
+
+Slot Type says whether the slot is for a removable card (0), one embedded
+device (1) or a shared bus (2). The model refused all but the first. A slot
+for one embedded device has the same registers: the BCM2711's EMMC2 says it
+is one, and serves the Raspberry Pi 4's card slot.
+---
+ hw/sd/sdhci.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
+index 07f9ae3..3c1560a 100644
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -98,7 +98,8 @@ static void sdhci_check_capareg(SDHCIState *s, Error **errp)
+         msk = FIELD_DP64(msk, SDHC_CAPAB, ASYNC_INT, 0);
+ 
+         val = FIELD_EX64(s->capareg, SDHC_CAPAB, SLOT_TYPE);
+-        if (val) {
++        /* A slot for one embedded device (1) works as one for cards (0) */
++        if (val > 1) {
+             error_setg(errp, "slot-type not supported");
+             return;
+         }
