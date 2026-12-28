@@ -73,6 +73,8 @@ typedef struct RP1PIOStateMachine {
  *  "clock-error-ppt": how far off its 200 MHz the clock is, parts in 10^12.
  *  "quantum": how long, in nanoseconds, programs run at a time. An edge can
  *      get this late to the rest of the machine, but with the time it has.
+ *  "shortcuts": whether loops and stalls that change nothing are run at once,
+ *      which tells in nothing but the speed: "off" is there to test that.
  *
  * The registers of the block itself are on the bus of the RP1's processors,
  * whose firmware the host asks to use them: rp1_firmware.c does it through
@@ -90,6 +92,7 @@ struct RP1PIOState {
     RP1GpioState *gpio;
     int64_t clock_error_ppt;
     uint32_t quantum;
+    bool shortcuts;
 
     Notifier input_notifier;
     QEMUTimer *timer;
@@ -100,6 +103,7 @@ struct RP1PIOState {
     uint32_t fdebug;
     uint32_t flags;             /* the IRQ register */
     uint32_t flags_before;      /* as they were as the cycle began */
+    uint32_t flags_set;         /* those a program has set in the cycle */
     uint32_t inte[RP1_PIO_NUM_IRQS];
     uint32_t intf[RP1_PIO_NUM_IRQS];
 

@@ -57,8 +57,11 @@ enum {
 
 /* The instructions */
 #define DELAY(n)        ((n) << 8)
+#define SIDE(v)         ((v) << 12)     /* of one pin, without an enable */
 #define JMP(addr)       (addr)
 #define JMP_X_DEC(addr) (2 << 5 | (addr))
+#define JMP_Y_DEC(addr) (4 << 5 | (addr))
+#define JMP_IF(c, addr) ((c) << 5 | (addr))
 #define JMP_PIN(addr)   (6 << 5 | (addr))
 #define WAIT_PIN(v, n)  (0x2000 | (v) << 7 | 1 << 5 | (n))
 #define WAIT_IRQ(v, n)  (0x2000 | (v) << 7 | 2 << 5 | (n))
@@ -74,10 +77,12 @@ enum {
 #define NOP             MOV(2, 2)
 #define IRQ_SET(n)      (0xc000 | (n))
 #define IRQ_WAIT(n)     (0xc020 | (n))
+#define IRQ_CLEAR(n)    (0xc040 | (n))
 #define SET_(to, v)     (0xe000 | (to) << 5 | (v))
 #define PINS            0
 #define X               1
 #define Y               2
+#define TO_NULL         3
 #define PINDIRS         4
 #define STATUS          5
 #define ISR             6
@@ -92,6 +97,9 @@ typedef struct Config {
 } Config;
 #define DIV(whole, frac)        ((whole) << 16 | (frac) << 8)
 #define WRAP(first, last)       ((last) << 12 | (first) << 7)
+#define JMP_ON(pin)             ((pin) << 24)
+#define SIDE_DIRS               BIT(29)
+#define SIDE_OPTIONAL           BIT(30)
 #define IN_RIGHT                BIT(18)
 #define OUT_RIGHT               BIT(19)
 #define AUTOPUSH(n)             (BIT(16) | ((n) & 31) << 20)
@@ -520,7 +528,7 @@ static void test_follow(void)
 static void test_shift_out(void)
 {
     static const uint16_t program[] = {
-        OUT(PINS, 1), NOP | BIT(12) /* side-set 1 */,
+        OUT(PINS, 1), NOP | SIDE(1),
     };
     g_autoptr(GArray) edges = NULL;
     g_autoptr(GArray) clock = NULL;
@@ -618,7 +626,7 @@ static void test_exec(void)
         { { SET_(X, 21), SET_(Y, 10), IN(X, 5), IN(Y, 4) }, 21 << 4 | 10 },
         /* OSR to the left: its high bits first */
         { { SET_(X, 6), MOV(OSR, X | REVERSE), OUT(Y, 4), MOV(ISR, Y) }, 6 },
-        /* PULL of an empty FIFO that does not block takes X */
+        /* PULL of an empty FIFO that does not block takes X: 3.4.7.2 */
         { { SET_(X, 19), PULL_NOBLOCK, MOV(ISR, OSR) }, 19 },
         /* The TX FIFO has fewer entries than the 1 of STATUS_N */
         { { MOV(ISR, STATUS) }, UINT32_MAX },
@@ -645,10 +653,14 @@ static void test_exec(void)
         g_assert_cmpint(pio16(&t, SM_EXEC, sm, PUSH, 2), ==, 0);
         g_assert_cmphex(get(&t, sm), ==, cases[i].result);
     }
+    /* That is no stall. FDEBUG, section 3.7: only of a PULL that blocks */
+    g_assert_cmphex(fifo_flags(&t, sm, FLAG_TXSTALL, false, 0), ==, 0);
 
     /* One that blocks says so until it can end */
     g_assert_cmpint(pio16(&t, SM_EXEC, sm, PULL, 2), ==, -11);
     g_assert_cmpint(pio16(&t, SM_EXEC, sm, PULL, 3), ==, -11);
+    g_assert_cmphex(fifo_flags(&t, sm, FLAG_TXSTALL, true, 0), ==,
+                    FLAG_TXSTALL);
     g_assert_cmpint(put(&t, sm, 1234, true), ==, 0);
     g_assert_cmpint(pio16(&t, SM_EXEC, sm, PULL, 3), ==, 0);
 
@@ -834,6 +846,361 @@ static void test_two(void)
     }
 }
 
+/*
+ * "Side-set [...] always takes place on the first cycle of the attached
+ * instruction" (3.2.4), also of a JMP to itself: that of a count, and one
+ * without end. With a divider of 20 a cycle is of 100 ns.
+ */
+static void test_side_loop(void)
+{
+    static const uint16_t program[] = {
+        NOP | SIDE(1), SET_(X, 20) | SIDE(0), JMP_X_DEC(2) | SIDE(1),
+        JMP(3) | SIDE(0),
+    };
+    static const int64_t cycles[] = { 0, 1, 2, 2 + 21 };
+    g_autoptr(GArray) edges = NULL;
+    PIOTest t;
+    int sm;
+
+    pio_test_init(&t, "");
+    sm = setup(&t, program, ARRAY_SIZE(program), (Config) {
+        .clkdiv = DIV(20, 0),
+        .pinctrl = SIDE_PINS(12, 1),
+    });
+    setup_pins(&t, sm, 12, 1, true);
+    enable(&t, sm, true);
+    qtest_clock_step(t.qts, MILLISECOND);
+
+    edges = pio_test_quit(&t);
+    g_assert_cmpint(edges->len, ==, ARRAY_SIZE(cycles));
+    for (int i = 0; i < edges->len; i++) {
+        Edge *edge = &g_array_index(edges, Edge, i);
+
+        g_assert_cmpint(edge->level, ==, !(i % 2));
+        g_assert_cmpint(edge->when - g_array_index(edges, Edge, 0).when, ==,
+                        cycles[i] * 20 * CYCLE);
+    }
+}
+
+/* Run @first and @second, of one instruction, together; the edges of pin 12 */
+static GArray *run_together(uint16_t first, uint16_t second, uint32_t pins)
+{
+    PIOTest t;
+    int a, b;
+
+    pio_test_init(&t, "");
+    a = setup(&t, &first, 1, (Config) {
+        .clkdiv = DIV(1, 0), .pinctrl = pins,
+    });
+    b = setup(&t, &second, 1, (Config) {
+        .clkdiv = DIV(1, 0), .pinctrl = pins,
+    });
+    g_assert_cmpint(a, <, b);
+    setup_pins(&t, a, 12, 1, true);
+    g_assert_cmpint(pio16(&t, SM_ENABLE_SYNC, BIT(a) | BIT(b)), ==, 0);
+    qtest_clock_step(t.qts, 10000);
+    return pio_test_quit(&t);
+}
+
+/*
+ * Of the writes of a cycle to a pin, that of "the highest-numbered state
+ * machine" is applied; and "if the same state machine performs a SET/OUT and
+ * a side-set on the same GPIO simultaneously, the side-set is used" (3.2.5,
+ * 3.5.6.1). The others are not seen, not even for a moment.
+ */
+static void test_shared_pin(void)
+{
+    const uint32_t set = SET_PINS(12, 1);
+    const uint32_t both = set | SIDE_PINS(12, 1);
+    const struct {
+        uint16_t first;
+        uint16_t second;
+        uint32_t pins;
+        int edges;
+    } cases[] = {
+        { SET_(PINS, 1), SET_(PINS, 0), set, 0 },
+        { SET_(PINS, 0), SET_(PINS, 1), set, 1 },
+        { SET_(PINS, 1) | SIDE(0), SET_(PINS, 1) | SIDE(0), both, 0 },
+        { SET_(PINS, 0) | SIDE(1), SET_(PINS, 0) | SIDE(1), both, 1 },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autoptr(GArray) edges = run_together(cases[i].first, cases[i].second,
+                                               cases[i].pins);
+
+        g_test_message("case %d", i);
+        g_assert_cmpint(edges->len, ==, cases[i].edges);
+    }
+}
+
+/*
+ * "When a flag is both set and cleared on the same cycle, the set takes
+ * precedence and the clear is ignored" (3.2.7)
+ */
+static void test_shared_flag(void)
+{
+    static const uint16_t first[] = { IRQ_SET(4), JMP(1) };
+    static const uint16_t second[] = {
+        IRQ_CLEAR(4), WAIT_IRQ(1, 4), SET_(PINS, 1), JMP(3),
+    };
+    g_autoptr(GArray) edges = NULL;
+    PIOTest t;
+    int a, b;
+
+    pio_test_init(&t, "");
+    a = setup(&t, first, ARRAY_SIZE(first), (Config) { .clkdiv = DIV(1, 0) });
+    b = setup(&t, second, ARRAY_SIZE(second), (Config) {
+        .clkdiv = DIV(1, 0), .pinctrl = SET_PINS(12, 1),
+    });
+    setup_pins(&t, b, 12, 1, true);
+    g_assert_cmpint(pio16(&t, SM_ENABLE_SYNC, BIT(a) | BIT(b)), ==, 0);
+    qtest_clock_step(t.qts, 10000);
+    edges = pio_test_quit(&t);
+    g_assert_cmpint(edges->len, ==, 1);
+}
+
+/* A clock that is e too fast counts n cycles in n * 5 ns / (1 + e) */
+static void test_clock_error(void)
+{
+    static const uint16_t program[] = {
+        PULL, MOV(X, OSR), SET_(PINS, 1), JMP_X_DEC(3), SET_(PINS, 0), JMP(5),
+    };
+    static const struct {
+        const char *args;
+        int64_t ns;
+    } cases[] = {
+        /* 0.1 s / 1.001, and / 0.999 */
+        { "-global rp1-pio.clock-error-ppt=1000000000", 99900100 },
+        { "-global rp1-pio.clock-error-ppt=-1000000000", 100100100 },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autoptr(GArray) edges = NULL;
+        PIOTest t;
+        int sm;
+
+        pio_test_init(&t, cases[i].args);
+        sm = setup(&t, program, ARRAY_SIZE(program), (Config) {
+            .clkdiv = DIV(1, 0),
+            .pinctrl = SET_PINS(12, 1),
+        });
+        setup_pins(&t, sm, 12, 1, true);
+        enable(&t, sm, true);
+        g_assert_cmpint(put(&t, sm, 20000000 - 2, true), ==, 0);
+        qtest_clock_step(t.qts, 200 * MILLISECOND);
+        edges = pio_test_quit(&t);
+        g_assert_cmpint(edges->len, ==, 2);
+        g_assert_cmpint(llabs(g_array_index(edges, Edge, 1).when -
+                              g_array_index(edges, Edge, 0).when -
+                              cases[i].ns), <=, 1);
+    }
+}
+
+/*
+ * Programs made at random, with loops, delays, side-sets, pins that several
+ * drive and FIFOs that run dry or over. They must do the same, to the cycle,
+ * if the model takes its shortcuts, if it goes through each cycle, and
+ * whenever the host looks.
+ */
+#define FUZZ_PIN        4
+#define FUZZ_PINS       6
+#define FUZZ_EVENTS     12
+
+typedef struct Fuzz {
+    unsigned num_sms;
+    unsigned len[3];
+    uint16_t instrs[3][8];
+    Config config[3];
+    struct {
+        unsigned wait;          /* before the host looks */
+        uint32_t reg;
+        unsigned sm;            /* whose FIFOs it then uses */
+        uint32_t data;
+    } event[FUZZ_EVENTS];
+} Fuzz;
+
+static uint16_t fuzz_instr(GRand *r, unsigned self, unsigned len)
+{
+    static const uint8_t out_to[] = { PINS, PINS, X, Y, TO_NULL, PINDIRS };
+    static const uint8_t from[] = { PINS, X, Y, TO_NULL, STATUS, ISR, OSR };
+    static const uint8_t to[] = { PINS, X, Y, ISR, OSR };
+    unsigned a = g_rand_int(r) >> 16, b = g_rand_int(r) >> 16;
+    unsigned delay = g_rand_int_range(r, 0, 32) << 8;
+
+    switch (g_rand_int_range(r, 0, 14)) {
+    case 0 ... 1:
+        return JMP_X_DEC(self) | delay;
+    case 2:
+        return JMP_Y_DEC(self) | delay;
+    case 3:
+        return JMP(a % 4 ? b % len : self) | delay;
+    case 4:
+        return JMP_IF(a % 8, b % len) | delay;
+    case 5 ... 6:
+        return SET_(PINS, a % 32) | delay;
+    case 7:
+        return SET_(a % 2 ? X : Y, b % 32) | delay;
+    case 8:
+        return OUT(out_to[a % ARRAY_SIZE(out_to)], b % 32) | delay;
+    case 9:
+        return (a % 2 ? PULL : a % 4 ? PULL_NOBLOCK : PUSH_NOBLOCK) | delay;
+    case 10:
+        return IN(from[a % 4], b % 32) | delay;
+    case 11:
+        return (a % 4 ? WAIT_PIN(b % 2, a / 4 % FUZZ_PINS)
+                      : WAIT_IRQ(b % 2, 4)) | delay;
+    case 12:
+        return (a % 2 ? IRQ_SET(4) : IRQ_CLEAR(4)) | delay;
+    default:
+        return MOV(to[a % ARRAY_SIZE(to)], from[b % ARRAY_SIZE(from)]) |
+               (a / 8 % 3) << 3 | delay;
+    }
+}
+
+static void fuzz_make(Fuzz *f, uint32_t seed)
+{
+    static const uint32_t regs[] = {
+        0x004, 0x008, 0x00c, 0x040, 0x044, 0x0d8, 0x0f8,
+    };
+    static const uint32_t divs[] = {
+        DIV(1, 0), DIV(1, 0), DIV(1, 128), DIV(2, 0), DIV(3, 0), DIV(7, 64),
+    };
+    g_autoptr(GRand) r = g_rand_new_with_seed(seed);
+    unsigned top = 32;
+
+    f->num_sms = g_rand_int_range(r, 1, 4);
+    for (int i = 0; i < f->num_sms; i++) {
+        unsigned len = f->len[i] = g_rand_int_range(r, 2, 9);
+        unsigned pins[3];
+
+        for (int n = 0; n < len; n++) {
+            f->instrs[i][n] = fuzz_instr(r, n, len);
+        }
+        for (int n = 0; n < 3; n++) {
+            pins[n] = FUZZ_PIN + g_rand_int_range(r, 0, FUZZ_PINS - 2);
+        }
+        top -= len;             /* where the firmware puts it */
+        f->config[i] = (Config) {
+            .clkdiv = divs[g_rand_int_range(r, 0, ARRAY_SIZE(divs))],
+            .execctrl = WRAP(top, top + len - 1) | JMP_ON(pins[0]) |
+                        (g_rand_boolean(r) ? SIDE_OPTIONAL : 0) |
+                        (g_rand_int_range(r, 0, 5) ? 0 : SIDE_DIRS) | 1,
+            .shiftctrl = (g_rand_boolean(r) ? AUTOPULL(32) : 0) |
+                         (g_rand_boolean(r) ? AUTOPUSH(32) : 0) |
+                         (g_rand_boolean(r) ? IN_RIGHT | OUT_RIGHT : 0),
+            .pinctrl = OUT_PINS(pins[0], g_rand_int_range(r, 1, 3)) |
+                       SET_PINS(pins[1], g_rand_int_range(r, 1, 3)) |
+                       SIDE_PINS(pins[2], g_rand_int_range(r, 0, 3)) |
+                       IN_PINS(FUZZ_PIN),
+        };
+    }
+    for (int i = 0; i < FUZZ_EVENTS; i++) {
+        f->event[i].wait = g_rand_int_range(r, 1, 6000);
+        f->event[i].reg = regs[g_rand_int_range(r, 0, ARRAY_SIZE(regs))];
+        f->event[i].sm = g_rand_int_range(r, 0, f->num_sms);
+        f->event[i].data = g_rand_int(r) >>
+                           (g_rand_boolean(r) ? 0 : 20 + i);
+    }
+}
+
+/* Run it; the edges, and in @seen what the host read */
+static GArray *fuzz_run(const Fuzz *f, bool shortcuts, bool look, GArray *seen)
+{
+    unsigned all = 0;
+    PIOTest t;
+
+    pio_test_init(&t, shortcuts ? "" : "-global rp1-pio.shortcuts=off");
+    for (int i = 0; i < f->num_sms; i++) {
+        int sm = setup(&t, f->instrs[i], f->len[i], f->config[i]);
+
+        g_assert_cmpint(sm, ==, i);
+        all |= BIT(sm);
+    }
+    setup_pins(&t, 0, FUZZ_PIN, FUZZ_PINS, true);
+    g_assert_cmpint(pio16(&t, SM_ENABLE_SYNC, all), ==, 0);
+
+    for (int i = 0; i < FUZZ_EVENTS; i++) {
+        uint64_t fifo = PIO_FIFOS + 4 * f->event[i].sm;
+        uint32_t args[] = { 0xf0000000 + f->event[i].reg, 4 };
+        uint32_t value;
+
+        qtest_clock_step(t.qts, f->event[i].wait);
+        if (look) {
+            qtest_memwrite(t.qts, SHMEM + 4, args, sizeof(args));
+            qtest_writel(t.qts, SHMEM, (t.base + READ_HW) << 16 | sizeof(args));
+            qtest_writel(t.qts, SYSCFG + SET + PROC_EVENTS, 1);
+        }
+        qtest_clock_step(t.qts, 12000);
+        if (look) {
+            g_assert_cmphex(qtest_readl(t.qts, SYSCFG + HOST_EVENTS) & 1, ==,
+                            1);
+            qtest_writel(t.qts, SYSCFG + CLR + HOST_EVENTS, 1);
+            value = qtest_readl(t.qts, SHMEM + 8);
+            g_array_append_val(seen, value);
+        }
+        qtest_clock_step(t.qts, 7000 - f->event[i].wait);
+        for (int n = 0; n < 2; n++) {
+            qtest_writel(t.qts, fifo, f->event[i].data);
+            value = qtest_readl(t.qts, fifo + 0x10);
+            g_array_append_val(seen, value);
+        }
+    }
+    return pio_test_quit(&t);
+}
+
+static bool same_array(GArray *a, GArray *b, size_t size)
+{
+    return a->len == b->len && !memcmp(a->data, b->data, a->len * size);
+}
+
+static void test_shortcuts(void)
+{
+    unsigned num = g_test_quick() ? 60 : 3000;
+    unsigned from = g_test_quick() ? 0 : g_test_rand_int_range(0, 1 << 30);
+    unsigned with_edges = 0;
+
+    for (unsigned seed = from; seed < from + num; seed++) {
+        g_autoptr(GArray) edges = NULL;
+        g_autoptr(GArray) looked = NULL;
+        g_autoptr(GArray) each = NULL;
+        GArray *seen[3];
+        Fuzz f = { };
+
+        for (int i = 0; i < 3; i++) {
+            seen[i] = g_array_new(false, false, sizeof(uint32_t));
+        }
+        fuzz_make(&f, seed);
+        edges = fuzz_run(&f, true, false, seen[0]);
+        looked = fuzz_run(&f, true, true, seen[1]);
+        each = fuzz_run(&f, false, true, seen[2]);
+        with_edges += each->len > 0;
+
+        /* What the host sees depends on when it looks: only the last two */
+        if (!same_array(edges, each, sizeof(Edge)) ||
+            !same_array(looked, each, sizeof(Edge)) ||
+            !same_array(seen[1], seen[2], sizeof(uint32_t))) {
+            for (int i = 0; i < MIN(edges->len, each->len); i++) {
+                Edge *a = &g_array_index(edges, Edge, i);
+                Edge *b = &g_array_index(each, Edge, i);
+
+                if (memcmp(a, b, sizeof(*a))) {
+                    g_printerr("edge %d: %" PRId64 " GPIO%u %d, not "
+                               "%" PRId64 " GPIO%u %d\n", i, a->when, a->pin,
+                               a->level, b->when, b->pin, b->level);
+                    break;
+                }
+            }
+            g_error("the program of seed %u: %u and %u edges, not %u", seed,
+                    edges->len, looked->len, each->len);
+        }
+        for (int i = 0; i < 3; i++) {
+            g_array_unref(seen[i]);
+        }
+    }
+    /* Most do something, or the comparison would tell nothing */
+    g_assert_cmpint(with_edges, >, num / 2);
+}
+
 /* The firmware waits for a FIFO's flags as long as it is told to */
 static void test_flags_wait(void)
 {
@@ -873,6 +1240,11 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-pio/moving", test_moving);
     qtest_add_func("/rp1-pio/irq", test_irq);
     qtest_add_func("/rp1-pio/two", test_two);
+    qtest_add_func("/rp1-pio/side-loop", test_side_loop);
+    qtest_add_func("/rp1-pio/shared-pin", test_shared_pin);
+    qtest_add_func("/rp1-pio/shared-flag", test_shared_flag);
+    qtest_add_func("/rp1-pio/clock-error", test_clock_error);
+    qtest_add_func("/rp1-pio/shortcuts", test_shortcuts);
     qtest_add_func("/rp1-pio/flags-wait", test_flags_wait);
     return g_test_run();
 }

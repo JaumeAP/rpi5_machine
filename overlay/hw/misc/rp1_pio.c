@@ -19,7 +19,8 @@
  * each instruction at the cycle it has, and each edge with its time (see
  * timed_irq.h). Whatever a program may depend on, as another pin or an
  * access to a FIFO, has them run up to it first. A loop of one instruction
- * that counts X or Y down, the usual long delay, is run at once.
+ * that counts X or Y down, the usual long delay, is run at once, and one that
+ * is stalled only looks again when something has changed.
  *
  * Unverified (PLAN.md P42): that a new level of an output is on the pin with
  * the cycle of its instruction, that of an input two cycles after, and that
@@ -40,6 +41,7 @@
 #include "trace.h"
 
 #define NS_PER_CYCLE            5
+#define PPT_ONE                 1000000000000LL
 #define TICK_SHIFT              8       /* of a cycle, in RP1PIOStateMachine */
 #define SYNC_CYCLES             2
 #define NEVER                   UINT64_MAX
@@ -141,29 +143,20 @@ typedef enum {
 } Outcome;
 
 /*
- * The time of a cycle, and the last one that has begun at a time. The clock
- * is off by parts in 10^12, which are worth a nanosecond after a while.
+ * The nanosecond in which a cycle begins, and the last cycle that has begun
+ * in one. The clock is off by parts in 10^12, worth a nanosecond after a
+ * while.
  */
 static int64_t rp1_pio_cycle_ns(RP1PIOState *s, uint64_t cycle)
 {
-    int64_t ns = cycle * NS_PER_CYCLE;
-
-    return ns - (int64_t)((__int128_t)ns * s->clock_error_ppt /
-                          1000000000000LL);
+    return (__int128_t)cycle * NS_PER_CYCLE * PPT_ONE /
+           (PPT_ONE + s->clock_error_ppt);
 }
 
 static uint64_t rp1_pio_cycle_at(RP1PIOState *s, int64_t ns)
 {
-    uint64_t cycle = (ns + (int64_t)((__int128_t)ns * s->clock_error_ppt /
-                                     1000000000000LL)) / NS_PER_CYCLE;
-
-    while (rp1_pio_cycle_ns(s, cycle + 1) <= ns) {
-        cycle++;
-    }
-    while (cycle && rp1_pio_cycle_ns(s, cycle) > ns) {
-        cycle--;
-    }
-    return cycle;
+    return (((__int128_t)ns + 1) * (PPT_ONE + s->clock_error_ppt) - 1) /
+           (NS_PER_CYCLE * PPT_ONE);
 }
 
 static uint32_t rp1_pio_divider(RP1PIOStateMachine *sm)
@@ -252,17 +245,23 @@ static void rp1_pio_update_irq(RP1PIOState *s)
     }
 }
 
-/* Tell the pins what has changed for them, with the time of the cycle */
+/* The pins whose level or direction is not what they were last told */
+static uint32_t rp1_pio_pins_changed(RP1PIOState *s)
+{
+    return (s->oe ^ s->pins_oe) | ((s->out & s->oe) ^ s->pins_out);
+}
+
+/*
+ * Tell the pins what has changed for them, with the time of the cycle: once,
+ * when all that write to them in it have
+ */
 static void rp1_pio_update_pins(RP1PIOState *s)
 {
     uint32_t oe = s->oe;
     uint32_t out = s->out & oe;
-    uint32_t changed = (oe ^ s->pins_oe) | (out ^ s->pins_out);
+    uint32_t changed = rp1_pio_pins_changed(s);
     int64_t when;
 
-    if (!changed) {
-        return;
-    }
     s->pins_oe = oe;
     s->pins_out = out;
     when = rp1_pio_cycle_ns(s, s->cycle);
@@ -275,13 +274,19 @@ static void rp1_pio_update_pins(RP1PIOState *s)
     }
 }
 
-/* Set @count pins from @base on, which go round from 31 to 0 */
+/* @count pins from @base on, which go round from 31 to 0 */
+static uint32_t rp1_pio_pin_mask(unsigned base, unsigned count)
+{
+    return count ? rol32(MAKE_64BIT_MASK(0, MIN(count, 32)), base) : 0;
+}
+
+/* Set those to @value */
 static void rp1_pio_set_pins(uint32_t *latch, unsigned base, unsigned count,
                              uint32_t value)
 {
-    uint32_t mask = count ? MAKE_64BIT_MASK(0, count) : 0;
+    uint32_t mask = rp1_pio_pin_mask(base, count);
 
-    *latch = (*latch & ~rol32(mask, base)) | rol32(value & mask, base);
+    *latch = (*latch & ~mask) | (rol32(value, base) & mask);
 }
 
 static unsigned rp1_pio_threshold(uint32_t field)
@@ -371,6 +376,12 @@ static Outcome rp1_pio_jmp(RP1PIOState *s, int i, uint32_t instr)
     return JUMPED;
 }
 
+/* A flag that another state machine sets in this cycle stays (3.2.7) */
+static void rp1_pio_clear_flag(RP1PIOState *s, uint32_t flag)
+{
+    s->flags &= ~flag | s->flags_set;
+}
+
 /* The flag an instruction names, of its own state machine's if relative */
 static unsigned rp1_pio_flag(int i, uint32_t instr)
 {
@@ -397,7 +408,7 @@ static Outcome rp1_pio_wait(RP1PIOState *s, int i, uint32_t instr)
             return BLOCKED;
         }
         if (wanted) {
-            s->flags &= ~BIT(n);
+            rp1_pio_clear_flag(s, BIT(n));
         }
         return DONE;
     default:
@@ -465,8 +476,7 @@ static void rp1_pio_out_pins(RP1PIOState *s, RP1PIOStateMachine *sm,
         return;
     }
     rp1_pio_set_pins(latch, FIELD_EX32(sm->pinctrl, PINCTRL, OUT_BASE),
-                     MIN(FIELD_EX32(sm->pinctrl, PINCTRL, OUT_COUNT), 32),
-                     data);
+                     FIELD_EX32(sm->pinctrl, PINCTRL, OUT_COUNT), data);
 }
 
 static Outcome rp1_pio_out(RP1PIOState *s, int i, uint32_t instr)
@@ -547,8 +557,8 @@ static Outcome rp1_pio_push_pull(RP1PIOState *s, int i, uint32_t instr)
         rp1_pio_pull(sm);
         return DONE;
     }
-    s->fdebug |= RP1_PIO_FDEBUG_TXSTALL(i);
     if (instr & INSTR_BLOCK) {
+        s->fdebug |= RP1_PIO_FDEBUG_TXSTALL(i);
         return BLOCKED;
     }
     sm->osr = sm->x;
@@ -635,11 +645,12 @@ static Outcome rp1_pio_irq(RP1PIOState *s, int i, uint32_t instr)
     uint32_t flag = BIT(rp1_pio_flag(i, instr));
 
     if (instr & INSTR_IRQ_CLEAR) {
-        s->flags &= ~flag;
+        rp1_pio_clear_flag(s, flag);
         return DONE;
     }
     if (!sm->irq_wait) {
         s->flags |= flag;
+        s->flags_set |= flag;
         if (!(instr & INSTR_IRQ_WAIT)) {
             return DONE;
         }
@@ -688,25 +699,24 @@ static unsigned rp1_pio_delay(RP1PIOStateMachine *sm, uint32_t instr)
     return FIELD_EX32(instr, INSTR, DELAY_SIDE) & (BIT(5 - side) - 1);
 }
 
-static void rp1_pio_side_set(RP1PIOState *s, RP1PIOStateMachine *sm,
-                             uint32_t instr)
+/* The pins that @instr sets on the side, in *@latch, which it makes *@pins */
+static uint32_t rp1_pio_side_set(RP1PIOState *s, RP1PIOStateMachine *sm,
+                                 uint32_t instr, uint32_t **latch,
+                                 uint32_t *pins)
 {
     unsigned side = MIN(FIELD_EX32(sm->pinctrl, PINCTRL, SIDESET_COUNT), 5);
+    unsigned base = FIELD_EX32(sm->pinctrl, PINCTRL, SIDESET_BASE);
     uint32_t value = FIELD_EX32(instr, INSTR, DELAY_SIDE) >> (5 - side);
 
-    if (!side) {
-        return;
+    /* The first bit may say whether the rest are for the pins */
+    if (side && FIELD_EX32(sm->execctrl, EXECCTRL, SIDE_EN) &&
+        !extract32(value, --side, 1)) {
+        side = 0;
     }
-    if (FIELD_EX32(sm->execctrl, EXECCTRL, SIDE_EN)) {
-        /* The first bit says whether the rest are for the pins */
-        if (!extract32(value, --side, 1)) {
-            return;
-        }
-    }
-    rp1_pio_set_pins(FIELD_EX32(sm->execctrl, EXECCTRL, SIDE_PINDIR)
-                     ? &s->oe : &s->out,
-                     FIELD_EX32(sm->pinctrl, PINCTRL, SIDESET_BASE), side,
-                     value);
+    *latch = FIELD_EX32(sm->execctrl, EXECCTRL, SIDE_PINDIR) ? &s->oe : &s->out;
+    *pins = **latch;
+    rp1_pio_set_pins(pins, base, side, value);
+    return rp1_pio_pin_mask(base, side);
 }
 
 /* Run a cycle of state machine @i, that is, an instruction or a stall */
@@ -726,15 +736,18 @@ static Outcome rp1_pio_execute(RP1PIOState *s, int i)
     bool forced = sm->forced;
     uint32_t instr = forced ? sm->forced_instr : s->instr[sm->pc];
     unsigned op = FIELD_EX32(instr, INSTR, OP);
+    bool first = !sm->stalled;
     uint32_t flags = s->flags;
     unsigned levels = sm->tx.count + sm->rx.count;
+    uint32_t *latch, pins;
     Outcome outcome;
 
-    if (!sm->stalled) {
-        rp1_pio_side_set(s, sm, instr);
-    }
     sm->forced = false;
     outcome = ops[op](s, i, instr);
+    /* After it: of both on one pin, the side-set is used (3.5.1) */
+    if (first && rp1_pio_side_set(s, sm, instr, &latch, &pins)) {
+        *latch = pins;
+    }
     sm->stalled = outcome == RETRY || outcome == BLOCKED;
     sm->blocked = outcome == BLOCKED;
     if (sm->stalled) {
@@ -756,21 +769,42 @@ static Outcome rp1_pio_execute(RP1PIOState *s, int i)
     if (s->flags != flags || sm->tx.count + sm->rx.count != levels) {
         rp1_pio_update_irq(s);
     }
-    rp1_pio_update_pins(s);
     return outcome;
+}
+
+/* Whether a state machine other than @sm could change one of the pins @mask */
+static bool rp1_pio_others_drive(RP1PIOState *s, RP1PIOStateMachine *sm,
+                                 uint32_t mask)
+{
+    for (int i = 0; i < RP1_PIO_NUM_SMS; i++) {
+        uint32_t c = s->sm[i].pinctrl;
+
+        if (&s->sm[i] != sm && (s->sm[i].enabled || s->sm[i].forced) &&
+            mask & (rp1_pio_pin_mask(FIELD_EX32(c, PINCTRL, OUT_BASE),
+                                     FIELD_EX32(c, PINCTRL, OUT_COUNT)) |
+                    rp1_pio_pin_mask(FIELD_EX32(c, PINCTRL, SET_BASE),
+                                     FIELD_EX32(c, PINCTRL, SET_COUNT)) |
+                    rp1_pio_pin_mask(FIELD_EX32(c, PINCTRL, SIDESET_BASE),
+                                     FIELD_EX32(c, PINCTRL, SIDESET_COUNT)))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /*
  * The ticks for which @sm does nothing but go round one instruction, a jump
- * to itself; each round takes @round.
+ * to itself; each round takes @round. It does something if its side-set has
+ * yet to reach the pins, or has to be put back on them.
  */
 static uint64_t rp1_pio_idle_ticks(RP1PIOState *s, RP1PIOStateMachine *sm,
                                    uint64_t *round)
 {
     uint32_t instr = s->instr[sm->pc];
+    uint32_t *latch, pins, side;
     uint64_t rounds;
 
-    if (sm->forced || sm->stalled ||
+    if (!s->shortcuts || sm->forced || sm->stalled ||
         FIELD_EX32(instr, INSTR, OP) != OP_JMP ||
         FIELD_EX32(instr, INSTR, VALUE) != sm->pc) {
         return 0;
@@ -786,6 +820,10 @@ static uint64_t rp1_pio_idle_ticks(RP1PIOState *s, RP1PIOStateMachine *sm,
         rounds = sm->y;
         break;
     default:
+        return 0;
+    }
+    side = rp1_pio_side_set(s, sm, instr, &latch, &pins);
+    if (side && (pins != *latch || rp1_pio_others_drive(s, sm, side))) {
         return 0;
     }
     *round = (uint64_t)rp1_pio_divider(sm) * (1 + rp1_pio_delay(sm, instr));
@@ -846,6 +884,13 @@ static void rp1_pio_take_input(RP1PIOState *s)
     rp1_pio_wake(s, s->cycle);
 }
 
+static void rp1_pio_begin_cycle(RP1PIOState *s, uint64_t cycle)
+{
+    s->cycle = cycle;
+    s->flags_before = s->flags;
+    s->flags_set = 0;
+}
+
 /* Run every cycle up to @until, with it */
 static void rp1_pio_run(RP1PIOState *s, uint64_t until)
 {
@@ -857,10 +902,18 @@ static void rp1_pio_run(RP1PIOState *s, uint64_t until)
         return;
     }
     s->running = true;
-    while ((cycle = rp1_pio_next(s, &i)) <= until) {
+    while (true) {
+        cycle = rp1_pio_next(s, &i);
+        if (cycle > s->cycle && rp1_pio_pins_changed(s)) {
+            /* All have run in this cycle. The inputs may be the next now */
+            rp1_pio_update_pins(s);
+            continue;
+        }
+        if (cycle > until) {
+            break;
+        }
         if (cycle > s->cycle) {
-            s->cycle = cycle;
-            s->flags_before = s->flags;
+            rp1_pio_begin_cycle(s, cycle);
         }
         if (i < 0) {
             rp1_pio_take_input(s);
@@ -871,14 +924,16 @@ static void rp1_pio_run(RP1PIOState *s, uint64_t until)
         uint32_t div = rp1_pio_divider(sm);
         Outcome outcome = rp1_pio_execute(s, i);
 
+        if (!s->shortcuts) {
+            sm->blocked = false;
+        }
         /* What OUT EXEC and MOV EXEC start does not wait for their delay */
         sm->next += outcome >= RETRY || sm->forced
                     ? div : (uint64_t)div * (1 + rp1_pio_delay(sm, instr));
         rp1_pio_skip(s, sm, until);
     }
     if (until > s->cycle) {
-        s->cycle = until;
-        s->flags_before = s->flags;
+        rp1_pio_begin_cycle(s, until);
     }
     s->running = false;
 }
@@ -1131,6 +1186,7 @@ static void rp1_pio_sm_write(RP1PIOState *s, int i, uint32_t reg,
         if (rp1_pio_execute(s, i) >= RETRY || sm->forced) {
             sm->next = MAX(sm->next, rp1_pio_tick(sm, s->cycle + 1));
         }
+        rp1_pio_update_pins(s);
         s->running = false;
         break;
     case RP1_PIO_SM_PINCTRL:
@@ -1280,6 +1336,7 @@ static void rp1_pio_reset_enter(Object *obj, ResetType type)
     s->fdebug = 0;
     s->flags = 0;
     s->flags_before = 0;
+    s->flags_set = 0;
     s->out = 0;
     s->oe = 0;
     s->cycle = now;
@@ -1337,6 +1394,7 @@ static const Property rp1_pio_properties[] = {
     DEFINE_PROP_LINK("gpio", RP1PIOState, gpio, TYPE_RP1_GPIO, RP1GpioState *),
     DEFINE_PROP_INT64("clock-error-ppt", RP1PIOState, clock_error_ppt, 0),
     DEFINE_PROP_UINT32("quantum", RP1PIOState, quantum, 1000),
+    DEFINE_PROP_BOOL("shortcuts", RP1PIOState, shortcuts, true),
 };
 
 static const VMStateDescription vmstate_rp1_pio_fifo = {
