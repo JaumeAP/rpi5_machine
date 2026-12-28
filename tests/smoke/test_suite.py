@@ -332,7 +332,12 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
             self.assertExited(run)
             self.assertIn("END: PASS", run.out, run.out)
             self.assertEqual(set(run.results), EXPECTED, run.out)
-        self.assertEqual(runs[0].out, runs[1].out)
+        # The machine resets itself some times before this measurement, and
+        # a reset waits for the host: the rest does not depend on when it was
+        first, second = ([line for line in run.out.splitlines()
+                          if not line.startswith("# systimer/rate:")]
+                         for run in runs)
+        self.assertEqual(first, second)
 
     def test_lead_refused(self):
         for options in ("shift=0,sleep=off,lead=1000", "shift=auto,lead=1000",
