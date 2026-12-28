@@ -351,6 +351,7 @@ static void test_mailbox(void)
 /* The instruction memory and the state machines are given out */
 static void test_resources(void)
 {
+    static const uint16_t bad_lengths[] = { 0, 33, 64, 65, 0xffff };
     uint16_t program[34] = { 20, ANY };
     PIOTest t;
 
@@ -368,6 +369,14 @@ static void test_resources(void)
                     5);
     program[0] = 20;
     program[1] = 12;
+    /* No room for any of these lengths, which a build with -fsanitize checks */
+    for (int i = 0; i < ARRAY_SIZE(bad_lengths); i++) {
+        uint16_t bad[2] = { bad_lengths[i], ANY };
+
+        g_assert_cmpint(pio_status(&t, CAN_ADD_PROGRAM, bad, 4), <=, 0);
+        g_assert_cmpint(pio_status(&t, ADD_PROGRAM, bad, 4), <, 0);
+        g_assert_cmpint(pio_status(&t, REMOVE_PROGRAM, bad, 4), <, 0);
+    }
     g_assert_cmpint(pio_status(&t, REMOVE_PROGRAM, program, 4), ==, 0);
     program[1] = ANY;
     g_assert_cmpint(pio_status(&t, ADD_PROGRAM, program, sizeof(program)), ==,

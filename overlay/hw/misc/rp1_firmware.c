@@ -201,11 +201,16 @@ static void sm_write(RP1FirmwareState *s, unsigned sm, uint32_t reg,
 static int firmware_find_space(RP1FirmwareState *s, unsigned len,
                                unsigned origin)
 {
-    uint32_t mask = MAKE_64BIT_MASK(0, len);
-    int first = origin == ORIGIN_ANY ? 0 : origin;
-    int last = origin == ORIGIN_ANY ? RP1_PIO_NUM_INSTRS - len : origin;
+    int first, last;
+    uint32_t mask;
 
-    if (!len || len > RP1_PIO_NUM_INSTRS || last + len > RP1_PIO_NUM_INSTRS) {
+    if (!len || len > RP1_PIO_NUM_INSTRS) {
+        return -1;
+    }
+    mask = MAKE_64BIT_MASK(0, len);
+    first = origin == ORIGIN_ANY ? 0 : origin;
+    last = origin == ORIGIN_ANY ? RP1_PIO_NUM_INSTRS - len : origin;
+    if (last + len > RP1_PIO_NUM_INSTRS) {
         return -1;
     }
     for (int offset = last; offset >= first; offset--) {
@@ -216,9 +221,24 @@ static int firmware_find_space(RP1FirmwareState *s, unsigned len,
     return -1;
 }
 
-static int firmware_add_program(RP1FirmwareState *s, Request *r)
+/*
+ * The requests. Each gets its first 16 bits as @arg, which firmware_pio()
+ * checked, and gives a status, a negative one for an error; or 0, with data
+ * in the reply; or this, to be asked again later.
+ */
+#define FW_LATER                INT_MIN
+
+typedef int FirmwareFn(RP1FirmwareState *s, unsigned arg, Request *r);
+
+static int firmware_can_add_program(RP1FirmwareState *s, unsigned len,
+                                    Request *r)
 {
-    unsigned len = arg16(r, 0);
+    /* piolib takes any positive number for a yes */
+    return firmware_find_space(s, len, arg16(r, 2)) >= 0;
+}
+
+static int firmware_add_program(RP1FirmwareState *s, unsigned len, Request *r)
+{
     int offset = firmware_find_space(s, len, arg16(r, 2));
 
     if (offset < 0) {
@@ -237,9 +257,10 @@ static int firmware_add_program(RP1FirmwareState *s, Request *r)
     return offset;
 }
 
-static int firmware_remove_program(RP1FirmwareState *s, Request *r)
+static int firmware_remove_program(RP1FirmwareState *s, unsigned len,
+                                   Request *r)
 {
-    unsigned len = arg16(r, 0), origin = arg16(r, 2);
+    unsigned origin = arg16(r, 2);
 
     if (!len || len > RP1_PIO_NUM_INSTRS ||
         origin + len > RP1_PIO_NUM_INSTRS) {
@@ -249,7 +270,17 @@ static int firmware_remove_program(RP1FirmwareState *s, Request *r)
     return 0;
 }
 
-static int firmware_claim(RP1FirmwareState *s, uint32_t mask)
+static int firmware_clear_instr_mem(RP1FirmwareState *s, unsigned arg,
+                                    Request *r)
+{
+    s->used_instrs = 0;
+    for (int n = 0; n < RP1_PIO_NUM_INSTRS; n++) {
+        rp1_pio_write(s->pio, RP1_PIO_INSTR_MEM(n), JMP(n));
+    }
+    return 0;
+}
+
+static int firmware_claim(RP1FirmwareState *s, unsigned mask, Request *r)
 {
     if (!mask) {
         int sm = cto32(s->claimed_sms);
@@ -267,8 +298,39 @@ static int firmware_claim(RP1FirmwareState *s, uint32_t mask)
     return 0;
 }
 
-static void firmware_set_enabled(RP1FirmwareState *s, uint32_t mask,
-                                 bool enabled, uint32_t extra)
+static int firmware_unclaim(RP1FirmwareState *s, unsigned mask, Request *r)
+{
+    s->claimed_sms &= ~mask;
+    return 0;
+}
+
+static int firmware_is_claimed(RP1FirmwareState *s, unsigned mask, Request *r)
+{
+    return (s->claimed_sms & mask) == mask;
+}
+
+static int firmware_set_config(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    sm_write(s, sm, RP1_PIO_SM_CLKDIV, arg32(r, 4));
+    sm_write(s, sm, RP1_PIO_SM_EXECCTRL, arg32(r, 8));
+    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, arg32(r, 12));
+    sm_write(s, sm, RP1_PIO_SM_PINCTRL, arg32(r, 16));
+    return 0;
+}
+
+/* A change of FJOIN empties both FIFOs, and so does one and back */
+static int firmware_clear_fifos(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    uint32_t shiftctrl = sm_read(s, sm, RP1_PIO_SM_SHIFTCTRL);
+
+    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, shiftctrl ^ RP1_PIO_FJOIN_RX);
+    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, shiftctrl);
+    return 0;
+}
+
+/* Switch the machines of @mask on or off, and pull the levers of @extra */
+static void firmware_ctrl(RP1FirmwareState *s, uint32_t mask, bool enabled,
+                          uint32_t extra)
 {
     uint32_t ctrl = rp1_pio_read(s->pio, RP1_PIO_CTRL);
 
@@ -276,35 +338,50 @@ static void firmware_set_enabled(RP1FirmwareState *s, uint32_t mask,
     rp1_pio_write(s->pio, RP1_PIO_CTRL, ctrl | extra);
 }
 
-static void firmware_set_config(RP1FirmwareState *s, unsigned sm, Request *r)
+static int firmware_set_enabled(RP1FirmwareState *s, unsigned mask, Request *r)
 {
-    sm_write(s, sm, RP1_PIO_SM_CLKDIV, arg32(r, 4));
-    sm_write(s, sm, RP1_PIO_SM_EXECCTRL, arg32(r, 8));
-    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, arg32(r, 12));
-    sm_write(s, sm, RP1_PIO_SM_PINCTRL, arg32(r, 16));
+    firmware_ctrl(s, mask, r->data[2], 0);
+    return 0;
 }
 
-/* A change of FJOIN empties both FIFOs, and so does one and back */
-static void firmware_clear_fifos(RP1FirmwareState *s, unsigned sm)
+static int firmware_restart(RP1FirmwareState *s, unsigned mask, Request *r)
 {
-    uint32_t shiftctrl = sm_read(s, sm, RP1_PIO_SM_SHIFTCTRL);
-
-    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, shiftctrl ^ RP1_PIO_FJOIN_RX);
-    sm_write(s, sm, RP1_PIO_SM_SHIFTCTRL, shiftctrl);
+    firmware_ctrl(s, 0, false, mask * RP1_PIO_CTRL_RESTART(0));
+    return 0;
 }
 
-static void firmware_sm_init(RP1FirmwareState *s, unsigned sm, Request *r)
+static int firmware_clkdiv_restart(RP1FirmwareState *s, unsigned mask,
+                                   Request *r)
 {
-    firmware_set_enabled(s, BIT(sm), false, 0);
+    firmware_ctrl(s, 0, false, mask * RP1_PIO_CTRL_CLKDIV_RESTART(0));
+    return 0;
+}
+
+static int firmware_enable_sync(RP1FirmwareState *s, unsigned mask, Request *r)
+{
+    firmware_ctrl(s, mask, true, mask * RP1_PIO_CTRL_CLKDIV_RESTART(0));
+    return 0;
+}
+
+static int firmware_sm_init(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    firmware_ctrl(s, BIT(sm), false, 0);
     firmware_set_config(s, sm, r);
-    firmware_clear_fifos(s, sm);
+    firmware_clear_fifos(s, sm, r);
     rp1_pio_write(s->pio, RP1_PIO_FDEBUG, 0x01010101 << sm);
-    firmware_set_enabled(s, 0, false, RP1_PIO_CTRL_RESTART(sm));
-    firmware_set_enabled(s, 0, false, RP1_PIO_CTRL_CLKDIV_RESTART(sm));
+    firmware_ctrl(s, 0, false, RP1_PIO_CTRL_RESTART(sm));
+    firmware_ctrl(s, 0, false, RP1_PIO_CTRL_CLKDIV_RESTART(sm));
     sm_write(s, sm, RP1_PIO_SM_INSTR, JMP(arg16(r, 2) % RP1_PIO_NUM_INSTRS));
+    return 0;
 }
 
-static void firmware_drain_tx(RP1FirmwareState *s, unsigned sm)
+static int firmware_set_clkdiv(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    sm_write(s, sm, RP1_PIO_SM_CLKDIV, arg16(r, 2) << 16 | r->data[4] << 8);
+    return 0;
+}
+
+static int firmware_drain_tx(RP1FirmwareState *s, unsigned sm, Request *r)
 {
     uint32_t instr = sm_read(s, sm, RP1_PIO_SM_SHIFTCTRL) & RP1_PIO_AUTOPULL
                      ? OUT_NULL_32 : PULL_NOBLOCK;
@@ -315,15 +392,17 @@ static void firmware_drain_tx(RP1FirmwareState *s, unsigned sm)
          i++) {
         sm_write(s, sm, RP1_PIO_SM_INSTR, instr);
     }
+    return 0;
 }
 
 /*
  * The SDK has a state machine set five pins at a time, each time with an
  * instruction: with these its PINCTRL is another for a moment.
  */
-static void firmware_set_latch(RP1FirmwareState *s, unsigned sm,
-                               uint32_t values, uint32_t mask, bool dirs)
+static int firmware_set_latch(RP1FirmwareState *s, unsigned sm, Request *r,
+                              bool dirs)
 {
+    uint32_t values = arg32(r, 4), mask = arg32(r, 8);
     uint32_t pinctrl = sm_read(s, sm, RP1_PIO_SM_PINCTRL);
     uint32_t execctrl = sm_read(s, sm, RP1_PIO_SM_EXECCTRL);
 
@@ -338,6 +417,17 @@ static void firmware_set_latch(RP1FirmwareState *s, unsigned sm,
     }
     sm_write(s, sm, RP1_PIO_SM_PINCTRL, pinctrl);
     sm_write(s, sm, RP1_PIO_SM_EXECCTRL, execctrl);
+    return 0;
+}
+
+static int firmware_set_pins(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    return firmware_set_latch(s, sm, r, false);
+}
+
+static int firmware_set_pindirs(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    return firmware_set_latch(s, sm, r, true);
 }
 
 static int firmware_exec(RP1FirmwareState *s, unsigned sm, Request *r)
@@ -375,7 +465,7 @@ static int firmware_get(RP1FirmwareState *s, unsigned sm, Request *r)
     return 0;
 }
 
-static void firmware_fifo_state(RP1FirmwareState *s, unsigned sm, Request *r)
+static int firmware_fifo_state(RP1FirmwareState *s, unsigned sm, Request *r)
 {
     bool tx = r->data[2];
     unsigned shift = 8 * sm + (tx ? 0 : 4);
@@ -390,10 +480,10 @@ static void firmware_fifo_state(RP1FirmwareState *s, unsigned sm, Request *r)
 
     reply32(r, 0);
     reply32(r, level | empty << 16 | full << 24);
+    return 0;
 }
 
-/* False if the answer has to wait */
-static bool firmware_get_flags(RP1FirmwareState *s, unsigned sm, Request *r)
+static int firmware_get_flags(RP1FirmwareState *s, unsigned sm, Request *r)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint32_t fdebug = rp1_pio_read(s->pio, RP1_PIO_FDEBUG);
@@ -412,7 +502,7 @@ static bool firmware_get_flags(RP1FirmwareState *s, unsigned sm, Request *r)
             s->flags_until = now + timeout * 1000LL;
         }
         if (now < s->flags_until) {
-            return false;
+            return FW_LATER;
         }
     }
     s->flags_until = 0;
@@ -421,10 +511,29 @@ static bool firmware_get_flags(RP1FirmwareState *s, unsigned sm, Request *r)
     }
     reply32(r, 0);
     reply32(r, flags);
-    return true;
+    return 0;
 }
 
-static int firmware_read_hw(RP1FirmwareState *s, Request *r)
+/* The DMA control of the FIFO that the request names */
+static uint32_t firmware_dmactrl(Request *r)
+{
+    return arg16(r, 2) & 0xff ? RP1_PIO_SM_DMACTRL_TX : RP1_PIO_SM_DMACTRL_RX;
+}
+
+static int firmware_set_dmactrl(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    sm_write(s, sm, firmware_dmactrl(r), arg32(r, 4));
+    return 0;
+}
+
+static int firmware_get_dmactrl(RP1FirmwareState *s, unsigned sm, Request *r)
+{
+    reply32(r, 0);
+    reply32(r, sm_read(s, sm, firmware_dmactrl(r)));
+    return 0;
+}
+
+static int firmware_read_hw(RP1FirmwareState *s, unsigned arg, Request *r)
 {
     uint32_t addr = arg32(r, 0), len = arg32(r, 4);
 
@@ -441,7 +550,7 @@ static int firmware_read_hw(RP1FirmwareState *s, Request *r)
     return 0;
 }
 
-static int firmware_write_hw(RP1FirmwareState *s, Request *r)
+static int firmware_write_hw(RP1FirmwareState *s, unsigned arg, Request *r)
 {
     uint32_t addr = arg32(r, 0), len = r->len - 4;
 
@@ -457,194 +566,154 @@ static int firmware_write_hw(RP1FirmwareState *s, Request *r)
     return 0;
 }
 
-static int firmware_gpio(RP1FirmwareState *s, unsigned op, Request *r)
+static int firmware_gpio_set_function(RP1FirmwareState *s, unsigned pin,
+                                      Request *r)
 {
-    unsigned pin = arg16(r, 0), value = arg16(r, 2);
-
-    if (pin >= RP1_PIO_NUM_PINS) {
-        return -FW_EINVAL;
-    }
-    switch (op) {
-    case PIO_GPIO_INIT:
-        periph_write(s, SYS_RIO_OE_CLR, BIT(pin));
-        periph_write(s, SYS_RIO_OUT_CLR, BIT(pin));
-        value = FUNCSEL_SYS_RIO;
-        /* fall through */
-    case PIO_GPIO_SET_FUNCTION:
-        periph_update(s, PADS_PIN(pin), PAD_OD, PAD_IE);
-        periph_write(s, IO_BANK_CTRL(pin),
-                     CTRL_FILTER_4 | (value & CTRL_FUNCSEL_MASK));
-        break;
-    case PIO_GPIO_SET_PULLS:
-        periph_update(s, PADS_PIN(pin), PAD_PUE | PAD_PDE,
-                      (r->data[2] ? PAD_PUE : 0) | (r->data[3] ? PAD_PDE : 0));
-        break;
-    case PIO_GPIO_SET_OUTOVER:
-        periph_update(s, IO_BANK_CTRL(pin), 3 << CTRL_OUTOVER_SHIFT,
-                      (value & 3) << CTRL_OUTOVER_SHIFT);
-        break;
-    case PIO_GPIO_SET_INOVER:
-        periph_update(s, IO_BANK_CTRL(pin), 3 << CTRL_INOVER_SHIFT,
-                      (value & 3) << CTRL_INOVER_SHIFT);
-        break;
-    case PIO_GPIO_SET_OEOVER:
-        periph_update(s, IO_BANK_CTRL(pin), 3 << CTRL_OEOVER_SHIFT,
-                      (value & 3) << CTRL_OEOVER_SHIFT);
-        break;
-    case PIO_GPIO_SET_INPUT_ENABLED:
-        periph_update(s, PADS_PIN(pin), PAD_IE, value ? PAD_IE : 0);
-        break;
-    case PIO_GPIO_SET_DRIVE_STRENGTH:
-        periph_update(s, PADS_PIN(pin), 3 << PAD_DRIVE_SHIFT,
-                      (value & 3) << PAD_DRIVE_SHIFT);
-        break;
-    }
+    periph_update(s, PADS_PIN(pin), PAD_OD, PAD_IE);
+    periph_write(s, IO_BANK_CTRL(pin),
+                 CTRL_FILTER_4 | (arg16(r, 2) & CTRL_FUNCSEL_MASK));
     return 0;
 }
 
-/* The status, unless there is data in the reply; false: not answered yet */
-static bool firmware_pio(RP1FirmwareState *s, unsigned op, Request *r, int *rc)
+static int firmware_gpio_init(RP1FirmwareState *s, unsigned pin, Request *r)
 {
-    uint32_t mask = arg16(r, 0);
-    unsigned sm = mask;
-    uint32_t inte;
-    int n;
+    periph_write(s, SYS_RIO_OE_CLR, BIT(pin));
+    periph_write(s, SYS_RIO_OUT_CLR, BIT(pin));
+    stw_le_p(r->data + 2, FUNCSEL_SYS_RIO);
+    return firmware_gpio_set_function(s, pin, r);
+}
 
-    *rc = 0;
-    switch (op) {
-    case PIO_SM_CLAIM ... PIO_SM_IS_CLAIMED:
-    case PIO_SM_SET_ENABLED ... PIO_SM_ENABLE_SYNC:
-        if (mask >> RP1_PIO_NUM_SMS) {
-            *rc = -FW_EINVAL;
-            return true;
-        }
-        break;
-    case PIO_SM_INIT ... PIO_SM_SET_PINDIRS:
-    case PIO_SM_PUT ... PIO_SM_SET_DMACTRL:
-    case PIO_SM_FIFO_STATE ... PIO_SM_GET_DMACTRL:
-        if (sm >= RP1_PIO_NUM_SMS) {
-            *rc = -FW_EINVAL;
-            return true;
-        }
-        break;
-    }
+static int firmware_gpio_set_pulls(RP1FirmwareState *s, unsigned pin,
+                                   Request *r)
+{
+    periph_update(s, PADS_PIN(pin), PAD_PUE | PAD_PDE,
+                  (r->data[2] ? PAD_PUE : 0) | (r->data[3] ? PAD_PDE : 0));
+    return 0;
+}
 
-    switch (op) {
-    case PIO_CAN_ADD_PROGRAM:
-        /* piolib takes any positive number for a yes */
-        *rc = firmware_find_space(s, arg16(r, 0), arg16(r, 2)) >= 0;
-        break;
-    case PIO_ADD_PROGRAM:
-        *rc = firmware_add_program(s, r);
-        break;
-    case PIO_REMOVE_PROGRAM:
-        *rc = firmware_remove_program(s, r);
-        break;
-    case PIO_CLEAR_INSTR_MEM:
-        s->used_instrs = 0;
-        for (n = 0; n < RP1_PIO_NUM_INSTRS; n++) {
-            rp1_pio_write(s->pio, RP1_PIO_INSTR_MEM(n), JMP(n));
-        }
-        break;
-    case PIO_SM_CLAIM:
-        *rc = firmware_claim(s, mask);
-        break;
-    case PIO_SM_UNCLAIM:
-        s->claimed_sms &= ~mask;
-        break;
-    case PIO_SM_IS_CLAIMED:
-        *rc = (s->claimed_sms & mask) == mask;
-        break;
-    case PIO_SM_INIT:
-        firmware_sm_init(s, sm, r);
-        break;
-    case PIO_SM_SET_CONFIG:
-        firmware_set_config(s, sm, r);
-        break;
-    case PIO_SM_EXEC:
-        *rc = firmware_exec(s, sm, r);
-        break;
-    case PIO_SM_CLEAR_FIFOS:
-        firmware_clear_fifos(s, sm);
-        break;
-    case PIO_SM_SET_CLKDIV:
-        sm_write(s, sm, RP1_PIO_SM_CLKDIV, arg16(r, 2) << 16 | r->data[4] << 8);
-        break;
-    case PIO_SM_SET_PINS:
-    case PIO_SM_SET_PINDIRS:
-        firmware_set_latch(s, sm, arg32(r, 4), arg32(r, 8),
-                           op == PIO_SM_SET_PINDIRS);
-        break;
-    case PIO_SM_SET_ENABLED:
-        firmware_set_enabled(s, mask, r->data[2], 0);
-        break;
-    case PIO_SM_RESTART:
-        firmware_set_enabled(s, 0, false, mask * RP1_PIO_CTRL_RESTART(0));
-        break;
-    case PIO_SM_CLKDIV_RESTART:
-        firmware_set_enabled(s, 0, false,
-                             mask * RP1_PIO_CTRL_CLKDIV_RESTART(0));
-        break;
-    case PIO_SM_ENABLE_SYNC:
-        firmware_set_enabled(s, mask, true,
-                             mask * RP1_PIO_CTRL_CLKDIV_RESTART(0));
-        break;
-    case PIO_SM_PUT:
-        *rc = firmware_put(s, sm, r);
-        break;
-    case PIO_SM_GET:
-        *rc = firmware_get(s, sm, r);
-        break;
-    case PIO_SM_SET_DMACTRL:
-        sm_write(s, sm, arg16(r, 2) & 0xff ? RP1_PIO_SM_DMACTRL_TX
-                                           : RP1_PIO_SM_DMACTRL_RX,
-                 arg32(r, 4));
-        break;
-    case PIO_SM_GET_DMACTRL:
-        reply32(r, 0);
-        reply32(r, sm_read(s, sm, arg16(r, 2) & 0xff ? RP1_PIO_SM_DMACTRL_TX
-                                                     : RP1_PIO_SM_DMACTRL_RX));
-        break;
-    case PIO_GPIO_INIT ... PIO_GPIO_SET_DRIVE_STRENGTH:
-        *rc = firmware_gpio(s, op, r);
-        break;
-    case PIO_READ_HW:
-        *rc = firmware_read_hw(s, r);
-        break;
-    case PIO_WRITE_HW:
-        *rc = firmware_write_hw(s, r);
-        break;
-    case PIO_SM_FIFO_STATE:
-        firmware_fifo_state(s, sm, r);
-        break;
-    case PIO_SM_DRAIN_TX:
-        firmware_drain_tx(s, sm);
-        break;
-    case PIO_SM_GET_FLAGS:
-        return firmware_get_flags(s, sm, r);
-    case PIO_SET_IRQN_SOURCE_MASK_ENABLED:
-        n = arg16(r, 0);
-        if (n >= RP1_PIO_NUM_IRQS) {
-            *rc = -FW_EINVAL;
-            break;
-        }
-        inte = rp1_pio_read(s->pio, RP1_PIO_INTE(n));
-        rp1_pio_write(s->pio, RP1_PIO_INTE(n), r->data[2]
-                      ? inte | arg32(r, 4) : inte & ~arg32(r, 4));
-        break;
-    case PIO_INTERRUPT_GET:
-        reply32(r, 0);
-        r->reply[r->reply_len++] =
-            rp1_pio_read(s->pio, RP1_PIO_IRQ) >> (arg16(r, 0) % 8) & 1;
-        break;
-    case PIO_INTERRUPT_CLEAR:
-        rp1_pio_write(s->pio, RP1_PIO_IRQ, BIT(arg16(r, 0) % 8));
-        break;
-    default:
-        *rc = -FW_EOPNOTSUPP;
-        break;
+/* The two bits at @shift of @reg are those of the request */
+static int firmware_gpio_set_field(RP1FirmwareState *s, hwaddr reg,
+                                   unsigned shift, Request *r)
+{
+    periph_update(s, reg, 3 << shift, (arg16(r, 2) & 3) << shift);
+    return 0;
+}
+
+static int firmware_gpio_set_outover(RP1FirmwareState *s, unsigned pin,
+                                     Request *r)
+{
+    return firmware_gpio_set_field(s, IO_BANK_CTRL(pin), CTRL_OUTOVER_SHIFT, r);
+}
+
+static int firmware_gpio_set_inover(RP1FirmwareState *s, unsigned pin,
+                                    Request *r)
+{
+    return firmware_gpio_set_field(s, IO_BANK_CTRL(pin), CTRL_INOVER_SHIFT, r);
+}
+
+static int firmware_gpio_set_oeover(RP1FirmwareState *s, unsigned pin,
+                                    Request *r)
+{
+    return firmware_gpio_set_field(s, IO_BANK_CTRL(pin), CTRL_OEOVER_SHIFT, r);
+}
+
+static int firmware_gpio_set_input_enabled(RP1FirmwareState *s, unsigned pin,
+                                           Request *r)
+{
+    periph_update(s, PADS_PIN(pin), PAD_IE, arg16(r, 2) ? PAD_IE : 0);
+    return 0;
+}
+
+static int firmware_gpio_set_drive_strength(RP1FirmwareState *s, unsigned pin,
+                                            Request *r)
+{
+    return firmware_gpio_set_field(s, PADS_PIN(pin), PAD_DRIVE_SHIFT, r);
+}
+
+static int firmware_set_irqn_sources(RP1FirmwareState *s, unsigned irqn,
+                                     Request *r)
+{
+    uint32_t inte = rp1_pio_read(s->pio, RP1_PIO_INTE(irqn));
+
+    rp1_pio_write(s->pio, RP1_PIO_INTE(irqn),
+                  r->data[2] ? inte | arg32(r, 4) : inte & ~arg32(r, 4));
+    return 0;
+}
+
+static int firmware_interrupt_get(RP1FirmwareState *s, unsigned flag,
+                                  Request *r)
+{
+    reply32(r, 0);
+    r->reply[r->reply_len++] =
+        rp1_pio_read(s->pio, RP1_PIO_IRQ) >> (flag % 8) & 1;
+    return 0;
+}
+
+static int firmware_interrupt_clear(RP1FirmwareState *s, unsigned flag,
+                                    Request *r)
+{
+    rp1_pio_write(s->pio, RP1_PIO_IRQ, BIT(flag % 8));
+    return 0;
+}
+
+static const struct {
+    FirmwareFn *run;
+    unsigned limit;             /* the first 16 bits are below it; 0: any */
+} pio_requests[PIO_NUM_OPS] = {
+    [PIO_CAN_ADD_PROGRAM] = { firmware_can_add_program },
+    [PIO_ADD_PROGRAM] = { firmware_add_program },
+    [PIO_REMOVE_PROGRAM] = { firmware_remove_program },
+    [PIO_CLEAR_INSTR_MEM] = { firmware_clear_instr_mem },
+    [PIO_SM_CLAIM] = { firmware_claim, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_UNCLAIM] = { firmware_unclaim, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_IS_CLAIMED] = { firmware_is_claimed, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_INIT] = { firmware_sm_init, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_CONFIG] = { firmware_set_config, RP1_PIO_NUM_SMS },
+    [PIO_SM_EXEC] = { firmware_exec, RP1_PIO_NUM_SMS },
+    [PIO_SM_CLEAR_FIFOS] = { firmware_clear_fifos, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_CLKDIV] = { firmware_set_clkdiv, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_PINS] = { firmware_set_pins, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_PINDIRS] = { firmware_set_pindirs, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_ENABLED] = { firmware_set_enabled, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_RESTART] = { firmware_restart, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_CLKDIV_RESTART] = { firmware_clkdiv_restart, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_ENABLE_SYNC] = { firmware_enable_sync, BIT(RP1_PIO_NUM_SMS) },
+    [PIO_SM_PUT] = { firmware_put, RP1_PIO_NUM_SMS },
+    [PIO_SM_GET] = { firmware_get, RP1_PIO_NUM_SMS },
+    [PIO_SM_SET_DMACTRL] = { firmware_set_dmactrl, RP1_PIO_NUM_SMS },
+    [PIO_GPIO_INIT] = { firmware_gpio_init, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_FUNCTION] = { firmware_gpio_set_function, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_PULLS] = { firmware_gpio_set_pulls, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_OUTOVER] = { firmware_gpio_set_outover, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_INOVER] = { firmware_gpio_set_inover, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_OEOVER] = { firmware_gpio_set_oeover, RP1_PIO_NUM_PINS },
+    [PIO_GPIO_SET_INPUT_ENABLED] = {
+        firmware_gpio_set_input_enabled, RP1_PIO_NUM_PINS
+    },
+    [PIO_GPIO_SET_DRIVE_STRENGTH] = {
+        firmware_gpio_set_drive_strength, RP1_PIO_NUM_PINS
+    },
+    [PIO_READ_HW] = { firmware_read_hw },
+    [PIO_WRITE_HW] = { firmware_write_hw },
+    [PIO_SM_FIFO_STATE] = { firmware_fifo_state, RP1_PIO_NUM_SMS },
+    [PIO_SM_DRAIN_TX] = { firmware_drain_tx, RP1_PIO_NUM_SMS },
+    [PIO_SM_GET_FLAGS] = { firmware_get_flags, RP1_PIO_NUM_SMS },
+    [PIO_SM_GET_DMACTRL] = { firmware_get_dmactrl, RP1_PIO_NUM_SMS },
+    [PIO_SET_IRQN_SOURCE_MASK_ENABLED] = {
+        firmware_set_irqn_sources, RP1_PIO_NUM_IRQS
+    },
+    [PIO_INTERRUPT_GET] = { firmware_interrupt_get },
+    [PIO_INTERRUPT_CLEAR] = { firmware_interrupt_clear },
+};
+
+static int firmware_pio(RP1FirmwareState *s, unsigned op, Request *r)
+{
+    unsigned arg = arg16(r, 0);
+
+    if (pio_requests[op].limit && arg >= pio_requests[op].limit) {
+        return -FW_EINVAL;
     }
-    return true;
+    return pio_requests[op].run(s, arg, r);
 }
 
 static void firmware_update_irq(RP1FirmwareState *s)
@@ -678,7 +747,8 @@ static void firmware_answer(void *opaque)
             reply32(&r, pio ? PIO_BASE : 0);
             reply32(&r, pio ? PIO_NUM_OPS : 0);
         } else if (op >= PIO_BASE && op < PIO_BASE + PIO_NUM_OPS) {
-            if (!firmware_pio(s, op - PIO_BASE, &r, &rc)) {
+            rc = firmware_pio(s, op - PIO_BASE, &r);
+            if (rc == FW_LATER) {
                 timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                                     FLAGS_POLL_NS);
                 return;
