@@ -37,6 +37,7 @@
 #include "hw/core/registerfields.h"
 #include "hw/core/timed_irq.h"
 #include "hw/misc/rp1_pio.h"
+#include "hw/net/ptp_model.h"
 #include "migration/vmstate.h"
 #include "trace.h"
 
@@ -749,7 +750,11 @@ static Outcome rp1_pio_execute(RP1PIOState *s, int i)
         *latch = pins;
     }
     sm->stalled = outcome == RETRY || outcome == BLOCKED;
-    sm->blocked = outcome == BLOCKED;
+    /*
+     * A flag that has changed in this cycle is seen in the next one, and the
+     * wake for it is over: who has begun to wait since looks by itself
+     */
+    sm->blocked = outcome == BLOCKED && s->flags == s->flags_before;
     if (sm->stalled) {
         sm->forced = forced;
     } else {
@@ -1363,8 +1368,8 @@ static void rp1_pio_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "the gpio property must be set");
         return;
     }
-    if (s->clock_error_ppt < -1000000000LL ||
-        s->clock_error_ppt > 1000000000LL) {
+    if (s->clock_error_ppt < -PTP_CLOCK_MAX_ERROR_PPT ||
+        s->clock_error_ppt > PTP_CLOCK_MAX_ERROR_PPT) {
         error_setg(errp, "clock-error-ppt is up to 10^9, a part in a thousand");
         return;
     }
@@ -1480,6 +1485,7 @@ static const VMStateDescription vmstate_rp1_pio = {
         VMSTATE_UINT32(fdebug, RP1PIOState),
         VMSTATE_UINT32(flags, RP1PIOState),
         VMSTATE_UINT32(flags_before, RP1PIOState),
+        VMSTATE_UINT32(flags_set, RP1PIOState),
         VMSTATE_UINT32_ARRAY(inte, RP1PIOState, RP1_PIO_NUM_IRQS),
         VMSTATE_UINT32_ARRAY(intf, RP1PIOState, RP1_PIO_NUM_IRQS),
         VMSTATE_UINT32(out, RP1PIOState),

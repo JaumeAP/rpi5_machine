@@ -63,6 +63,7 @@ enum {
 #define JMP_Y_DEC(addr) (4 << 5 | (addr))
 #define JMP_IF(c, addr) ((c) << 5 | (addr))
 #define JMP_PIN(addr)   (6 << 5 | (addr))
+#define WAIT_GPIO(v, n) (0x2000 | (v) << 7 | (n))
 #define WAIT_PIN(v, n)  (0x2000 | (v) << 7 | 1 << 5 | (n))
 #define WAIT_IRQ(v, n)  (0x2000 | (v) << 7 | 2 << 5 | (n))
 #define IN(from, n)     (0x4000 | (from) << 5 | ((n) & 31))
@@ -968,6 +969,52 @@ static void test_shared_flag(void)
     g_assert_cmpint(edges->len, ==, 1);
 }
 
+/*
+ * A state machine that waits for a flag sees the change that another makes in
+ * the very cycle in which it begins to wait, in the next one. The first of
+ * each pair marks the cycle in which both begin on pin 12.
+ */
+static void test_flag_race(void)
+{
+    static const uint16_t set[] = { IRQ_SET(4) | SIDE(1), JMP(1) | SIDE(1) };
+    static const uint16_t wait[] = { WAIT_IRQ(1, 4), SET_(PINS, 1), JMP(2) };
+    static const uint16_t take[] = {
+        WAIT_IRQ(1, 4) | SIDE(1), JMP(1) | SIDE(1),
+    };
+    static const uint16_t give[] = { IRQ_WAIT(4), SET_(PINS, 1), JMP(2) };
+    static const struct {
+        const uint16_t *first, *second;
+        int cycles;
+    } cases[] = {
+        { set, wait, 2 },       /* set, seen, and the pin */
+        { take, give, 3 },      /* set, seen and cleared, seen, and the pin */
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autoptr(GArray) edges = NULL;
+        PIOTest t;
+        int a, b;
+
+        pio_test_init(&t, "");
+        a = setup(&t, cases[i].first, 2, (Config) {
+            .clkdiv = DIV(1, 0), .pinctrl = SIDE_PINS(12, 1),
+        });
+        b = setup(&t, cases[i].second, 3, (Config) {
+            .clkdiv = DIV(1, 0), .pinctrl = SET_PINS(13, 1),
+        });
+        g_assert_cmpint(a, <, b);
+        setup_pins(&t, a, 12, 2, true);
+        g_assert_cmpint(pio16(&t, SM_ENABLE_SYNC, BIT(a) | BIT(b)), ==, 0);
+        qtest_clock_step(t.qts, MILLISECOND);
+        edges = pio_test_quit(&t);
+        g_assert_cmpint(edges->len, ==, 2);
+        g_assert_cmpint(g_array_index(edges, Edge, 1).pin, ==, 13);
+        g_assert_cmpint(g_array_index(edges, Edge, 1).when -
+                        g_array_index(edges, Edge, 0).when, ==,
+                        cases[i].cycles * CYCLE);
+    }
+}
+
 /* A clock that is e too fast counts n cycles in n * 5 ns / (1 + e) */
 static void test_clock_error(void)
 {
@@ -1007,7 +1054,8 @@ static void test_clock_error(void)
 
 /*
  * Programs made at random, with loops, delays, side-sets, pins that several
- * drive and FIFOs that run dry or over. They must do the same, to the cycle,
+ * drive, FIFOs that run dry or over, and flags and pins by which they wait for
+ * each other: half of the programs do little else. They must do the same, to the cycle,
  * if the model takes its shortcuts, if it goes through each cycle, and
  * whenever the host looks.
  */
@@ -1017,9 +1065,9 @@ static void test_clock_error(void)
 
 typedef struct Fuzz {
     unsigned num_sms;
-    unsigned len[3];
-    uint16_t instrs[3][8];
-    Config config[3];
+    unsigned len[4];
+    uint16_t instrs[4][8];
+    Config config[4];
     struct {
         unsigned wait;          /* before the host looks */
         uint32_t reg;
@@ -1027,6 +1075,31 @@ typedef struct Fuzz {
         uint32_t data;
     } event[FUZZ_EVENTS];
 } Fuzz;
+
+/* One that waits for another state machine, or that another waits for */
+static uint16_t fuzz_meeting(GRand *r)
+{
+    unsigned a = g_rand_int(r) >> 16;
+    /* A flag that all share, or that of each by its number */
+    unsigned flag = a & 3 ? 4 : 0x14;
+    unsigned level = a >> 2 & 1;
+    unsigned delay = (a >> 3 & 1 ? 0 : a >> 4 & 3) << 8;
+
+    switch (g_rand_int_range(r, 0, 9)) {
+    case 0 ... 1:
+        return IRQ_SET(flag) | delay;
+    case 2:
+        return IRQ_CLEAR(flag) | delay;
+    case 3 ... 4:
+        return IRQ_WAIT(flag) | delay;
+    case 5 ... 6:
+        return WAIT_IRQ(level, flag) | delay;
+    case 7:
+        return WAIT_PIN(level, (a >> 8) % FUZZ_PINS) | delay;
+    default:
+        return WAIT_GPIO(level, FUZZ_PIN + (a >> 8) % FUZZ_PINS) | delay;
+    }
+}
 
 static uint16_t fuzz_instr(GRand *r, unsigned self, unsigned len)
 {
@@ -1075,22 +1148,26 @@ static void fuzz_make(Fuzz *f, uint32_t seed)
         DIV(1, 0), DIV(1, 0), DIV(1, 128), DIV(2, 0), DIV(3, 0), DIV(7, 64),
     };
     g_autoptr(GRand) r = g_rand_new_with_seed(seed);
+    bool meet = g_rand_boolean(r);
+    uint32_t div = divs[g_rand_int_range(r, 0, ARRAY_SIZE(divs))];
     unsigned top = 32;
 
-    f->num_sms = g_rand_int_range(r, 1, 4);
+    f->num_sms = g_rand_int_range(r, meet ? 2 : 1, 5);
     for (int i = 0; i < f->num_sms; i++) {
         unsigned len = f->len[i] = g_rand_int_range(r, 2, 9);
         unsigned pins[3];
 
         for (int n = 0; n < len; n++) {
-            f->instrs[i][n] = fuzz_instr(r, n, len);
+            f->instrs[i][n] = meet && g_rand_int_range(r, 0, 5) < 2
+                              ? fuzz_meeting(r) : fuzz_instr(r, n, len);
         }
         for (int n = 0; n < 3; n++) {
             pins[n] = FUZZ_PIN + g_rand_int_range(r, 0, FUZZ_PINS - 2);
         }
         top -= len;             /* where the firmware puts it */
         f->config[i] = (Config) {
-            .clkdiv = divs[g_rand_int_range(r, 0, ARRAY_SIZE(divs))],
+            .clkdiv = meet ? div
+                           : divs[g_rand_int_range(r, 0, ARRAY_SIZE(divs))],
             .execctrl = WRAP(top, top + len - 1) | JMP_ON(pins[0]) |
                         (g_rand_boolean(r) ? SIDE_OPTIONAL : 0) |
                         (g_rand_int_range(r, 0, 5) ? 0 : SIDE_DIRS) | 1,
@@ -1164,7 +1241,7 @@ static bool same_array(GArray *a, GArray *b, size_t size)
 
 static void test_shortcuts(void)
 {
-    unsigned num = g_test_quick() ? 60 : 3000;
+    unsigned num = g_test_quick() ? 100 : 10000;
     unsigned from = g_test_quick() ? 0 : g_test_rand_int_range(0, 1 << 30);
     unsigned with_edges = 0;
 
@@ -1252,6 +1329,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-pio/side-loop", test_side_loop);
     qtest_add_func("/rp1-pio/shared-pin", test_shared_pin);
     qtest_add_func("/rp1-pio/shared-flag", test_shared_flag);
+    qtest_add_func("/rp1-pio/flag-race", test_flag_race);
     qtest_add_func("/rp1-pio/clock-error", test_clock_error);
     qtest_add_func("/rp1-pio/shortcuts", test_shortcuts);
     qtest_add_func("/rp1-pio/flags-wait", test_flags_wait);
