@@ -48,10 +48,20 @@ $ scripts/rpi5-lab pull pis/two result.txt .
 $ scripts/rpi5-lab kill pis/two                       # cuts the power; stop shuts down
 ```
 
-`rpi5-lab --help` lists the commands and `rpi5-lab start --help` the options. The
-exit code of `run` and `test` is the command's; 125 is an error of the tool, 124
-a test that did not end in time. In the folder, `console.log` is the serial
-console, and `card.img` the SD card, which keeps what the guest wrote.
+`rpi5-lab --help` lists the commands and `rpi5-lab start --help` the options.
+What comes after DIR in `run` is all the command's; `run --timeout SECONDS DIR`
+ends it, in the guest too. In the folder, `console.log` is the serial console, and
+`card.img` the SD card, which keeps what the guest wrote. The machine that is on
+holds a lock on `machine.lock`, and `start` leaves none on that did not answer.
+
+The exit code of `run` and `test` is the command's, or one of these:
+
+| Exit code | |
+| --- | --- |
+| 123 | a power cut of the test ended the command, and it was not run again |
+| 124 | it did not end in time, and was ended |
+| 125 | an error of `rpi5-lab`: a wrong option or scenario, a missing file or tool, a machine that did not come up, a `setup` that failed. Also a test whose command passed, but not at the speed asked for |
+| 130 | interrupted, with Ctrl-C |
 
 The guest has two network interfaces: `eth0`, the board's, whose cable goes
 where `--network` says, and `usb0`, for the shell and nothing else. `prepare`
@@ -150,7 +160,8 @@ files = ["/home/pi/result.txt"]
 "clock.txt" = "sudo phc_ctl /dev/ptp0 get"
 ```
 
-Events go by the guest's clock on a CM5, and by the host's on the plain Pi 5 and
+The file is checked before the machine is switched on. An event has one action:
+two at one time are two events. Events go by the guest's clock on a CM5, and by the host's on the plain Pi 5 and
 after a power cut. An event comes when `rpi5-lab` gets to it, some hundredths of a
 second late; `result.json` has when it did. After a power cut, recordings go to
 files of their own (`pins-2.txt`), as the machine's time starts again.
@@ -158,11 +169,17 @@ files of their own (`pins-2.txt`), as the machine's time starts again.
 | File | What is in it |
 | --- | --- |
 | `command.out`, `command.err` | what the program printed |
-| `result.json` | its exit code, and when each event happened |
-| `pins.txt`, `ptp.txt` | what the recorders wrote |
+| `result.json` | `ended`, how the program did (`exit`, `timeout`, `power cut`, or nothing if it never ran to its end), and its `exit_code`; `events`, when each happened; `speed_limits`, each limit there was and whether the host held it; `errors`, what else went wrong |
+| `pins.txt`, `ptp.txt` | what the recorders wrote; with two of a type, each file has its device's id, or its `file` |
 | `events.out` | what the events' commands printed |
 | `dmesg.txt`, `journal.txt` | the kernel's log and the services', with ALSA's xruns if the kernel reports them |
 | `counters.txt` | the interfaces', the sockets' and the protocols' counts of what was dropped |
+
+A file of `[collect]` that is not there, a recorder that could not write and a
+machine that did not shut down do not change the exit code: they are in `errors`.
+A speed limit does, as the program ran at another speed than was asked: it held if
+no more than 1 % of the periods were too slow or stalled
+([speed/README.md](../speed/README.md)).
 
 ## 4. Instruments
 
@@ -265,9 +282,10 @@ SHA-256 against the one Raspberry Pi publishes.
    clocks work there and are not to be trusted.
 
 Two Pis on one cable, in the fast mode, can tell each other when a frame left by
-the host's clock, with a `wire-time` on each. Without it a delay of the host counts as one of the cable, and
-`ptp4l` is hundreds of microseconds off; with it, tens of nanoseconds. In the
-exact mode each has a time of its own, so that this is refused there.
+the host's clock, with a `wire-time` on each. Without it a delay of the host
+counts as one of the cable, and `ptp4l` is hundreds of microseconds off; with it,
+tens of nanoseconds. In the exact mode each has a time of its own, so that this is
+refused there.
 
 ```
 $ cable=dgram,local.type=inet,local.host=127.0.0.1,remote.type=inet,remote.host=127.0.0.1

@@ -34,7 +34,8 @@ pi5-speed --state DIR status
 **Use `fp` for signal processing and for loads with several threads. Use `int` for
 one thread of integer code.** `status` tells whether a run is valid:
 `too_slow_percent` (the Mac could not give the wanted speed) and `stalled_percent`
-(macOS did not run a virtual CPU) must be close to zero.
+(macOS did not run a virtual CPU) must be close to zero. `rpi5-lab test` reads them:
+a test that passes with either above 1 %, or with no `status`, fails.
 
 ## Method
 
