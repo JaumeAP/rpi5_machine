@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:40:02 +0100
+Subject: [PATCH] hw/sd/sdcard: Read several blocks at a time
+
+READ_MULTIPLE_BLOCK asked the host for one block of 512 bytes after the
+other, each a trip to a thread and back. Read up to 64 KiB at once, for as
+long as the command goes on.
+---
+ hw/sd/sd.c | 36 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/hw/sd/sd.c b/hw/sd/sd.c
+index 4f4c4c8..a80ffa7 100644
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -214,6 +214,11 @@ struct SDState {
+     bool host_1v8;
+     bool signal_1v8;
+     char *preset_auth_key;
++
++    /* What READ_MULTIPLE_BLOCK is to send next, up to the next command */
++    uint64_t ahead_start;
++    uint32_t ahead_len;
++    uint8_t ahead[64 * KiB];
+ };
+ 
+ static void sd_realize(DeviceState *dev, Error **errp);
+@@ -1179,6 +1184,7 @@ static int sd_vmstate_post_load(void *opaque, int version_id)
+     if (sd->blk_len > sizeof(sd->data)) {
+         return -EINVAL;
+     }
++    sd->ahead_len = 0;
+ 
+     return 0;
+ }
+@@ -1234,6 +1240,33 @@ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
+     }
+ }
+ 
++/*
++ * The same for one block of many: each request to the host has a cost, much
++ * the same for one block as for 128
++ */
++static void sd_blk_read_ahead(SDState *sd, uint64_t addr, uint32_t len)
++{
++    if (addr < sd->ahead_start ||
++        addr + len > sd->ahead_start + sd->ahead_len) {
++        uint64_t left = MIN(sd->size - addr, sizeof(sd->ahead));
++
++        if (sd->multi_blk_cnt) {
++            left = MIN(left, (uint64_t)sd->multi_blk_cnt * len);
++        }
++        if (!sd->blk || blk_pread(sd->blk, addr + sd_part_offset(sd), left,
++                                  sd->ahead, 0) < 0) {
++            /* Whatever it can read, it does, and tells what it cannot */
++            sd->ahead_len = 0;
++            sd_blk_read(sd, addr, len);
++            return;
++        }
++        sd->ahead_start = addr;
++        sd->ahead_len = left;
++    }
++    trace_sdcard_read_block(addr, len);
++    memcpy(sd->data, sd->ahead + (addr - sd->ahead_start), len);
++}
++
+ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_write_block(addr, len);
+@@ -2711,6 +2744,7 @@ static size_t sd_do_command(SDState *sd, SDRequest *req,
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         return 0;
+     }
++    sd->ahead_len = 0;
+ 
+     /* Without supply, or at another level than the host, it hears nothing */
+     if (sd->uhs_i && (!sd->supplied || sd_is_switching(sd) ||
+@@ -3101,7 +3135,7 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
+             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+                 emmc_rpmb_blk_read(sd, sd->data_start, blk_len);
+             } else {
+-                sd_blk_read(sd, sd->data_start, blk_len);
++                sd_blk_read_ahead(sd, sd->data_start, blk_len);
+             }
+         }
+         *value = sd->data[sd->data_offset++];

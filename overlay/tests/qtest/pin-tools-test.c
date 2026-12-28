@@ -27,24 +27,26 @@ typedef struct Edge {
     int level;
 } Edge;
 
-/* Run a machine for @ns with the devices of @args and a recorder of @pins */
-static GArray *record(const char *machine, const char *args, const char *pins,
-                      int64_t ns)
+/* Start a machine with the devices of @args and a recorder of @pins */
+static QTestState *record_start(const char *machine, const char *args,
+                                const char *pins, char **name)
 {
-    GArray *edges = g_array_new(false, false, sizeof(Edge));
-    g_autofree char *name = NULL;
-    g_autofree char *text = NULL;
-    g_auto(GStrv) lines = NULL;
-    QTestState *qts;
-    int fd = g_file_open_tmp("pin-tools-XXXXXX", &name, NULL);
+    int fd = g_file_open_tmp("pin-tools-XXXXXX", name, NULL);
 
     g_assert_cmpint(fd, >=, 0);
     close(fd);
-    qts = qtest_initf("%s -device pin-recorder,file=%s,pins=%s %s", machine,
-                      name, pins, args);
-    qtest_clock_step(qts, ns);
-    qtest_quit(qts);
+    return qtest_initf("%s -device pin-recorder,file=%s,pins=%s %s", machine,
+                       *name, pins, args);
+}
 
+/* End it: what it recorded */
+static GArray *record_end(QTestState *qts, const char *name)
+{
+    GArray *edges = g_array_new(false, false, sizeof(Edge));
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+
+    qtest_quit(qts);
     g_assert_true(g_file_get_contents(name, &text, NULL, NULL));
     unlink(name);
     lines = g_strsplit(text, "\n", 0);
@@ -56,6 +58,17 @@ static GArray *record(const char *machine, const char *args, const char *pins,
         g_array_append_val(edges, edge);
     }
     return edges;
+}
+
+/* All of it, with a run of @ns between */
+static GArray *record(const char *machine, const char *args, const char *pins,
+                      int64_t ns)
+{
+    g_autofree char *name = NULL;
+    QTestState *qts = record_start(machine, args, pins, &name);
+
+    qtest_clock_step(qts, ns);
+    return record_end(qts, name);
 }
 
 static void assert_edge(GArray *edges, unsigned i, int64_t when,
@@ -172,6 +185,50 @@ static void test_control(void)
     qtest_quit(qts);
 }
 
+static void set_source(QTestState *qts, const char *property, int64_t value)
+{
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+        "'path': '/machine/peripheral/gps', 'property': %s, 'value': %" PRId64
+        " }}", property, value);
+}
+
+/*
+ * The clock goes on while the pulses are off, at the frequency it has: 1000
+ * ppm fast, each period makes the next pulse 1000 ns earlier. At 100.5 ms the
+ * next is number 101, and the period after it is under way, so those from 102
+ * on, at the nominal frequency again, are all 102 us early.
+ */
+static void test_off(void)
+{
+    g_autofree char *name = NULL;
+    g_autoptr(GArray) edges = NULL;
+    QTestState *qts = record_start(PI5,
+        "-device pulse-source,id=gps,pin=GPIO4,period=1000000,"
+        "error-ppt=1000000000", "GPIO4", &name);
+
+    qtest_clock_step(qts, SECOND + MILLISECOND / 2);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+        "'path': '/machine/peripheral/gps', 'property': 'enabled',"
+        "'value': false }}");
+    qtest_clock_step(qts, 100 * MILLISECOND);
+    set_source(qts, "error-ppt", 0);
+    qtest_clock_step(qts, 100 * MILLISECOND);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+        "'path': '/machine/peripheral/gps', 'property': 'enabled',"
+        "'value': true }}");
+    qtest_clock_step(qts, 2 * MILLISECOND);
+    edges = record_end(qts, name);
+
+    g_assert_cmpuint(edges->len, ==, 1 + 2 * 3);
+    assert_edge(edges, 1, SECOND, "GPIO4", 1);
+    for (int i = 0; i < 2; i++) {
+        int64_t rise = SECOND + (201 + i) * MILLISECOND - 102000;
+
+        assert_edge(edges, 3 + 2 * i, rise, "GPIO4", 1);
+        assert_edge(edges, 4 + 2 * i, rise + 100000, "GPIO4", 0);
+    }
+}
+
 static void test_jitter(void)
 {
     g_autoptr(GArray) edges = record(PI5,
@@ -235,6 +292,7 @@ int main(int argc, char **argv)
     qtest_add_func("/pin-tools/sync-out", test_sync_out);
     qtest_add_func("/pin-tools/frequency", test_frequency);
     qtest_add_func("/pin-tools/control", test_control);
+    qtest_add_func("/pin-tools/off", test_off);
     qtest_add_func("/pin-tools/jitter", test_jitter);
     qtest_add_func("/pin-tools/wander", test_wander);
     return g_test_run();

@@ -157,7 +157,9 @@ static void pulse_source_tick(void *opaque)
         s->high = false;
         timed_irq_set(s->pin.drive, 0, s->rise + s->width);
         pulse_source_next(s);
-    } else if (s->skip || !s->enabled) {
+    } else if (!s->enabled) {
+        return;
+    } else if (s->skip) {
         pulse_source_next(s);
     } else {
         s->high = true;
@@ -165,6 +167,32 @@ static void pulse_source_tick(void *opaque)
         timed_irq_set(s->pin.drive, 1, s->rise);
     }
     timer_mod(s->timer, s->high ? s->rise + s->width : s->rise);
+}
+
+/*
+ * While it is off there is no tick for each pulse, which may be millions in a
+ * second: go on to the first that is not past. The clock went on meanwhile,
+ * but for its wander.
+ */
+static void pulse_source_catch_up(PulseSourceState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->rise < now) {
+        uint64_t past = (now - s->rise) / s->period;
+
+        s->count += past;
+        s->phase += (double)past * s->period * (s->error_ppt + s->walk) *
+                    1e-12;
+    }
+    while (s->rise < now) {
+        pulse_source_next(s);
+    }
+}
+
+static bool pulse_source_is_off(PulseSourceState *s)
+{
+    return s->timer && !timer_pending(s->timer);
 }
 
 static void pulse_source_realize(DeviceState *dev, Error **errp)
@@ -223,6 +251,9 @@ static void pulse_source_set_error(Object *obj, Visitor *v, const char *name,
         error_setg(errp, "%s is up to 10^10, one per cent", name);
         return;
     }
+    if (pulse_source_is_off(PULSE_SOURCE(obj))) {
+        pulse_source_catch_up(PULSE_SOURCE(obj));
+    }
     PULSE_SOURCE(obj)->error_ppt = value;
 }
 
@@ -233,7 +264,13 @@ static bool pulse_source_get_enabled(Object *obj, Error **errp)
 
 static void pulse_source_set_enabled(Object *obj, bool value, Error **errp)
 {
-    PULSE_SOURCE(obj)->enabled = value;
+    PulseSourceState *s = PULSE_SOURCE(obj);
+
+    s->enabled = value;
+    if (value && pulse_source_is_off(s)) {
+        pulse_source_catch_up(s);
+        timer_mod(s->timer, s->rise);
+    }
 }
 
 static void pulse_source_init(Object *obj)
