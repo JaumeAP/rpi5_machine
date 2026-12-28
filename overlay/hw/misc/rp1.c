@@ -542,8 +542,6 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     qdev_prop_set_bit(DEVICE(sbd), "tsu", true);
     qdev_prop_set_uint32(DEVICE(sbd), "tsu-hz", RP1_GEM_TSU_HZ);
     qdev_prop_set_uint32(DEVICE(sbd), "revision", RP1_GEM_REVISION);
-    qdev_prop_set_uint8(DEVICE(sbd), "phy-addr", RP1_GEM_PHY_ADDR);
-    qdev_prop_set_uint32(DEVICE(sbd), "phy-id", RP1_GEM_PHY_ID);
     object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dma),
                              &error_abort);
     if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
@@ -732,7 +730,10 @@ static void rp1_init(Object *obj)
     for (int i = 0; i < RP1_NUM_SDIO; i++) {
         object_initialize_child(obj, "sdio[*]", &s->sdio[i], TYPE_RP1_SDIO);
     }
+    /* A board with another PHY changes these */
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
+    qdev_prop_set_uint8(DEVICE(&s->gem), "phy-addr", RP1_GEM_PHY_ADDR);
+    qdev_prop_set_uint32(DEVICE(&s->gem), "phy-id", RP1_GEM_PHY_ID);
     for (int i = 0; i < RP1_NUM_USB; i++) {
         object_initialize_child(obj, "usb[*]", &s->usb[i], TYPE_USB_DWC3);
     }

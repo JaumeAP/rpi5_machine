@@ -20,6 +20,9 @@
 
 #define PI5                     "-machine raspi5b,pcie2-preinit=on -m 1G"
 
+#define CM5                     "-machine raspi-cm5,pcie2-preinit=on -m 1G"
+#define PHY                     "/machine/phy"
+
 #define SECOND                  1000000000LL
 #define MILLISECOND             1000000LL
 
@@ -37,6 +40,7 @@
 #define NWCTRL_ONE_STEP         BIT(24)
 #define NWCFG                   0x004
 #define NWCFG_FCS_REMOVE        BIT(17)
+#define NWCFG_MDC_DIV_96        (5 << 18)
 #define NWSTATUS                0x008
 #define NWSTATUS_IDLE           BIT(2)
 #define DMACFG                  0x010
@@ -49,6 +53,7 @@
 #define ISR                     0x024
 #define IER                     0x028
 #define IDR                     0x02c
+#define ISR_MDIO                BIT(0)
 #define ISR_SYNC_RX             BIT(19)
 #define ISR_DELAY_REQ_TX        BIT(20)
 #define ISR_SYNC_TX             BIT(21)
@@ -105,6 +110,59 @@
 #define UDP4_HDR                (14 + 20 + 8)
 #define UDP6_HDR                (14 + 40 + 8)
 
+/* MDIO: IEEE 802.3, clause 22 */
+#define MDIO_WRITE              1
+#define MDIO_READ               2
+#define MDIO_NS                 (64 * 96 * 5)
+
+/* The PHY's registers, and its expansion registers behind two of them */
+#define PHY_ECR                 0x10
+#define PHY_EXP_DATA            0x15
+#define PHY_EXP_SEL             0x17
+#define PHY_ISR                 0x1a
+#define PHY_IMR                 0x1b
+#define PHY_INT_LINK            BIT(1)
+#define SLICE_CTRL              0x810
+#define TX_EVENT_MODE           0x811
+#define RX_EVENT_MODE           0x819
+#define TX_TS_CAPTURE           0x821
+#define TIME_CODE_0             0x854
+#define DPLL_SELECT             0x85b
+#define DPLL_HB_SEC_NS          BIT(6)
+#define SHADOW_LOAD             0x85d
+#define LOAD_FREQUENCY          BIT(6)
+#define LOAD_LOCAL_TIME         BIT(7)
+#define LOAD_SYNC_OUT           BIT(9)
+#define LOAD_TIME_CODE          BIT(10)
+#define INTR_STATUS             0x85f
+#define INTR_HEARTBEAT          BIT(0)
+#define INTR_TX                 BIT(1)
+#define TX_CTL                  0x860
+#define RX_CTL                  0x861
+#define NCO_FREQ_LSB            0x873
+#define NCO_TIME_0              0x875
+#define NCO_TIME_2_CTRL         0x877
+#define NCO_FREQ_MDIO_SEL       BIT(14)
+#define SYNC_OUT_0              0x878
+#define SYNC_IN_DIVIDER         0x87b
+#define SYNOUT_TS_0             0x87c
+#define NSE_CTRL                0x87f
+#define NSE_SYNC_IN1            BIT(3)
+#define NSE_CPU                 BIT(5)
+#define NSE_INIT                BIT(12)
+#define NSE_CAPTURE             BIT(13)
+#define NSE_MODE_CPU            (3 << 14)
+#define TS_READ_CTRL            0x885
+#define HB_REG_0                0x886
+#define TS_REG_0                0x889
+#define TS_INFO_0               0x88c
+#define HB_STAT_CTRL            0x88e
+#define HB_READ_START           BIT(10)
+#define HB_READ_END             BIT(11)
+#define TS_REG_3                0x8c4
+#define HB_REG_3                0x8ec
+#define TIME_SYNC               0xff5
+
 typedef struct PTPTest {
     QTestState *qts;
     int peer;               /* the other end of the Ethernet cable */
@@ -126,7 +184,7 @@ static void ptp_test_init(PTPTest *t, const char *machine, const char *args)
     int fds[2];
 
     g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
-    t->qts = qtest_initf("%s -nic socket,fd=%d,mac=52:54:00:52:50:31 %s",
+    t->qts = qtest_initf("%s -nic socket,id=cable,fd=%d,mac=52:54:00:52:50:31 %s",
                          machine, fds[1], args);
     close(fds[1]);
     t->peer = fds[0];
@@ -152,7 +210,8 @@ static void ring_setup(PTPTest *t)
                                    (i == RX_NUM - 1 ? RX_WRAP : 0));
         qtest_writel(t->qts, desc + 8, PCI_RAM >> 32);
     }
-    gem_writel(t, NWCFG, NWCFG_FCS_REMOVE | BIT(4) /* promiscuous */);
+    gem_writel(t, NWCFG, NWCFG_FCS_REMOVE | NWCFG_MDC_DIV_96 |
+                         BIT(4) /* promiscuous */);
     gem_writel(t, DMACFG, DMACFG_ADDR_64 | DMACFG_RX_EXT | DMACFG_TX_EXT |
                           DMACFG_RX_BUF(RX_BUF_SIZE));
     gem_writel(t, TXQBASE, TX_DESC);
@@ -455,9 +514,537 @@ static void test_tsu_frames(void)
     ptp_test_quit(&t);
 }
 
+/* The time; asking for it takes 1 ns, since qtest only tells after a step */
+static int64_t time_now(PTPTest *t)
+{
+    return qtest_clock_step(t->qts, 1);
+}
+
+/*
+ * One MDIO frame, whose end is when the PHY acts: 64 cycles of the 200 MHz
+ * clk_sys over 96. Returns the time then.
+ */
+static int64_t mdio(PTPTest *t, unsigned op, unsigned addr, unsigned reg,
+                    uint16_t data)
+{
+    gem_writel(t, PHYMNTNC, BIT(30) | op << 28 | addr << 23 | reg << 18 |
+                            BIT(17) | data);
+    return qtest_clock_step(t->qts, MDIO_NS);
+}
+
+static int64_t phy_write(PTPTest *t, unsigned reg, uint16_t val)
+{
+    return mdio(t, MDIO_WRITE, 0, reg, val);
+}
+
+static uint16_t phy_read(PTPTest *t, unsigned reg)
+{
+    mdio(t, MDIO_READ, 0, reg, 0);
+    return gem_readl(t, PHYMNTNC);
+}
+
+static int64_t exp_write(PTPTest *t, unsigned reg, uint16_t val)
+{
+    phy_write(t, PHY_EXP_SEL, reg);
+    return phy_write(t, PHY_EXP_DATA, val);
+}
+
+static uint16_t exp_read(PTPTest *t, unsigned reg)
+{
+    phy_write(t, PHY_EXP_SEL, reg);
+    return phy_read(t, PHY_EXP_DATA);
+}
+
+/* A framesync by the CPU, with these other bits of NSE_CTRL; when it was */
+static int64_t framesync(PTPTest *t, uint16_t ctrl)
+{
+    exp_write(t, NSE_CTRL, NSE_MODE_CPU | ctrl);
+    return exp_write(t, NSE_CTRL, NSE_MODE_CPU | ctrl | NSE_CPU);
+}
+
+/* Set the time as Linux does; when it was. @sec * SECOND must fit 48 bits. */
+static int64_t phy_settime(PTPTest *t, uint32_t sec, uint16_t nco_ctrl)
+{
+    uint64_t local = sec * SECOND;
+
+    exp_write(t, TIME_CODE_0, 0);
+    exp_write(t, TIME_CODE_0 + 1, 0);
+    exp_write(t, TIME_CODE_0 + 2, sec);
+    exp_write(t, TIME_CODE_0 + 3, sec >> 16);
+    exp_write(t, TIME_CODE_0 + 4, 0);
+    exp_write(t, NCO_TIME_0, local >> 4);
+    exp_write(t, NCO_TIME_0 + 1, local >> 20);
+    exp_write(t, NCO_TIME_2_CTRL, local >> 36 | nco_ctrl);
+    exp_write(t, SHADOW_LOAD, LOAD_TIME_CODE | LOAD_LOCAL_TIME);
+    return framesync(t, NSE_INIT);
+}
+
+/* The heartbeat time stamp, in nanoseconds */
+static uint64_t heartbeat_read(PTPTest *t)
+{
+    uint64_t ns, sec;
+
+    exp_write(t, HB_STAT_CTRL, HB_READ_START);
+    ns = exp_read(t, HB_REG_0) | exp_read(t, HB_REG_0 + 1) << 16;
+    sec = exp_read(t, HB_REG_0 + 2) | exp_read(t, HB_REG_3) << 16;
+    exp_write(t, HB_STAT_CTRL, HB_READ_END);
+    exp_write(t, HB_STAT_CTRL, 0);
+    return sec * SECOND + ns;
+}
+
+/* Read the clock with a framesync; when that was */
+static int64_t phy_gettime(PTPTest *t, uint64_t *time)
+{
+    int64_t when = framesync(t, NSE_CAPTURE);
+
+    g_assert_cmphex(exp_read(t, INTR_STATUS) & INTR_HEARTBEAT, ==, 1);
+    *time = heartbeat_read(t);
+    g_assert_cmphex(exp_read(t, INTR_STATUS) & INTR_HEARTBEAT, ==, 0);
+    return when;
+}
+
+static void cm5_init(PTPTest *t, const char *args)
+{
+    ptp_test_init(t, CM5, args);
+    ring_setup(t);
+    exp_write(t, DPLL_SELECT, DPLL_HB_SEC_NS);
+}
+
+static void set_link(PTPTest *t, bool up)
+{
+    qtest_qmp_assert_success(t->qts, "{ 'execute': 'set_link', 'arguments': {"
+                             " 'name': 'cable', 'up': %i } }", up);
+}
+
+static void test_phy_mdio(void)
+{
+    PTPTest t;
+
+    ptp_test_init(&t, CM5, "");
+    ring_setup(&t);
+    g_assert_true(gem_readl(&t, NWSTATUS) & NWSTATUS_IDLE);
+
+    /* The PHY is at address 0, with the ID of the Pi 5's at address 1 */
+    g_assert_cmphex(phy_read(&t, 2), ==, 0x600d);
+    g_assert_cmphex(phy_read(&t, 3), ==, 0x84a2);
+    mdio(&t, MDIO_READ, 1, 2, 0);
+    g_assert_cmphex(gem_readl(&t, PHYMNTNC) & 0xffff, ==, 0xffff);
+
+    /* The MAC is busy as long as the frame takes */
+    gem_readl(&t, ISR);
+    gem_writel(&t, IER, ISR_MDIO);
+    gem_writel(&t, PHYMNTNC, BIT(30) | MDIO_READ << 28 | 2 << 18 | BIT(17));
+    qtest_clock_step(t.qts, MDIO_NS - 1);
+    g_assert_false(gem_readl(&t, NWSTATUS) & NWSTATUS_IDLE);
+    g_assert_cmphex(gem_readl(&t, ISR), ==, 0);
+    qtest_clock_step(t.qts, 1);
+    g_assert_true(gem_readl(&t, NWSTATUS) & NWSTATUS_IDLE);
+    g_assert_cmphex(gem_readl(&t, ISR), ==, ISR_MDIO);
+    g_assert_cmphex(gem_readl(&t, PHYMNTNC) & 0xffff, ==, 0x600d);
+
+    /* Reset values that were read on boards */
+    g_assert_cmphex(exp_read(&t, TX_CTL), ==, 0xc000);
+    g_assert_cmphex(exp_read(&t, RX_CTL), ==, 0x000f);
+    ptp_test_quit(&t);
+}
+
+static void test_phy_clock(void)
+{
+    /* Linux's freq for +100 ppm: 8 * 2^28 * 1.0001 */
+    const uint32_t freq = 0x80000000 + 214748;
+    int64_t t0, t1, t2, ticks;
+    uint64_t time;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    t0 = phy_settime(&t, 0x12345, NCO_FREQ_MDIO_SEL);
+    qtest_clock_step(t.qts, SECOND);
+    t1 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 0x12345 * SECOND + t1 - t0);
+
+    /* A frequency acts from the framesync on, by ticks of 125 MHz */
+    exp_write(&t, NCO_FREQ_LSB, freq & 0xffff);
+    exp_write(&t, NCO_FREQ_LSB + 1, freq >> 16);
+    exp_write(&t, NCO_TIME_2_CTRL, NCO_FREQ_MDIO_SEL);
+    exp_write(&t, SHADOW_LOAD, LOAD_FREQUENCY);
+    qtest_clock_step(t.qts, SECOND);
+    t1 = framesync(&t, 0);
+    exp_write(&t, SHADOW_LOAD, 0);
+    qtest_clock_step(t.qts, SECOND);
+    t2 = phy_gettime(&t, &time);
+    ticks = (t2 - t1) / 8;
+    g_assert_cmpuint(time, ==, 0x12345 * SECOND + t2 - t0 +
+                               (ticks * 214748 >> 28));
+
+    /* Setting the time keeps it, with the bit that selects it, or loses it */
+    t0 = phy_settime(&t, 5, NCO_FREQ_MDIO_SEL);
+    qtest_clock_step(t.qts, SECOND);
+    t1 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 5 * SECOND + t1 - t0 +
+                               ((t1 - t0) / 8 * 214748 >> 28));
+    t0 = phy_settime(&t, 5, 0);
+    qtest_clock_step(t.qts, SECOND);
+    t1 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 5 * SECOND + t1 - t0);
+
+    /* A crystal 8 ppm fast: 1000 ticks more in a second */
+    qtest_qmp_assert_success(t.qts, "{ 'execute': 'qom-set', 'arguments': {"
+        " 'path': '/machine/phy', 'property': 'clock-error-ppt',"
+        " 'value': 8000000 } }");
+    t0 = phy_settime(&t, 7, 0);
+    qtest_clock_step(t.qts, SECOND);
+    t1 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 7 * SECOND + (t1 - t0) +
+                               ((t1 - t0) / 8 * 8 / 1000000) * 8);
+
+    /* Without NSE_INIT a framesync does not load the time */
+    exp_write(&t, SHADOW_LOAD, LOAD_TIME_CODE);
+    framesync(&t, 0);
+    exp_write(&t, SHADOW_LOAD, 0);
+    t2 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time / SECOND, ==, 8);
+
+    /* Nor is there one while its bit stays at 1 */
+    exp_write(&t, NSE_CTRL, NSE_MODE_CPU | NSE_CPU);
+    exp_write(&t, NSE_CTRL, NSE_MODE_CPU | NSE_CPU | NSE_CAPTURE);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+    ptp_test_quit(&t);
+}
+
+/* Raise and lower the SYNC_OUT pin from outside; when it rose */
+static int64_t pulse(PTPTest *t)
+{
+    int64_t when = time_now(t);
+
+    qtest_set_irq_in(t->qts, PHY, "sync", 0, 1);
+    qtest_clock_step(t->qts, 1000);
+    qtest_set_irq_in(t->qts, PHY, "sync", 0, 0);
+    return when;
+}
+
+static void test_phy_extts(void)
+{
+    const uint16_t extts = NSE_MODE_CPU | NSE_SYNC_IN1 | NSE_CAPTURE;
+    int64_t t0, t1;
+    uint64_t time;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    t0 = phy_settime(&t, 1000, NCO_FREQ_MDIO_SEL);
+    exp_write(&t, SYNC_IN_DIVIDER, 1);
+
+    /* Not selected, an edge does nothing */
+    pulse(&t);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* Then the rising one is stamped, 32 ns late, in ticks of 8 ns */
+    exp_write(&t, NSE_CTRL, extts);
+    qtest_clock_step(t.qts, 100000005);
+    t1 = pulse(&t);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, INTR_HEARTBEAT);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, INTR_HEARTBEAT);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     1000 * SECOND + (t1 + 32 - t0) / 8 * 8);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* An edge that is not read before the next is lost */
+    pulse(&t);
+    qtest_clock_step(t.qts, 100000);
+    t1 = pulse(&t);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     1000 * SECOND + (t1 + 32 - t0) / 8 * 8);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* So is one before the clock is read, whose time takes its place */
+    pulse(&t);
+    t1 = phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, 1000 * SECOND + (t1 - t0) / 8 * 8);
+
+    /* One in every four edges */
+    exp_write(&t, SYNC_IN_DIVIDER, 4);
+    exp_write(&t, NSE_CTRL, extts);
+    for (int i = 0; i < 3; i++) {
+        pulse(&t);
+    }
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+    t1 = pulse(&t);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     1000 * SECOND + (t1 + 32 - t0) / 8 * 8);
+    ptp_test_quit(&t);
+}
+
+/* Load a pulse at @target of the local time, as Linux does for each second */
+static void perout_load(PTPTest *t, uint64_t target, unsigned width,
+                        uint32_t interval, uint16_t mode, uint16_t others)
+{
+    exp_write(t, SYNC_OUT_0, interval);
+    exp_write(t, SYNC_OUT_0 + 1, (width & 3) << 14 | interval >> 16);
+    exp_write(t, SYNC_OUT_0 + 2, width << 7 | width >> 2);
+    exp_write(t, SYNOUT_TS_0, target);
+    exp_write(t, SYNOUT_TS_0 + 1, target >> 16);
+    exp_write(t, SYNOUT_TS_0 + 2, target >> 32);
+    exp_write(t, SHADOW_LOAD, LOAD_SYNC_OUT);
+    framesync(t, NSE_INIT | mode);
+    exp_write(t, NSE_CTRL, NSE_MODE_CPU | mode | others);
+}
+
+static void test_phy_perout(void)
+{
+    int64_t t0, now;
+    uint64_t time;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    qtest_irq_intercept_out_named(t.qts, PHY, "sync-out");
+    t0 = phy_settime(&t, 2000, NCO_FREQ_MDIO_SEL);
+    exp_write(&t, SYNC_IN_DIVIDER, 1);
+
+    /* A pulse of 511 * 8 ns, which the pin's own input stamps 40 ns late */
+    perout_load(&t, 2000 * SECOND + SECOND / 2, 511, 0x3fffffff, 1,
+                NSE_SYNC_IN1 | NSE_CAPTURE);
+    now = time_now(&t);
+    qtest_clock_step(t.qts, t0 + SECOND / 2 + 8 - 1 - now);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 1);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 4087);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 1);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    g_assert_cmpuint(heartbeat_read(&t), ==, 2000 * SECOND + SECOND / 2 + 40);
+
+    /* No other comes, without a new target and the mode's bit going up */
+    qtest_clock_step(t.qts, 10 * SECOND);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* A train: 1 ms apart, at any step of the clock */
+    t0 = phy_settime(&t, 3000, NCO_FREQ_MDIO_SEL);
+    perout_load(&t, 3000 * SECOND + 20 * MILLISECOND, 10,
+                MILLISECOND / 8, 2, NSE_SYNC_IN1 | NSE_CAPTURE);
+    now = time_now(&t);
+    qtest_clock_step(t.qts, t0 + 25 * MILLISECOND + 200000 - now);
+    g_assert_cmpuint(heartbeat_read(&t), ==,
+                     3000 * SECOND + 25 * MILLISECOND + 40);
+
+    /* Without a carrier, no pulses; and the clock stands still */
+    exp_write(&t, NSE_CTRL, NSE_MODE_CPU);
+    set_link(&t, false);
+    phy_gettime(&t, &time);
+    qtest_clock_step(t.qts, SECOND);
+    phy_gettime(&t, &time);
+    g_assert_cmpuint(time, <, 3001 * SECOND);
+    now = time;
+    pulse(&t);
+    phy_gettime(&t, &time);
+    g_assert_cmpuint(time, ==, now);
+    set_link(&t, true);
+    qtest_clock_step(t.qts, SECOND);
+    phy_gettime(&t, &time);
+    g_assert_cmpuint(time, >=, now + SECOND);
+    ptp_test_quit(&t);
+}
+
+/* The sum of a UDP datagram, which its checksum makes 0xffff with the rest */
+static uint32_t udp_sum(const uint8_t *frame, size_t l4)
+{
+    uint32_t sum = 0;
+
+    for (size_t i = l4 - 8; i < l4 + PTP_LEN; i += 2) {
+        sum += lduw_be_p(frame + i);
+    }
+    while (sum >> 16) {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    return sum % 0xffff;
+}
+
+/* The oldest transmit time stamp, and what it is of */
+static uint64_t tx_timestamp(PTPTest *t, uint8_t type, uint16_t sequence)
+{
+    uint64_t ns, sec;
+
+    g_assert_cmphex(exp_read(t, INTR_STATUS), ==, INTR_TX);
+    exp_write(t, TS_READ_CTRL, 1);
+    ns = exp_read(t, TS_REG_0) | exp_read(t, TS_REG_0 + 1) << 16;
+    sec = exp_read(t, TS_REG_0 + 2) | exp_read(t, TS_REG_3) << 16;
+    g_assert_cmpuint(exp_read(t, TS_INFO_0), ==, sequence);
+    g_assert_cmphex(exp_read(t, TS_INFO_0 + 1), ==, type << 12 | BIT(11));
+    exp_write(t, TS_READ_CTRL, 2);
+    exp_write(t, TS_READ_CTRL, 0);
+    return sec * SECOND + ns;
+}
+
+static void test_phy_transmit(void)
+{
+    uint8_t frame[256], got[256];
+    int64_t t0, now;
+    uint64_t time;
+    size_t len;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    t0 = phy_settime(&t, 4000, NCO_FREQ_MDIO_SEL);
+    exp_write(&t, TIME_SYNC, 1);
+    exp_write(&t, TX_TS_CAPTURE, 1);
+    exp_write(&t, SLICE_CTRL, BIT(0));
+
+    /* Mode 0, a two-step Sync: as it was sent, and its time in the store */
+    len = ptp_message(frame, L2_HDR, SYNC, 2, 0x1234);
+    now = qtest_clock_step(t.qts, 12345);
+    transmit(&t, frame, len);
+    g_assert_cmpuint(peer_recv(&t, got, sizeof(got)), ==, len);
+    g_assert_cmpmem(got, len, frame, len);
+    g_assert_cmpuint(tx_timestamp(&t, SYNC, 0x1234), ==,
+                     4000 * SECOND + (now - t0) / 8 * 8);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /* PTP 2.1 is not recognized */
+    len = ptp_message(frame, L2_HDR, SYNC, 0x12, 1);
+    transmit(&t, frame, len);
+    peer_recv(&t, got, sizeof(got));
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+
+    /*
+     * Mode 1 for Pdelay_Resp: the local time, 48 bits of nanoseconds, added
+     * to the correctionField, with a valid checksum; and 3 for Sync: the
+     * time in the message, without one
+     */
+    exp_write(&t, TX_EVENT_MODE, 1 << 6 | 3 << 0);
+    len = ptp_message(frame, UDP4_HDR, PDELAY_RESP, 2, 7);
+    stq_be_p(frame + UDP4_HDR + 8, -0x10000LL * 1000);
+    now = time_now(&t);
+    transmit(&t, frame, len);
+    peer_recv(&t, got, sizeof(got));
+    time = 4000 * SECOND + (now - t0) / 8 * 8;
+    g_assert_cmphex(ldq_be_p(got + UDP4_HDR + 8), ==, (time - 1000) << 16);
+    g_assert_cmphex(udp_sum(got, UDP4_HDR), ==, udp_sum(frame, UDP4_HDR));
+    g_assert_cmpuint(tx_timestamp(&t, PDELAY_RESP, 7), ==, time);
+
+    len = ptp_message(frame, UDP6_HDR, SYNC, 2, 8);
+    now = time_now(&t);
+    transmit(&t, frame, len);
+    peer_recv(&t, got, sizeof(got));
+    time = (now - t0) / 8 * 8;
+    g_assert_cmphex(lduw_be_p(got + UDP6_HDR - 2), ==, 0);
+    g_assert_cmphex(lduw_be_p(got + UDP6_HDR + 34), ==, 0);
+    g_assert_cmpuint(ldl_be_p(got + UDP6_HDR + 36), ==, 4000 + time / SECOND);
+    g_assert_cmpuint(ldl_be_p(got + UDP6_HDR + 40), ==, time % SECOND);
+    g_assert_cmpmem(got + UDP6_HDR + 44, PTP_LEN - 44,
+                    frame + UDP6_HDR + 44, PTP_LEN - 44);
+
+    /* Without the slice, nothing */
+    tx_timestamp(&t, SYNC, 8);
+    exp_write(&t, SLICE_CTRL, 0);
+    transmit(&t, frame, len);
+    peer_recv(&t, got, sizeof(got));
+    g_assert_cmpmem(got, len, frame, len);
+    g_assert_cmphex(exp_read(&t, INTR_STATUS), ==, 0);
+    ptp_test_quit(&t);
+}
+
+/* Receive @frame, of which the PHY made what is at @got; its length */
+static size_t phy_receive(PTPTest *t, const uint8_t *frame, size_t len,
+                          uint8_t *got)
+{
+    uint64_t desc = peer_send(t, frame, len);
+
+    len = qtest_readl(t->qts, desc + 4) & 0x1fff;
+    qtest_memread(t->qts, RX_BUF + (desc - RX_DESC) / DESC_SIZE * RX_BUF_SIZE,
+                  got, len);
+    return len;
+}
+
+static void test_phy_receive(void)
+{
+    static const size_t l4[] = { L2_HDR, UDP4_HDR, UDP6_HDR };
+    uint8_t frame[256], got[256];
+    int64_t t0, now;
+    uint64_t time;
+    size_t len;
+    PTPTest t;
+
+    cm5_init(&t, "");
+    t0 = phy_settime(&t, 5000, NCO_FREQ_MDIO_SEL);
+    exp_write(&t, TIME_SYNC, 1);
+    /* 3 for Sync, 2 for Delay_Req, 1 for Pdelay_Req, 0 for Pdelay_Resp */
+    exp_write(&t, RX_EVENT_MODE, 3 << 0 | 2 << 2 | 1 << 4);
+
+    len = ptp_message(frame, L2_HDR, SYNC, 2, 1);
+    g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len);
+    g_assert_cmpmem(got, len, frame, len);
+    exp_write(&t, SLICE_CTRL, BIT(8));
+
+    /* 265 ns later than it was on the wire, after the 34-byte header */
+    now = qtest_clock_step(t.qts, 777);
+    time = (now + 265 - t0) / 8 * 8;
+    for (int i = 0; i < ARRAY_SIZE(l4); i++) {
+        size_t body = l4[i] + 34;
+
+        len = ptp_message(frame, l4[i], SYNC, 2, 1);
+        g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len + 8);
+        g_assert_cmpuint(ldl_be_p(got + body), ==, 5000 + time / SECOND);
+        g_assert_cmpuint(ldl_be_p(got + body + 4), ==, time % SECOND);
+        g_assert_cmpmem(got + body + 8, len - body, frame + body, len - body);
+        if (l4[i] == UDP4_HDR) {
+            stw_be_p(frame + UDP4_HDR - 2, 0);
+        }
+        g_assert_cmpmem(got, body, frame, body);
+    }
+
+    len = ptp_message(frame, L2_HDR, DELAY_REQ, 2, 1);
+    g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len + 8);
+    g_assert_cmpuint(ldq_be_p(got + L2_HDR + 34), ==, 5000 * SECOND + time);
+
+    len = ptp_message(frame, UDP6_HDR, PDELAY_REQ, 2, 1);
+    g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len);
+    g_assert_cmphex(ldq_be_p(got + UDP6_HDR + 8), ==,
+                    -((5000 * SECOND + time) << 16));
+    g_assert_cmphex(udp_sum(got, UDP6_HDR), ==, udp_sum(frame, UDP6_HDR));
+
+    /* PTP 2.1, and what is not PTP, pass */
+    len = ptp_message(frame, UDP4_HDR, SYNC, 0x12, 1);
+    g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len);
+    g_assert_cmpmem(got, len, frame, len);
+    len = ptp_message(frame, L2_HDR, SYNC, 2, 1);
+    stw_be_p(frame + 12, 0x88b5);
+    g_assert_cmpuint(phy_receive(&t, frame, len, got), ==, len);
+    g_assert_cmpmem(got, len, frame, len);
+    ptp_test_quit(&t);
+}
+
+/* The interrupt pin, for a change of the link */
+static void test_phy_interrupt(void)
+{
+    PTPTest t;
+
+    cm5_init(&t, "");
+    qtest_irq_intercept_out_named(t.qts, PHY, "int");
+    phy_read(&t, PHY_ISR);
+    phy_write(&t, PHY_IMR, (uint16_t)~PHY_INT_LINK);
+    set_link(&t, false);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    phy_write(&t, PHY_ECR, 0);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    g_assert_false(phy_read(&t, 1) & BIT(2));
+    g_assert_cmphex(phy_read(&t, PHY_ISR), ==, PHY_INT_LINK);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    g_assert_cmphex(phy_read(&t, PHY_ISR), ==, 0);
+    set_link(&t, true);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    ptp_test_quit(&t);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+
+    qtest_add_func("/rp1-ptp/phy/mdio", test_phy_mdio);
+    qtest_add_func("/rp1-ptp/phy/clock", test_phy_clock);
+    qtest_add_func("/rp1-ptp/phy/extts", test_phy_extts);
+    qtest_add_func("/rp1-ptp/phy/perout", test_phy_perout);
+    qtest_add_func("/rp1-ptp/phy/transmit", test_phy_transmit);
+    qtest_add_func("/rp1-ptp/phy/receive", test_phy_receive);
+    qtest_add_func("/rp1-ptp/phy/interrupt", test_phy_interrupt);
 
     qtest_add_func("/rp1-ptp/tsu/clock", test_tsu_clock);
     qtest_add_func("/rp1-ptp/tsu/frequency", test_tsu_frequency);
