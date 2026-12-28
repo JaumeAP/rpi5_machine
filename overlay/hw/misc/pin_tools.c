@@ -205,7 +205,7 @@ static void pulse_source_realize(DeviceState *dev, Error **errp)
     if (s->period > INT32_MAX * 1000LL || !s->width ||
         s->width >= s->period / 2) {
         error_setg(errp, "a period is up to %" PRId64 " ns, and a pulse is "
-                   "shorter than half of it", INT32_MAX * 1000LL);
+                   "shorter than half of it", (int64_t)INT32_MAX * 1000);
         return;
     }
     /* An edge must not get to the wrong side of another */
