@@ -39,8 +39,12 @@ def set_speed(state, share, reference=0.0, period=PERIOD_US):
     if not (0.05 <= share <= 1 and 100 <= period <= 100000):
         die("the share must be from 0.05 to 1 and the period from 100 to "
             "100000")
+    write_control(state, f"{share:.4f} {period} {reference:.1f}\n")
+
+
+def write_control(state, text):
     partial = state / "control.new"
-    partial.write_text(f"{share:.4f} {period} {reference:.1f}\n")
+    partial.write_text(text)
     (state / "status").unlink(missing_ok=True)
     partial.replace(state / "control")
 
@@ -110,6 +114,19 @@ def install(ssh):
 
 
 def calibrate(state, ssh, runs):
+    """Find the shares; the limit is again what it was at the end, however
+    that comes"""
+    control = state / "control"
+    if not control.exists():
+        set_speed(state, 1)
+    before = control.read_text()
+    try:
+        find_shares(state, ssh, runs)
+    finally:
+        write_control(state, before)
+
+
+def find_shares(state, ssh, runs):
     shares = {}
     for name in ("int", "fp"):
         set_speed(state, PROBE)
@@ -133,7 +150,6 @@ def calibrate(state, ssh, runs):
                   f"{100 * result / target - 100:+.0f} %", flush=True)
         print("  " + " ".join(f"{k}={v}"
                               for k, v in read_status(state).items()))
-    set_speed(state, 1)
 
 
 def main():
