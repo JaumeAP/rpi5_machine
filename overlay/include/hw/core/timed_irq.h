@@ -21,4 +21,14 @@
 void timed_irq_set(qemu_irq irq, int level, int64_t when);
 int64_t timed_irq_when(void);
 
+/*
+ * What the devices with pins tell the Notifiers of each change of one: a
+ * line has one receiver, and a pin may have several that look at it.
+ */
+typedef struct TimedEdge {
+    unsigned pin;
+    bool level;
+    int64_t when;
+} TimedEdge;
+
 #endif /* HW_CORE_TIMED_IRQ_H */

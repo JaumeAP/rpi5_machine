@@ -11,6 +11,7 @@
 
 #include "hw/net/gem_phy.h"
 #include "hw/net/ptp_model.h"
+#include "qemu/notify.h"
 #include "qemu/timer.h"
 
 #define TYPE_BCM54210PE "bcm54210pe"
@@ -51,6 +52,7 @@ struct BCM54210PEState {
     /*< public >*/
     qemu_irq interrupt;
     qemu_irq sync_out;
+    NotifierList watchers;                  /* of SYNC_OUT: a TimedEdge */
 
     /* Properties */
     int64_t clock_error_ppt;

@@ -35,6 +35,7 @@
 #include "qapi/visitor.h"
 #include "hw/core/irq.h"
 #include "hw/core/registerfields.h"
+#include "hw/core/timed_irq.h"
 #include "hw/gpio/rp1_gpio.h"
 #include "hw/misc/rp1_atomic.h"
 #include "migration/vmstate.h"
@@ -231,6 +232,11 @@ static void rp1_gpio_update_level(RP1GpioState *s, unsigned pin)
         trace_rp1_gpio_pin(pin, level);
         s->level = deposit64(s->level, pin, 1, level);
         qemu_set_irq(s->pin[pin], level);
+        notifier_list_notify(&s->watchers, &(TimedEdge) {
+            .pin = pin,
+            .level = level,
+            .when = timed_irq_when(),
+        });
     }
     if (in != extract64(s->input, pin, 1)) {
         s->input = deposit64(s->input, pin, 1, in);
@@ -269,8 +275,8 @@ static void rp1_gpio_set_func_out(void *opaque, int n, int level)
     unsigned pin = n % RP1_GPIO_NUM_PINS;
     unsigned func = n / RP1_GPIO_NUM_PINS;
 
-    s->func_driven[func] = deposit64(s->func_driven[func], pin, 1, 1);
-    s->func_level[func] = deposit64(s->func_level[func], pin, 1, !!level);
+    s->func_driven[func] = deposit64(s->func_driven[func], pin, 1, level >= 0);
+    s->func_level[func] = deposit64(s->func_level[func], pin, 1, level > 0);
     rp1_gpio_update_pin(s, pin);
 }
 
@@ -568,6 +574,7 @@ static void rp1_gpio_init(Object *obj)
     for (unsigned bank = 0; bank < RP1_GPIO_NUM_BANKS; bank++) {
         sysbus_init_irq(sbd, &s->irq[bank]);
     }
+    notifier_list_init(&s->watchers);
     qdev_init_gpio_in(DEVICE(obj), rp1_gpio_set_input, RP1_GPIO_NUM_PINS);
     qdev_init_gpio_in_named(DEVICE(obj), rp1_gpio_set_func_out, "func-out",
                             RP1_GPIO_NUM_FUNCS * RP1_GPIO_NUM_PINS);

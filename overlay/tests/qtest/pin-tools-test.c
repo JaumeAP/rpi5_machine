@@ -1,0 +1,241 @@
+/*
+ * QTest for the pulse source, the recorder and the wire of a Raspberry Pi's
+ * pins
+ *
+ * Copyright (c) 2026 Jaume Puig
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * What is expected follows from the properties a test sets: the times of an
+ * ideal clock, and of the errors the statistics their names promise.
+ */
+
+#include "qemu/osdep.h"
+#include <math.h>
+#include "libqtest.h"
+#include "qobject/qdict.h"
+
+#define PI5             "-machine raspi5b -m 1G "
+#define CM5             "-machine raspi-cm5 -m 1G "
+
+#define SECOND          1000000000LL
+#define MILLISECOND     1000000LL
+
+typedef struct Edge {
+    int64_t when;
+    char pin[16];
+    int level;
+} Edge;
+
+/* Run a machine for @ns with the devices of @args and a recorder of @pins */
+static GArray *record(const char *machine, const char *args, const char *pins,
+                      int64_t ns)
+{
+    GArray *edges = g_array_new(false, false, sizeof(Edge));
+    g_autofree char *name = NULL;
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("pin-tools-XXXXXX", &name, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf("%s -device pin-recorder,file=%s,pins=%s %s", machine,
+                      name, pins, args);
+    qtest_clock_step(qts, ns);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(name, &text, NULL, NULL));
+    unlink(name);
+    lines = g_strsplit(text, "\n", 0);
+    for (int i = 0; lines[i] && *lines[i]; i++) {
+        Edge edge;
+
+        g_assert_cmpint(sscanf(lines[i], "%" SCNd64 " %15s %d", &edge.when,
+                               edge.pin, &edge.level), ==, 3);
+        g_array_append_val(edges, edge);
+    }
+    return edges;
+}
+
+static void assert_edge(GArray *edges, unsigned i, int64_t when,
+                        const char *pin, int level)
+{
+    Edge *edge = &g_array_index(edges, Edge, i);
+
+    g_assert_cmpuint(i, <, edges->len);
+    g_assert_cmpint(edge->when, ==, when);
+    g_assert_cmpstr(edge->pin, ==, pin);
+    g_assert_cmpint(edge->level, ==, level);
+}
+
+/* The rising edges, less the levels at the start */
+static GArray *rises(GArray *edges)
+{
+    GArray *times = g_array_new(false, false, sizeof(int64_t));
+
+    for (unsigned i = 1; i < edges->len; i++) {
+        if (g_array_index(edges, Edge, i).level) {
+            g_array_append_val(times, g_array_index(edges, Edge, i).when);
+        }
+    }
+    return times;
+}
+
+static double deviation(const double *v, unsigned n)
+{
+    double sum = 0, squares = 0;
+
+    for (unsigned i = 0; i < n; i++) {
+        sum += v[i];
+        squares += v[i] * v[i];
+    }
+    return sqrt(squares / n - sum / n * (sum / n));
+}
+
+static void test_wire(void)
+{
+    g_autoptr(GArray) edges = record(PI5,
+        "-device pulse-source,pin=GPIO17,period=1000000,width=250007,"
+        "offset=2000003 -device pin-wire,from=GPIO17,to=GPIO22",
+        "GPIO17:GPIO22", 4 * MILLISECOND);
+
+    /* Two levels, and four edges of two pins */
+    g_assert_cmpuint(edges->len, ==, 2 + 2 * 4);
+    assert_edge(edges, 0, 0, "GPIO17", 0);
+    assert_edge(edges, 1, 0, "GPIO22", 0);
+    for (int i = 0; i < 2; i++) {
+        int64_t rise = 2000003 + i * MILLISECOND;
+
+        for (int level = 1; level >= 0; level--) {
+            int64_t when = level ? rise : rise + 250007;
+            unsigned at = 2 + 4 * i + 2 * !level;
+            bool first = g_str_equal(g_array_index(edges, Edge, at).pin,
+                                     "GPIO17");
+
+            assert_edge(edges, at + !first, when, "GPIO17", level);
+            assert_edge(edges, at + first, when, "GPIO22", level);
+        }
+    }
+}
+
+/* SYNC_OUT, which is a pin of the PHY */
+static void test_sync_out(void)
+{
+    g_autoptr(GArray) edges = record(CM5,
+        "-device pulse-source,pin=SYNC_OUT", "SYNC_OUT",
+        1500 * MILLISECOND);
+
+    g_assert_cmpuint(edges->len, ==, 3);
+    assert_edge(edges, 0, 0, "SYNC_OUT", 0);
+    assert_edge(edges, 1, SECOND, "SYNC_OUT", 1);
+    assert_edge(edges, 2, SECOND + 100000, "SYNC_OUT", 0);
+}
+
+/* A clock 1 ppm fast has each second 1000 ns early, as many times over */
+static void test_frequency(void)
+{
+    g_autoptr(GArray) edges = record(PI5,
+        "-device pulse-source,pin=GPIO4,error-ppt=1000000", "GPIO4",
+        101 * SECOND);
+    g_autoptr(GArray) times = rises(edges);
+
+    g_assert_cmpuint(times->len, ==, 101);
+    for (int i = 0; i < times->len; i++) {
+        g_assert_cmpint(g_array_index(times, int64_t, i), ==,
+                        SECOND + i * SECOND - i * 1000LL);
+    }
+}
+
+/* The error may change at any time, and pulses stop, while the machine runs */
+static void test_control(void)
+{
+    QTestState *qts = qtest_init(PI5
+        "-device pulse-source,id=gps,pin=GPIO4,period=1000000");
+    QDict *rsp;
+
+    qtest_clock_step(qts, SECOND + 10 * MILLISECOND);
+    rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                    "'path': '/machine/peripheral/gps', 'property': 'sent' }}");
+    /* The first at a second, and one for each of ten milliseconds */
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 11);
+    qobject_unref(rsp);
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+        "'path': '/machine/peripheral/gps', 'property': 'enabled',"
+        "'value': false }}");
+    qtest_clock_step(qts, 100 * MILLISECOND);
+    rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                    "'path': '/machine/peripheral/gps', 'property': 'sent' }}");
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 11);
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
+static void test_jitter(void)
+{
+    g_autoptr(GArray) edges = record(PI5,
+        "-device pulse-source,pin=GPIO4,period=1000000,jitter=500,"
+        "missing-ppm=100000,seed=7", "GPIO4", 11 * SECOND);
+    g_autoptr(GArray) times = rises(edges);
+    g_autofree double *off = g_new(double, times->len);
+    int64_t mean = 0;
+
+    /* Nine tenths of 10000, +- 5 times sqrt(10000 * 0.1 * 0.9) = 30 */
+    g_assert_cmpint(times->len, >, 9000 - 150);
+    g_assert_cmpint(times->len, <, 9000 + 150);
+
+    /* Each is off its own millisecond: no error adds up */
+    for (int i = 0; i < times->len; i++) {
+        int64_t when = g_array_index(times, int64_t, i);
+        int64_t ms = (when + MILLISECOND / 2) / MILLISECOND;
+
+        off[i] = when - ms * MILLISECOND;
+        mean += off[i];
+    }
+    /* 500 / sqrt(9000) = 5.3, and 500 / sqrt(2 * 9000) = 3.7, times 5 */
+    g_assert_cmpint(llabs(mean / (int64_t)times->len), <, 27);
+    g_assert_cmpfloat(fabs(deviation(off, times->len) - 500), <, 19);
+}
+
+/*
+ * The frequency walks: the phase's second differences are independent, of
+ * the period times the step of a second, 1000 s * 10^-12 * 10^6 = 1000 ns
+ */
+static void test_wander(void)
+{
+    const char *args = "-device pulse-source,pin=GPIO4,wander-ppt=1000000";
+    g_autoptr(GArray) edges = record(PI5, args, "GPIO4", 2002 * SECOND);
+    g_autoptr(GArray) again = record(PI5, args, "GPIO4", 2002 * SECOND);
+    g_autoptr(GArray) times = rises(edges);
+    g_autofree double *off = g_new(double, 2000);
+
+    g_assert_cmpint(times->len, >=, 2002);
+    for (int i = 0; i < 2000; i++) {
+        off[i] = g_array_index(times, int64_t, i) -
+                 2 * g_array_index(times, int64_t, i + 1) +
+                 g_array_index(times, int64_t, i + 2);
+    }
+    /* 1000 / sqrt(2 * 2000) = 16, times 5 */
+    g_assert_cmpfloat(fabs(deviation(off, 2000) - 1000), <, 80);
+
+    /* The same seed gives the same pulses */
+    g_assert_cmpuint(edges->len, ==, again->len);
+    for (int i = 0; i < edges->len; i++) {
+        g_assert_cmpint(g_array_index(edges, Edge, i).when, ==,
+                        g_array_index(again, Edge, i).when);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+
+    qtest_add_func("/pin-tools/wire", test_wire);
+    qtest_add_func("/pin-tools/sync-out", test_sync_out);
+    qtest_add_func("/pin-tools/frequency", test_frequency);
+    qtest_add_func("/pin-tools/control", test_control);
+    qtest_add_func("/pin-tools/jitter", test_jitter);
+    qtest_add_func("/pin-tools/wander", test_wander);
+    return g_test_run();
+}

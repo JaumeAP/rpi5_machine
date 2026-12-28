@@ -296,6 +296,10 @@ static void bcm54210pe_update_pin(BCM54210PEState *s, int64_t when)
     s->pin_level = level;
     trace_bcm54210pe_pin(when, level);
     timed_irq_set(s->sync_out, level, when);
+    notifier_list_notify(&s->watchers, &(TimedEdge) {
+        .level = level,
+        .when = when,
+    });
 
     /* SYNC_IN1 is on it too, and takes the rising edges */
     if (level && (s->exp[EXP_NSE_CTRL] & NSE_SYNC_IN1) &&
@@ -804,6 +808,7 @@ static void bcm54210pe_init(Object *obj)
     BCM54210PEState *s = BCM54210PE(obj);
     DeviceState *dev = DEVICE(obj);
 
+    notifier_list_init(&s->watchers);
     qdev_init_gpio_in_named(dev, bcm54210pe_set_sync, "sync", 1);
     qdev_init_gpio_in_named(dev, bcm54210pe_set_reset, "reset", 1);
     qdev_init_gpio_out_named(dev, &s->sync_out, "sync-out", 1);
