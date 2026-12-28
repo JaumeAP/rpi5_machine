@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+"""Run any QEMU with Hypervisor.framework at the speed of a Raspberry Pi 5.
+
+  pi5-speed --state DIR start -- qemu-system-aarch64 -accel hvf ...
+  pi5-speed --state DIR install --ssh "ssh -p 2222 pi@127.0.0.1"
+  pi5-speed --state DIR calibrate --ssh "ssh -p 2222 pi@127.0.0.1"
+  pi5-speed --state DIR limit int|fp|SHARE|off [--period MICROSECONDS]
+  pi5-speed --state DIR status
+
+DIR is a folder of this QEMU process; the calibration in it (shares.json) can
+be copied to the folder of another machine on the same Mac. Needs clang (Xcode
+or its command line tools) and Python 3.9, no root access.
+"""
+import argparse
+import json
+import os
+import shlex
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PERIOD_US = 500
+# Published results of a Raspberry Pi 5 at 2400 MHz; README.md has the sources
+PI5 = {"int": 3305, "int4": 11830, "fp": 4136, "memcpy": 6025}
+# A small theft for the calibration, enough to measure the speed of the cores
+PROBE = 0.9
+
+
+def die(message):
+    sys.exit("pi5-speed: " + message)
+
+
+def set_speed(state, share, reference=0.0, period=PERIOD_US):
+    if not (0.05 <= share <= 1 and 100 <= period <= 100000):
+        die("the share must be from 0.05 to 1 and the period from 100 to "
+            "100000")
+    partial = state / "control.new"
+    partial.write_text(f"{share:.4f} {period} {reference:.1f}\n")
+    (state / "status").unlink(missing_ok=True)
+    partial.replace(state / "control")
+
+
+def read_status(state):
+    try:
+        lines = (state / "status").read_text().split()
+    except FileNotFoundError:
+        return {}
+    return {name: float(value)
+            for name, value in (line.split("=") for line in lines)}
+
+
+def limit(state, wanted, period=PERIOD_US):
+    if wanted == "off":
+        set_speed(state, 1)
+    elif wanted in ("int", "fp"):
+        shares = state / "shares.json"
+        if not shares.exists():
+            die("no calibration; run: pi5-speed calibrate")
+        found = json.loads(shares.read_text())[wanted]
+        set_speed(state, found["share"], found["speed"], period)
+    else:
+        try:
+            share = float(wanted)
+        except ValueError:
+            die(f"what is the speed {wanted}?")
+        set_speed(state, share, period=period)
+
+
+def start(state, command):
+    """Replace this process with QEMU, with the library loaded into it."""
+    library = state / "vcpu-speed.dylib"
+    subprocess.run(["clang", "-O2", "-Wall", "-Wextra", "-dynamiclib",
+                    "-framework", "Hypervisor", "-o", library,
+                    HERE / "vcpu-speed.c"], check=True)
+    if not (state / "control").exists():
+        set_speed(state, 1)
+    environment = dict(os.environ, DYLD_INSERT_LIBRARIES=str(library),
+                       VCPU_SPEED_CONTROL=str(state / "control"),
+                       VCPU_SPEED_STATUS=str(state / "status"))
+    os.execvpe(command[0], command, environment)
+
+
+def remote(ssh, command, **options):
+    return subprocess.run([*shlex.split(ssh), command], check=True, **options)
+
+
+def bench(ssh, name, runs):
+    """Results of a benchmark in the guest, one per run."""
+    results = []
+    for _ in range(runs):
+        text = remote(ssh, f"pi5-speed-guest/bench.sh {name}",
+                      capture_output=True, text=True).stdout
+        results.append(float(text))
+    return results
+
+
+def install(ssh):
+    """Copy the guest part over ssh and build it there; no root access in the
+    guest."""
+    with subprocess.Popen(["tar", "-c", "-C", str(HERE), "--no-xattrs",
+                           "guest"], stdout=subprocess.PIPE) as archive:
+        remote(ssh, "rm -rf pi5-speed-guest && mkdir pi5-speed-guest && "
+                    "tar -x -C pi5-speed-guest --strip-components=1 && "
+                    "pi5-speed-guest/install.sh", stdin=archive.stdout)
+
+
+def calibrate(state, ssh, runs):
+    shares = {}
+    for name in ("int", "fp"):
+        set_speed(state, PROBE)
+        time.sleep(3)
+        result = statistics.median(bench(ssh, name, runs))
+        speed = read_status(state)["speed"]
+        share = round(PROBE * PI5[name] / result, 4)
+        shares[name] = {"share": share, "speed": speed}
+        print(f"{name}: {result:.0f} with {PROBE} of each CPU, speed {speed}; "
+              f"share for a Pi 5: {share}", flush=True)
+    (state / "shares.json").write_text(json.dumps(shares, indent=2) + "\n")
+    for profile in ("int", "fp"):
+        limit(state, profile)
+        time.sleep(1)
+        print(f"with the {profile} profile:")
+        for name, target in PI5.items():
+            results = bench(ssh, name, runs)
+            result = statistics.median(results)
+            print(f"  {name}: {result:.0f} ({min(results):.0f} to "
+                  f"{max(results):.0f}), Pi 5 {target}, "
+                  f"{100 * result / target - 100:+.0f} %", flush=True)
+        print("  " + " ".join(f"{k}={v}"
+                              for k, v in read_status(state).items()))
+    set_speed(state, 1)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--state", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("start").add_argument("qemu", nargs="+")
+    command = commands.add_parser("limit")
+    command.add_argument("wanted", metavar="int|fp|SHARE|off")
+    command.add_argument("--period", type=int, default=PERIOD_US,
+                         help="microseconds between two holds, 100 to 100000 "
+                         "(default: 500)")
+    commands.add_parser("status")
+    for name in ("install", "calibrate"):
+        command = commands.add_parser(name)
+        command.add_argument("--ssh", required=True,
+                             help="command that opens a shell in the guest")
+        command.add_argument("--runs", type=int, default=3)
+    options = parser.parse_args()
+    state = options.state.resolve()
+    state.mkdir(parents=True, exist_ok=True)
+    if options.command == "start":
+        start(state, options.qemu)
+    elif options.command == "limit":
+        limit(state, options.wanted, options.period)
+    elif options.command == "install":
+        install(options.ssh)
+    elif options.command == "calibrate":
+        calibrate(state, options.ssh, options.runs)
+    else:
+        print((state / "control").read_text().strip())
+        for name, value in read_status(state).items():
+            print(f"{name}={value}")
+
+
+if __name__ == "__main__":
+    main()
