@@ -64,6 +64,15 @@
 #define TYPE_RASPI_CM5_MACHINE MACHINE_TYPE_NAME("raspi-cm5")
 OBJECT_DECLARE_SIMPLE_TYPE(Raspi5bMachineState, RASPI5B_MACHINE)
 
+/* In what the boards with this SoC and an RP1 differ */
+typedef struct Raspi5bBoard {
+    const char *model;
+    const char *compat;             /* and the SoC's */
+    uint8_t rev_type;               /* in the revision code */
+    uint8_t phy_addr;
+    bool ptp_phy;                   /* a BCM54210PE; else the MAC model's */
+} Raspi5bBoard;
+
 struct Raspi5bMachineState {
     /*< private >*/
     MachineState parent_obj;
@@ -71,9 +80,8 @@ struct Raspi5bMachineState {
     /*< public >*/
     BCM2712State soc;
     RP1State rp1;
-    /* The CM5's PHY; the Pi 5's is all in the MAC model */
-    BCM54210PEState phy;
-    bool cm5;
+    const Raspi5bBoard *board;
+    BCM54210PEState phy;            /* if the board has one */
     struct arm_boot_info binfo;
     uint32_t board_rev;
     uint64_t serial;
@@ -157,14 +165,6 @@ struct Raspi5bMachineState {
 #define RASPI5B_RP1_GPIO_PHY_RESET  32
 /* The CM5's PHY interrupt, active low (bcm2712-rpi-cm5.dtsi) */
 #define RASPI_CM5_RP1_GPIO_PHY_INT  37
-
-/*
- * The MDIO address of the PHY is what tells a BCM54210PE from the Pi 5's
- * BCM54213PE, which has the same ID: Linux takes the one at 0 to have the
- * PTP hardware.
- */
-#define RASPI5B_PHY_ADDR            1
-#define RASPI_CM5_PHY_ADDR          0
 
 /* clk_sys, the MAC's pclk, from which it divides the MDIO bus's clock */
 #define RASPI_CM5_GEM_PCLK_HZ       200000000
@@ -286,6 +286,26 @@ FIELD(REV_CODE, STYLE,         23, 1)
 #define REV_TYPE_CM5_LITE       0x1a
 #define REV_PROCESSOR_BCM2712   4
 #define REV_MANUFACTURER_SONY   0
+
+/*
+ * The MDIO address of the PHY is what tells a BCM54210PE from the Pi 5's
+ * BCM54213PE, which has the same ID: Linux takes the one at 0 to have the
+ * PTP hardware.
+ */
+static const Raspi5bBoard raspi5b_board = {
+    .model = "Raspberry Pi 5 Model B",
+    .compat = "raspberrypi,5-model-b",
+    .rev_type = REV_TYPE_5B,
+    .phy_addr = 1,
+};
+
+static const Raspi5bBoard raspi_cm5_board = {
+    .model = "Raspberry Pi Compute Module 5 Lite",
+    .compat = "raspberrypi,5-compute-module",
+    .rev_type = REV_TYPE_CM5_LITE,
+    .phy_addr = 0,
+    .ptp_phy = true,
+};
 
 /* Boards with a D0 are revision 1.1, those with a C1 1.0 */
 static uint32_t raspi5b_board_rev(uint64_t ram_size, BCM2712Stepping stepping,
@@ -545,9 +565,8 @@ static void raspi5b_fdt_rp1_pins(void *fdt, const char *gpio,
  * uart0, i2c_arm and spi, since a user cannot do so in this tree. The fan
  * is left out: the tree's thermal zone does not have its trips.
  */
-static void raspi5b_fdt_rp1(void *fdt, bool cm5)
+static void raspi5b_fdt_rp1(void *fdt, const Raspi5bBoard *board)
 {
-    unsigned phy_addr = cm5 ? RASPI_CM5_PHY_ADDR : RASPI5B_PHY_ADDR;
     g_autofree char *pcie = bcm2712_fdt_node_path(fdt, BCM2712_PCIE2);
     g_autofree char *eth = rp1_fdt_node_path(pcie, "ethernet@40100000");
     g_autofree char *gpio = rp1_fdt_node_path(pcie, "pinctrl@400d0000");
@@ -558,7 +577,7 @@ static void raspi5b_fdt_rp1(void *fdt, bool cm5)
     g_autofree char *usb1 = rp1_fdt_node_path(pcie, "usb@40300000");
     g_autofree char *mdio = g_strdup_printf("%s/mdio", eth);
     g_autofree char *phy = g_strdup_printf("%s/ethernet-phy@%u", mdio,
-                                           phy_addr);
+                                           board->phy_addr);
     uint32_t phy_phandle = qemu_fdt_alloc_phandle(fdt);
     uint32_t gpio_phandle;
 
@@ -576,8 +595,8 @@ static void raspi5b_fdt_rp1(void *fdt, bool cm5)
                            RASPI5B_FDT_GPIO_ACTIVE_LOW);
     qemu_fdt_setprop_cell(fdt, mdio, "reset-delay-us", 5000);
     qemu_fdt_add_subnode(fdt, phy);
-    qemu_fdt_setprop_cell(fdt, phy, "reg", phy_addr);
-    if (cm5) {
+    qemu_fdt_setprop_cell(fdt, phy, "reg", board->phy_addr);
+    if (board->ptp_phy) {
         qemu_fdt_setprop_cell(fdt, phy, "interrupt-parent", gpio_phandle);
         qemu_fdt_setprop_cells(fdt, phy, "interrupts",
                                RASPI_CM5_RP1_GPIO_PHY_INT,
@@ -702,43 +721,31 @@ static void raspi5b_fdt_sd_slot(void *fdt)
  */
 #define RASPI5B_FDT_SLACK       10000
 
-static const char *raspi5b_model(const Raspi5bMachineState *s)
-{
-    return s->cm5 ? "Raspberry Pi Compute Module 5 Lite"
-                  : "Raspberry Pi 5 Model B";
-}
-
 /*
- * The device tree given without -dtb:the board's own nodes, the SoC's,
+ * The device tree given without -dtb: the board's own nodes, the SoC's,
  * the board's users of GPIO lines, and the console on UART10 as on the
  * firmware's tree. arm_load_dtb() adds the memory, PSCI and /chosen
  * properties, then the same fix-ups as for a -dtb blob apply.
  */
 static void *raspi5b_get_dtb(const struct arm_boot_info *info, int *size)
 {
-    static const char compat[] = "raspberrypi,5-model-b\0brcm,bcm2712";
-    static const char cm5_compat[] =
-        "raspberrypi,5-compute-module\0brcm,bcm2712";
     Raspi5bMachineState *s = container_of(info, Raspi5bMachineState, binfo);
+    char *compat[] = { (char *)s->board->compat, (char *)"brcm,bcm2712" };
     void *fdt = create_device_tree(size);
 
     if (!fdt) {
         return NULL;
     }
-    if (s->cm5) {
-        qemu_fdt_setprop(fdt, "/", "compatible", cm5_compat,
-                         sizeof(cm5_compat));
-    } else {
-        qemu_fdt_setprop(fdt, "/", "compatible", compat, sizeof(compat));
-    }
-    qemu_fdt_setprop_string(fdt, "/", "model", raspi5b_model(s));
+    qemu_fdt_setprop_string_array(fdt, "/", "compatible", compat,
+                                  ARRAY_SIZE(compat));
+    qemu_fdt_setprop_string(fdt, "/", "model", s->board->model);
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 2);
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 2);
 
     bcm2712_fdt_populate(&s->soc, fdt);
     raspi5b_fdt_gpio_users(fdt, s->soc.stepping);
     raspi5b_fdt_sd_slot(fdt);
-    raspi5b_fdt_rp1(fdt, s->cm5);
+    raspi5b_fdt_rp1(fdt, s->board);
 
     qemu_fdt_add_subnode(fdt, "/chosen");
     qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path",
@@ -810,7 +817,7 @@ static void raspi5b_boot_values(const Raspi5bMachineState *s,
  */
 static void raspi5b_fdt_identity(const Raspi5bMachineState *s, void *fdt)
 {
-    g_autofree char *model = g_strdup_printf("%s Rev 1.%u", raspi5b_model(s),
+    g_autofree char *model = g_strdup_printf("%s Rev 1.%u", s->board->model,
         FIELD_EX32(s->board_rev, REV_CODE, REVISION));
     g_autofree char *serial = g_strdup_printf("%016" PRIx64, s->serial);
 
@@ -1527,14 +1534,6 @@ static void raspi5b_wire_gpio(Raspi5bMachineState *s)
                                 LED_COLOR_RED, "PWR");
     qdev_connect_gpio_out(DEVICE(&s->rp1.gpio), RASPI5B_RP1_GPIO_PWR_LED,
                           qdev_get_gpio_in(DEVICE(pwr_led), 0));
-    if (s->cm5) {
-        qdev_connect_gpio_out(DEVICE(&s->rp1.gpio), RASPI5B_RP1_GPIO_PHY_RESET,
-                              qdev_get_gpio_in_named(DEVICE(&s->phy), "reset",
-                                                     0));
-        qdev_connect_gpio_out_named(DEVICE(&s->phy), "int", 0,
-            qdev_get_gpio_in(DEVICE(&s->rp1.gpio),
-                             RASPI_CM5_RP1_GPIO_PHY_INT));
-    }
 
     qemu_set_irq(qdev_get_gpio_in(gio_aon, RASPI5B_AON_GPIO_SD_VCC), 1);
     qdev_connect_gpio_out_named(DEVICE(&s->soc.sdio[0]), "card-inserted", 0,
@@ -1585,6 +1584,25 @@ static void raspi5b_carry_reset(Raspi5bMachineState *s)
         s->soc.pm.rsts = s->reset_status;
     }
     s->soc.property.reboot_flags = s->reboot_flags;
+}
+
+/* A PHY that is a device: beside the MAC, and with its reset and interrupt */
+static void raspi5b_add_phy(Raspi5bMachineState *s)
+{
+    DeviceState *gem = DEVICE(&s->rp1.gem);
+    DeviceState *gpio = DEVICE(&s->rp1.gpio);
+    DeviceState *phy = DEVICE(&s->phy);
+
+    object_initialize_child(OBJECT(s), "phy", &s->phy, TYPE_BCM54210PE);
+    qdev_realize(phy, NULL, &error_fatal);
+    qdev_prop_set_uint8(gem, "phy-addr", s->board->phy_addr);
+    qdev_prop_set_uint32(gem, "pclk-hz", RASPI_CM5_GEM_PCLK_HZ);
+    object_property_set_link(OBJECT(gem), "phy", OBJECT(phy), &error_abort);
+    qdev_connect_gpio_out(gpio, RASPI5B_RP1_GPIO_PHY_RESET,
+                          qdev_get_gpio_in_named(phy, "reset", 0));
+    qdev_connect_gpio_out_named(phy, "int", 0,
+                                qdev_get_gpio_in(gpio,
+                                                 RASPI_CM5_RP1_GPIO_PHY_INT));
 }
 
 static void raspi5b_machine_init(MachineState *machine)
@@ -1638,7 +1656,7 @@ static void raspi5b_machine_init(MachineState *machine)
         exit(EXIT_FAILURE);
     }
     s->board_rev = raspi5b_board_rev(machine->ram_size, s->stepping,
-                                     s->cm5 ? REV_TYPE_CM5_LITE : REV_TYPE_5B);
+                                     s->board->rev_type);
 
     memory_region_add_subregion(get_system_memory(), BCM2712_RAM_BASE,
                                 machine->ram);
@@ -1667,16 +1685,8 @@ static void raspi5b_machine_init(MachineState *machine)
         qdev_prop_set_chr(DEVICE(&s->rp1.uart[i]), "chardev",
                           serial_hd(RASPI5B_RP1_UART_SERIAL + i));
     }
-    if (s->cm5) {
-        DeviceState *gem = DEVICE(&s->rp1.gem);
-
-        object_initialize_child(OBJECT(machine), "phy", &s->phy,
-                                TYPE_BCM54210PE);
-        qdev_realize(DEVICE(&s->phy), NULL, &error_fatal);
-        qdev_prop_set_uint8(gem, "phy-addr", RASPI_CM5_PHY_ADDR);
-        qdev_prop_set_uint32(gem, "pclk-hz", RASPI_CM5_GEM_PCLK_HZ);
-        object_property_set_link(OBJECT(gem), "phy", OBJECT(&s->phy),
-                                 &error_abort);
+    if (s->board->ptp_phy) {
+        raspi5b_add_phy(s);
     }
     qdev_realize(DEVICE(&s->rp1),
                  BUS(pci_bridge_get_sec_bus(PCI_BRIDGE(&s->soc.pcie[2].root))),
@@ -1915,13 +1925,14 @@ static void raspi5b_machine_instance_init(Object *obj)
 {
     Raspi5bMachineState *s = RASPI5B_MACHINE(obj);
 
+    s->board = &raspi5b_board;
     s->serial = RASPI5B_DEFAULT_SERIAL;
     s->builtin_dtb = true;
 }
 
 static void raspi_cm5_machine_instance_init(Object *obj)
 {
-    RASPI5B_MACHINE(obj)->cm5 = true;
+    RASPI5B_MACHINE(obj)->board = &raspi_cm5_board;
 }
 
 static void raspi_cm5_machine_class_init(ObjectClass *oc, const void *data)
