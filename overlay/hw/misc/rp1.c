@@ -110,6 +110,7 @@ REG32(INTSTATH,                 0x10c)
  * Pi 5, and its PHY: a BCM54213PE at the MDIO address the device tree gives
  */
 #define RP1_GEM_REVISION        0x00070109
+#define RP1_GEM_TSU_HZ          50000000
 #define RP1_GEM_PHY_ADDR        1
 #define RP1_GEM_PHY_ID          0x600d84a2
 
@@ -533,8 +534,13 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
      * One queue: the device tree gives the MAC one interrupt, and Linux
      * wants one for each queue. The board has given it its -nic.
      * Unverified (PLAN.md P33): its design configuration registers.
+     *
+     * Its time stamp unit runs from clk_eth_tsu, whose rate the device tree
+     * assigns; the model does not follow other rates.
      */
     sbd = SYS_BUS_DEVICE(&s->gem);
+    qdev_prop_set_bit(DEVICE(sbd), "tsu", true);
+    qdev_prop_set_uint32(DEVICE(sbd), "tsu-hz", RP1_GEM_TSU_HZ);
     qdev_prop_set_uint32(DEVICE(sbd), "revision", RP1_GEM_REVISION);
     qdev_prop_set_uint8(DEVICE(sbd), "phy-addr", RP1_GEM_PHY_ADDR);
     qdev_prop_set_uint32(DEVICE(sbd), "phy-id", RP1_GEM_PHY_ID);

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:45:13 +0100
+Subject: [PATCH] qemu/timer: Count nanoseconds on macOS hosts
+
+CLOCK_MONOTONIC counts whole microseconds on macOS, and QEMU_CLOCK_VIRTUAL
+with it: a model of a clock that a guest reads, or a time stamp taken from
+it, cannot be more exact than that. CLOCK_UPTIME_RAW is the clock of
+mach_absolute_time(), with the resolution of the hardware's counter, 42 ns
+on an Apple silicon Mac. Unlike CLOCK_MONOTONIC it stands still while the
+host sleeps, as CLOCK_MONOTONIC does on Linux.
+---
+ include/qemu/timer.h | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/include/qemu/timer.h b/include/qemu/timer.h
+index 9a62ac8..f37319d 100644
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -838,9 +838,14 @@ extern int use_rt_clock;
+ static inline int64_t get_clock(void)
+ {
+     if (use_rt_clock) {
++#ifdef CONFIG_DARWIN
++        /* CLOCK_MONOTONIC only counts microseconds there */
++        return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++#else
+         struct timespec ts;
+         clock_gettime(CLOCK_MONOTONIC, &ts);
+         return ts.tv_sec * 1000000000LL + ts.tv_nsec;
++#endif
+     } else {
+         /* XXX: using gettimeofday leads to problems if the date
+            changes, so it should be avoided. */
