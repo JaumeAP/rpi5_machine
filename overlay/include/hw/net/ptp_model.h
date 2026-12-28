@@ -84,6 +84,11 @@ static inline int ptp_time_cmp(PTPTime a, PTPTime b)
 extern const VMStateDescription vmstate_ptp_clock;
 extern const VMStateDescription vmstate_ptp_time;
 
+/* IEEE 1588-2019, annexes C and E: UDP destination ports, and an EtherType */
+#define PTP_EVENT_PORT          319
+#define PTP_GENERAL_PORT        320
+#define ETH_P_PTP               0x88f7
+
 /* messageType of the messages whose passage is timed, IEEE 1588-2019 13.3 */
 enum {
     PTP_MSG_SYNC = 0,

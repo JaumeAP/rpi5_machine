@@ -21,7 +21,6 @@
  */
 
 #include "qemu/osdep.h"
-#include <math.h>
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
@@ -33,11 +32,10 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/timed_irq.h"
 #include "hw/gpio/rp1_gpio.h"
+#include "hw/misc/instruments.h"
 #include "hw/net/bcm54210pe.h"
 #include "migration/vmstate.h"
-#include "system/qtest.h"
 #include "system/system.h"
-#include "system/tcg.h"
 
 #define SYNC_OUT_NAME   "SYNC_OUT"
 
@@ -92,16 +90,6 @@ static bool pin_find(const char *name, Pin *pin, Error **errp)
     return true;
 }
 
-/* The guest's time is the host's then, and the instruments' is worth no more */
-static void pin_tools_check_time(const char *what)
-{
-    if (!tcg_enabled() && !qtest_enabled()) {
-        warn_report_once("%s: with hardware acceleration the guest runs in the "
-                         "host's time: what it does and when has the host's "
-                         "delays in it", what);
-    }
-}
-
 /*
  * The pulse source
  */
@@ -135,7 +123,7 @@ struct PulseSourceState {
 
     Pin pin;
     QEMUTimer *timer;
-    uint64_t random;            /* the generator's state */
+    Noise noise;
     uint64_t count;             /* of periods */
     double phase;               /* what the clock is ahead of its nominal, ns */
     double walk;                /* what wander has made of the error, ppt */
@@ -145,40 +133,15 @@ struct PulseSourceState {
     uint64_t sent;
 };
 
-/* SplitMix64: any seed will do, and it is the same on every host */
-static uint64_t pulse_source_random(PulseSourceState *s)
-{
-    uint64_t z = s->random += 0x9e3779b97f4a7c15ULL;
-
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-/* Over 0, up to 1 */
-static double pulse_source_uniform(PulseSourceState *s)
-{
-    return ((pulse_source_random(s) >> 11) + 1) * 0x1p-53;
-}
-
-/* Of standard deviation 1: the Box-Muller transform */
-static double pulse_source_normal(PulseSourceState *s)
-{
-    double radius = sqrt(-2 * log(pulse_source_uniform(s)));
-
-    return radius * cos(2 * M_PI * pulse_source_uniform(s));
-}
-
 /* Work out the next pulse; each takes the same numbers, used or not */
 static void pulse_source_next(PulseSourceState *s)
 {
-    double wander = pulse_source_normal(s);
-    double jitter = pulse_source_normal(s);
-    double missing = pulse_source_uniform(s);
+    double wander = noise_normal(&s->noise);
+    double jitter = noise_normal(&s->noise);
 
     s->rise = s->offset + s->count * s->period -
               llrint(s->phase + jitter * s->jitter);
-    s->skip = missing * 1000000 <= s->missing_ppm;
+    s->skip = noise_happens(&s->noise, s->missing_ppm);
 
     s->walk += wander * s->wander_ppt *
                sqrt((double)s->period / NANOSECONDS_PER_SECOND);
@@ -217,7 +180,7 @@ static void pulse_source_realize(DeviceState *dev, Error **errp)
                    "shorter than half of it", INT32_MAX * 1000LL);
         return;
     }
-    /* A tenth of a period away, an edge could be on the wrong side of another */
+    /* An edge must not get to the wrong side of another */
     if (s->jitter > s->period / 100) {
         error_setg(errp, "jitter is up to a hundredth of the period");
         return;
@@ -226,8 +189,8 @@ static void pulse_source_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "the offset is too large");
         return;
     }
-    pin_tools_check_time(TYPE_PULSE_SOURCE);
-    s->random = s->seed;
+    instrument_check_time(TYPE_PULSE_SOURCE);
+    s->noise = s->seed;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pulse_source_tick, s);
     qemu_set_irq(s->pin.drive, 0);
     pulse_source_next(s);
@@ -423,7 +386,7 @@ static void pin_recorder_realize(DeviceState *dev, Error **errp)
         error_setg_file_open(errp, errno, s->file_name);
         return;
     }
-    pin_tools_check_time(TYPE_PIN_RECORDER);
+    instrument_check_time(TYPE_PIN_RECORDER);
     s->flush = timer_new_ms(QEMU_CLOCK_REALTIME, pin_recorder_flush, s);
     s->pin = g_steal_pointer(&pins);
     s->num_pins = num;

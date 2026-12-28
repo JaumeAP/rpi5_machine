@@ -22,6 +22,13 @@ void timed_irq_set(qemu_irq irq, int level, int64_t when);
 int64_t timed_irq_when(void);
 
 /*
+ * The same for what is not a line, such as a frame on a network: what is
+ * called between these two reads @when. The second takes what the first gave.
+ */
+int64_t timed_enter(int64_t when);
+void timed_leave(int64_t outer);
+
+/*
  * What the devices with pins tell the Notifiers of each change of one: a
  * line has one receiver, and a pin may have several that look at it.
  */

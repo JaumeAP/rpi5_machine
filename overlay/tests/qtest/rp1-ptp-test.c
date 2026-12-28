@@ -1034,6 +1034,108 @@ static void test_phy_interrupt(void)
     ptp_test_quit(&t);
 }
 
+/*
+ * A ptp-master on the cable, and what the guest gets of it: a Sync at its
+ * time, and the answer to a Delay_Req. The master starts at 1000 s with the
+ * machine and the MAC's timer at 0, and the guest hears it 250 ns later.
+ */
+static void test_master(void)
+{
+    uint8_t frame[256];
+    uint64_t desc = RX_DESC, buf = RX_BUF;
+    size_t len;
+    PTPTest t;
+
+    ptp_test_init(&t, PI5, "-device ptp-master,netdev=cable,transport=l2,"
+                  "time=1000,domain=3 -device net-impair,netdev=cable,"
+                  "direction=to-guest,delay=250");
+    ring_setup(&t);
+    tsu_start(&t, 0, 0);
+    gem_writel(&t, RXBDCTRL, BDCTRL_TS_ALL);
+    qtest_clock_step(t.qts, 1500 * MILLISECOND);
+
+    /* An Announce, the Sync and its Follow_Up */
+    g_assert_cmphex(qtest_readb(t.qts, buf + L2_HDR), ==, 11);
+    desc += DESC_SIZE;
+    buf += RX_BUF_SIZE;
+    g_assert_cmphex(qtest_readb(t.qts, buf + L2_HDR), ==, SYNC);
+    g_assert_true(qtest_readl(t.qts, desc) & RX_TS_VALID);
+    /* 250 is not a multiple of the timer's 20 ns */
+    g_assert_cmpuint(desc_time(&t, desc), ==, SECOND + 240);
+    desc += DESC_SIZE;
+    buf += RX_BUF_SIZE;
+    qtest_memread(t.qts, buf, frame, L2_HDR + 44);
+    g_assert_cmphex(frame[L2_HDR], ==, 8);
+    g_assert_cmpuint(ldl_be_p(frame + L2_HDR + 36), ==, 1001);
+    g_assert_cmpuint(ldl_be_p(frame + L2_HDR + 40), ==, 0);
+
+    /* For another domain, no answer; then one, 3.5 ns corrected on its way */
+    desc += DESC_SIZE;
+    buf += RX_BUF_SIZE;
+    len = ptp_message(frame, L2_HDR, DELAY_REQ, 2, 8);
+    transmit(&t, frame, len);
+    qtest_clock_step(t.qts, MILLISECOND);
+    g_assert_false(qtest_readl(t.qts, desc) & RX_USED);
+    ptp_message(frame, L2_HDR, DELAY_REQ, 2, 9);
+    frame[L2_HDR + 4] = 3;
+    stq_be_p(frame + L2_HDR + 8, 0x38000);
+    memcpy(frame + L2_HDR + 20, "clientid\x12\x34", 10);
+    transmit(&t, frame, len);
+    qtest_clock_step(t.qts, MILLISECOND);
+    g_assert_true(qtest_readl(t.qts, desc) & RX_USED);
+    qtest_memread(t.qts, buf, frame, L2_HDR + 54);
+    g_assert_cmphex(frame[L2_HDR], ==, 9);
+    g_assert_cmpuint(frame[L2_HDR + 4], ==, 3);
+    g_assert_cmphex(ldq_be_p(frame + L2_HDR + 8), ==, 0x38000);
+    g_assert_cmpuint(lduw_be_p(frame + L2_HDR + 30), ==, 9);
+    g_assert_cmpuint(ldl_be_p(frame + L2_HDR + 36), ==, 1001);
+    g_assert_cmpuint(ldl_be_p(frame + L2_HDR + 40), ==, 501 * MILLISECOND);
+    g_assert_cmpmem(frame + L2_HDR + 44, 10, "clientid\x12\x34", 10);
+    ptp_test_quit(&t);
+}
+
+/*
+ * A ptp-recorder with "ask" answers the guest's Sync with a Delay_Req 100 us
+ * later, in the same domain, and writes the time of both
+ */
+static void test_recorder_ask(void)
+{
+    g_autofree char *name = NULL, *text = NULL;
+    g_autofree char *args = NULL;
+    uint8_t frame[256];
+    size_t len;
+    PTPTest t;
+    int fd = g_file_open_tmp("rp1-ptp-XXXXXX", &name, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    args = g_strdup_printf("-device ptp-recorder,netdev=cable,ask=on,file=%s",
+                           name);
+    ptp_test_init(&t, PI5, args);
+    ring_setup(&t);
+    qtest_clock_step(t.qts, MILLISECOND);
+
+    len = ptp_message(frame, UDP4_HDR, SYNC, 2, 7);
+    frame[UDP4_HDR + 4] = 5;
+    memset(frame + UDP4_HDR + 34, 0, 10);
+    transmit(&t, frame, len);
+    qtest_clock_step(t.qts, MILLISECOND);
+    g_assert_true(qtest_readl(t.qts, RX_DESC) & RX_USED);
+    qtest_memread(t.qts, RX_BUF, frame, len);
+    g_assert_cmphex(frame[UDP4_HDR], ==, DELAY_REQ);
+    g_assert_cmpuint(frame[UDP4_HDR + 4], ==, 5);
+    g_assert_cmpmem(frame + UDP4_HDR + 20, 10,
+                    "\x02\x00\x00\xff\xfe\x15\x88\x02\x00\x01", 10);
+    ptp_test_quit(&t);
+
+    g_assert_true(g_file_get_contents(name, &text, NULL, NULL));
+    unlink(name);
+    g_assert_cmpstr(text, ==,
+        "1000000 from-guest Sync 5 0000000000000000-0 7 0.000 0.000000000\n"
+        "1100000 to-guest Delay_Req 5 020000fffe158802-1 0 0.000 "
+        "0.000000000\n");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1050,6 +1152,8 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-ptp/tsu/frequency", test_tsu_frequency);
     qtest_add_func("/rp1-ptp/tsu/interrupts", test_tsu_interrupts);
     qtest_add_func("/rp1-ptp/tsu/frames", test_tsu_frames);
+    qtest_add_func("/rp1-ptp/master", test_master);
+    qtest_add_func("/rp1-ptp/recorder-ask", test_recorder_ask);
 
     return g_test_run();
 }

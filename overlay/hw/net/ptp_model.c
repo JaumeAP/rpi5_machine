@@ -19,10 +19,6 @@
 
 #define PPT_ONE                 1000000000000ULL
 
-#define ETH_P_PTP               0x88f7
-#define PTP_EVENT_PORT          319
-#define PTP_GENERAL_PORT        320
-
 /* @a * @b / @c, which must fit in 64 bits */
 static uint64_t ptp_muldiv(uint64_t a, uint64_t b, uint64_t c)
 {

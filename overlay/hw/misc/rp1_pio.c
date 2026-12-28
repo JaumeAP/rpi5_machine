@@ -1306,7 +1306,8 @@ static void rp1_pio_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "the gpio property must be set");
         return;
     }
-    if (s->clock_error_ppt < -1000000000LL || s->clock_error_ppt > 1000000000LL) {
+    if (s->clock_error_ppt < -1000000000LL ||
+        s->clock_error_ppt > 1000000000LL) {
         error_setg(errp, "clock-error-ppt is up to 10^9, a part in a thousand");
         return;
     }
