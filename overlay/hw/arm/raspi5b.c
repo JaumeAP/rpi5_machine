@@ -1591,9 +1591,10 @@ static void raspi5b_add_phy(Raspi5bMachineState *s)
 {
     DeviceState *gem = DEVICE(&s->rp1.gem);
     DeviceState *gpio = DEVICE(&s->rp1.gpio);
-    DeviceState *phy = DEVICE(&s->phy);
+    DeviceState *phy;
 
     object_initialize_child(OBJECT(s), "phy", &s->phy, TYPE_BCM54210PE);
+    phy = DEVICE(&s->phy);
     qdev_realize(phy, NULL, &error_fatal);
     qdev_prop_set_uint8(gem, "phy-addr", s->board->phy_addr);
     qdev_prop_set_uint32(gem, "pclk-hz", RASPI_CM5_GEM_PCLK_HZ);
