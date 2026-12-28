@@ -22,11 +22,11 @@ only another of these can receive such frames.
  hw/core/Kconfig              |   3 +
  hw/core/meson.build          |   1 +
  hw/net/Kconfig               |   5 +
- hw/net/cadence_gem.c         | 175 +++++++++++++++++++++++++++++++++--
+ hw/net/cadence_gem.c         | 182 +++++++++++++++++++++++++++++++++--
  hw/net/meson.build           |   1 +
  hw/net/trace-events          |   9 ++
  include/hw/net/cadence_gem.h |  13 +++
- 8 files changed, 200 insertions(+), 8 deletions(-)
+ 8 files changed, 207 insertions(+), 8 deletions(-)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index 9662d7b..13f16d5 100644
@@ -83,10 +83,18 @@ index 4a2cacb..f54b380 100644
      bool
  
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index 66cc15c..d36b12f 100644
+index 66cc15c..5808231 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
-@@ -113,6 +113,7 @@ REG32(NWCFG, 0x4) /* Network Config reg */
+@@ -25,6 +25,7 @@
+ #include "qemu/osdep.h"
+ #include <zlib.h> /* for crc32 */
+ 
++#include "exec/icount.h"
+ #include "hw/core/irq.h"
+ #include "hw/net/cadence_gem.h"
+ #include "hw/core/qdev-properties.h"
+@@ -113,6 +114,7 @@ REG32(NWCFG, 0x4) /* Network Config reg */
      FIELD(NWCFG, UNI_DIRECTION_ENABLE, 31, 1)
  
  REG32(NWSTATUS, 0x8) /* Network Status reg */
@@ -94,7 +102,7 @@ index 66cc15c..d36b12f 100644
  REG32(USERIO, 0xc) /* User IO reg */
  
  REG32(DMACFG, 0x10) /* DMA Control reg */
-@@ -394,6 +395,7 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
+@@ -394,6 +396,7 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
  #define PHY_REG_CONTROL_RST       0x8000
  #define PHY_REG_CONTROL_LOOP      0x4000
  #define PHY_REG_CONTROL_ANEG      0x1000
@@ -102,7 +110,7 @@ index 66cc15c..d36b12f 100644
  #define PHY_REG_CONTROL_ANRESTART 0x0200
  
  #define PHY_REG_STATUS_LINK     0x0004
-@@ -687,10 +689,21 @@ static void gem_init_register_masks(CadenceGEMState *s)
+@@ -687,10 +690,21 @@ static void gem_init_register_masks(CadenceGEMState *s)
   */
  static void phy_update_link(CadenceGEMState *s)
  {
@@ -126,7 +134,7 @@ index 66cc15c..d36b12f 100644
          s->phy_regs[PHY_REG_STATUS] &= ~(PHY_REG_STATUS_ANEGCMPL |
                                           PHY_REG_STATUS_LINK);
      } else {
-@@ -1198,6 +1211,23 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1198,6 +1212,23 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
      bool stamped = false;
      PTPTime time;
  
@@ -150,7 +158,7 @@ index 66cc15c..d36b12f 100644
      /* Is this destination MAC address "for us" ? */
      maf = gem_mac_address_filter(s, buf);
      if (maf == GEM_RX_REJECT) {
-@@ -1553,6 +1583,15 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1553,6 +1584,15 @@ static void gem_transmit(CadenceGEMState *s)
                      qemu_receive_packet(qemu_get_queue(s->nic), s->tx_packet,
                                          total_bytes);
                  } else {
@@ -166,7 +174,7 @@ index 66cc15c..d36b12f 100644
                      qemu_send_packet(qemu_get_queue(s->nic), s->tx_packet,
                                       total_bytes);
                  }
-@@ -1674,7 +1713,12 @@ static void gem_reset(DeviceState *d)
+@@ -1674,7 +1714,12 @@ static void gem_reset(DeviceState *d)
          s->sar_active[i] = false;
      }
  
@@ -179,7 +187,7 @@ index 66cc15c..d36b12f 100644
  
      gem_update_int_status(s);
  }
-@@ -1690,16 +1734,29 @@ static bool gem_phy_has_reg(CadenceGEMState *s, unsigned reg_num)
+@@ -1690,16 +1735,29 @@ static bool gem_phy_has_reg(CadenceGEMState *s, unsigned reg_num)
             reg_num <= PHY_REG_1000BTSTAT || reg_num == PHY_REG_EXTSTAT;
  }
  
@@ -211,7 +219,7 @@ index 66cc15c..d36b12f 100644
      if (!gem_phy_has_reg(s, reg_num)) {
          return;
      }
-@@ -1708,6 +1765,9 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
+@@ -1708,6 +1766,9 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
      case PHY_REG_CONTROL:
          if (val & PHY_REG_CONTROL_RST) {
              /* Phy reset */
@@ -221,7 +229,7 @@ index 66cc15c..d36b12f 100644
              gem_phy_reset(s);
              val &= ~(PHY_REG_CONTROL_RST | PHY_REG_CONTROL_LOOP);
              s->phy_loop = 0;
-@@ -1726,9 +1786,13 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
+@@ -1726,9 +1787,13 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
          break;
      }
      s->phy_regs[reg_num] = val;
@@ -236,7 +244,7 @@ index 66cc15c..d36b12f 100644
  {
      uint32_t val = s->regs[R_PHYMNTNC];
      uint32_t phy_addr, reg_num;
-@@ -1756,11 +1820,11 @@ static void gem_handle_phy_access(CadenceGEMState *s)
+@@ -1756,11 +1821,11 @@ static void gem_handle_phy_access(CadenceGEMState *s)
      switch (op) {
      case MDIO_OP_READ:
          s->regs[R_PHYMNTNC] = FIELD_DP32(val, PHYMNTNC, DATA,
@@ -250,7 +258,7 @@ index 66cc15c..d36b12f 100644
          break;
  
      default:
-@@ -1768,6 +1832,55 @@ static void gem_handle_phy_access(CadenceGEMState *s)
+@@ -1768,6 +1833,55 @@ static void gem_handle_phy_access(CadenceGEMState *s)
      }
  }
  
@@ -306,7 +314,7 @@ index 66cc15c..d36b12f 100644
  /*
   * gem_read32:
   * Read a GEM register.
-@@ -1785,6 +1898,9 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
+@@ -1785,6 +1899,9 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
          return extract32(gem_tsu_read(&s->tsu, offset & ~3), shift, size * 8);
      }
      offset >>= 2;
@@ -316,7 +324,7 @@ index 66cc15c..d36b12f 100644
      retval = s->regs[offset];
  
      DB_PRINT("offset: 0x%04x read: 0x%08x\n", (unsigned)offset * 4,
-@@ -1844,6 +1960,15 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1844,6 +1961,15 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
      }
      offset >>= 2;
  
@@ -332,7 +340,7 @@ index 66cc15c..d36b12f 100644
      /* Squash bits which are read only in write value */
      write_val &= ~(s->regs_ro[offset]);
  
-@@ -1936,7 +2061,7 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1936,7 +2062,7 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
          break;
      case R_PHYMNTNC:
          if (access_mask & (R_PHYMNTNC_OP_MASK | R_PHYMNTNC_ST_MASK)) {
@@ -341,7 +349,20 @@ index 66cc15c..d36b12f 100644
          }
          break;
      }
-@@ -2008,6 +2133,7 @@ static void gem_realize(DeviceState *dev, Error **errp)
+@@ -1994,6 +2120,12 @@ static void gem_realize(DeviceState *dev, Error **errp)
+         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[i]);
+     }
+ 
++    if (s->wire_time && icount_enabled()) {
++        error_setg(errp, "wire-time needs the host's clock, which -icount "
++                   "does without");
++        return;
++    }
++
+     gem_init_register_masks(s);
+     qemu_macaddr_default_if_unset(&s->conf.macaddr);
+ 
+@@ -2008,6 +2140,7 @@ static void gem_realize(DeviceState *dev, Error **errp)
      }
  
      gem_tsu_init(&s->tsu, s->tsu_hz, gem_tsu_interrupt, s);
@@ -349,7 +370,7 @@ index 66cc15c..d36b12f 100644
  }
  
  static void gem_get_tsu_error(Object *obj, Visitor *v, const char *name,
-@@ -2074,6 +2200,26 @@ static const VMStateDescription vmstate_cadence_gem_tsu = {
+@@ -2074,6 +2207,26 @@ static const VMStateDescription vmstate_cadence_gem_tsu = {
      }
  };
  
@@ -376,7 +397,7 @@ index 66cc15c..d36b12f 100644
  static const VMStateDescription vmstate_cadence_gem = {
      .name = "cadence_gem",
      .version_id = 5,
-@@ -2093,6 +2239,7 @@ static const VMStateDescription vmstate_cadence_gem = {
+@@ -2093,6 +2246,7 @@ static const VMStateDescription vmstate_cadence_gem = {
      },
      .subsections = (const VMStateDescription * const []) {
          &vmstate_cadence_gem_tsu,
@@ -384,7 +405,7 @@ index 66cc15c..d36b12f 100644
          NULL
      }
  };
-@@ -2118,6 +2265,9 @@ static const Property gem_properties[] = {
+@@ -2118,6 +2272,9 @@ static const Property gem_properties[] = {
      DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
      DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
                       TYPE_CADENCE_GEM, CadenceGEMState *),
@@ -394,7 +415,7 @@ index 66cc15c..d36b12f 100644
  
      DEFINE_PROP_LINK("dma", CadenceGEMState, dma_mr,
                       TYPE_MEMORY_REGION, MemoryRegion *),
-@@ -2150,9 +2300,18 @@ static const TypeInfo gem_info = {
+@@ -2150,9 +2307,18 @@ static const TypeInfo gem_info = {
      .class_init = gem_class_init,
  };
  
