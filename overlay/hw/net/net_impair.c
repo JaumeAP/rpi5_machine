@@ -107,7 +107,8 @@ static void net_impair_realize(DeviceState *dev, Error **errp)
                    "not '%s'", direction);
         return;
     }
-    s->tap = net_tap_new(dev, s->netdev, NET_TAP_NEAR_GUEST, net_impair_frame, errp);
+    s->tap = net_tap_new(dev, s->netdev, NET_TAP_NEAR_GUEST, net_impair_frame,
+                         errp);
     if (!s->tap) {
         return;
     }

@@ -165,7 +165,8 @@ static void ptp_recorder_realize(DeviceState *dev, Error **errp)
     if (!instrument_log_open(&s->log, TYPE_PTP_RECORDER, s->file_name, errp)) {
         return;
     }
-    s->tap = net_tap_new(dev, s->netdev, NET_TAP_NEAR_GUEST, ptp_recorder_frame, errp);
+    s->tap = net_tap_new(dev, s->netdev, NET_TAP_NEAR_GUEST, ptp_recorder_frame,
+                         errp);
     if (!s->tap) {
         instrument_log_close(&s->log);
         return;

@@ -310,7 +310,8 @@ static void ptp_master_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "the time does not fit in a PTP timestamp");
         return;
     }
-    s->tap = net_tap_new(dev, s->netdev, NET_TAP_FAR_END, ptp_master_frame, errp);
+    s->tap = net_tap_new(dev, s->netdev, NET_TAP_FAR_END, ptp_master_frame,
+                         errp);
     if (!s->tap) {
         return;
     }

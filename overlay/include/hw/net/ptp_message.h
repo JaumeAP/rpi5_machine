@@ -45,7 +45,7 @@ enum {
 
 /* The two octets of flagField */
 #define PTP_FLAG_TWO_STEP       0x0200
-#define PTP_FLAGS_TIME          0x003c  /* PTP timescale, traceable, UTC known */
+#define PTP_FLAGS_TIME          0x003c  /* PTP scale, traceable, UTC known */
 
 /* What follows: a Timestamp in most, 5.3.3 */
 #define PTP_BODY                PTP_HDR_LEN
