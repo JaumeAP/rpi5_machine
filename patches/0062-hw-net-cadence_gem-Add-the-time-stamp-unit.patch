@@ -18,14 +18,14 @@ they are at 0x1f0 to 0x1fc.
 is, also while the machine runs, and "tsu-time" reads the unit's time with
 the virtual time it was read at, for tests that compare the two.
 ---
- hw/net/cadence_gem.c         | 231 ++++++++++++++++++++++++++++++++++-
+ hw/net/cadence_gem.c         | 232 ++++++++++++++++++++++++++++++++++-
  hw/net/meson.build           |   2 +-
  include/hw/net/cadence_gem.h |   6 +
  tests/qtest/meson.build      |   2 +-
- 4 files changed, 235 insertions(+), 6 deletions(-)
+ 4 files changed, 236 insertions(+), 6 deletions(-)
 
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index d7b46ce..66cc15c 100644
+index d7b46ce..bee0237 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -31,8 +31,12 @@
@@ -331,17 +331,18 @@ index d7b46ce..66cc15c 100644
          gem_update_int_status(s);
          break;
      case R_JUMBO_MAX_LEN:
-@@ -1761,6 +1913,9 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
-         break;
-     case R_IDR:
-         s->regs[R_IMR] |= write_val;
-+        if (s->has_tsu) {
-+            gem_tsu_enable(&s->tsu, ~s->regs[R_IMR]);
-+        }
+@@ -1760,6 +1912,10 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
          gem_update_int_status(s);
          break;
-     case R_INT_Q1_DISABLE ... R_INT_Q7_DISABLE:
-@@ -1851,6 +2006,40 @@ static void gem_realize(DeviceState *dev, Error **errp)
+     case R_IDR:
++        /* First, as it may have an interrupt to give that is still enabled */
++        if (s->has_tsu) {
++            gem_tsu_enable(&s->tsu, ~(s->regs[R_IMR] | write_val));
++        }
+         s->regs[R_IMR] |= write_val;
+         gem_update_int_status(s);
+         break;
+@@ -1851,6 +2007,40 @@ static void gem_realize(DeviceState *dev, Error **errp)
                    MAX_FRAME_SIZE);
          return;
      }
@@ -382,7 +383,7 @@ index d7b46ce..66cc15c 100644
  }
  
  static void gem_init(Object *obj)
-@@ -1866,6 +2055,25 @@ static void gem_init(Object *obj)
+@@ -1866,6 +2056,25 @@ static void gem_init(Object *obj)
      sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
  }
  
@@ -408,7 +409,7 @@ index d7b46ce..66cc15c 100644
  static const VMStateDescription vmstate_cadence_gem = {
      .name = "cadence_gem",
      .version_id = 5,
-@@ -1882,6 +2090,10 @@ static const VMStateDescription vmstate_cadence_gem = {
+@@ -1882,6 +2091,10 @@ static const VMStateDescription vmstate_cadence_gem = {
          VMSTATE_UINT32_2DARRAY_V(rx_desc, CadenceGEMState,
                                   MAX_PRIORITY_QUEUES, DESC_MAX_NUM_WORDS, 5),
          VMSTATE_END_OF_LIST(),
@@ -419,7 +420,7 @@ index d7b46ce..66cc15c 100644
      }
  };
  
-@@ -1901,6 +2113,8 @@ static const Property gem_properties[] = {
+@@ -1901,6 +2114,8 @@ static const Property gem_properties[] = {
                         jumbo_max_len, 10240),
      DEFINE_PROP_BOOL("pcs-enabled", CadenceGEMState,
                         pcs_enabled, false),
@@ -428,7 +429,7 @@ index d7b46ce..66cc15c 100644
      DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
      DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
                       TYPE_CADENCE_GEM, CadenceGEMState *),
-@@ -1917,6 +2131,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
+@@ -1917,6 +2132,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
      device_class_set_props(dc, gem_properties);
      dc->vmsd = &vmstate_cadence_gem;
      device_class_set_legacy_reset(dc, gem_reset);

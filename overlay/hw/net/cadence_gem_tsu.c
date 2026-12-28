@@ -98,23 +98,41 @@ static void gem_tsu_arm(CadenceGEMTSU *tsu)
     }
 }
 
-static void gem_tsu_tick(void *opaque)
+/*
+ * Give the interrupts whose moment has come: before anything that changes
+ * what they depend on, as the timer may be late
+ */
+static void gem_tsu_deliver(CadenceGEMTSU *tsu)
 {
-    CadenceGEMTSU *tsu = opaque;
     int64_t now = gem_tsu_now();
-    uint32_t isr = (now >= tsu->compare_due ? ISR_COMPARE : 0) |
-                   (now >= tsu->second_due ? ISR_SECOND : 0);
+    uint32_t isr = 0;
 
-    gem_tsu_arm(tsu);
+    if (now >= tsu->compare_due) {
+        tsu->compare_due = INT64_MAX;
+        isr |= ISR_COMPARE;
+    }
+    if (now >= tsu->second_due) {
+        tsu->second_due = INT64_MAX;
+        isr |= ISR_SECOND;
+    }
     if (isr) {
         tsu->interrupt(tsu->opaque, isr);
     }
+}
+
+static void gem_tsu_tick(void *opaque)
+{
+    CadenceGEMTSU *tsu = opaque;
+
+    gem_tsu_deliver(tsu);
+    gem_tsu_arm(tsu);
 }
 
 void gem_tsu_enable(CadenceGEMTSU *tsu, uint32_t isr)
 {
     isr &= ISR_COMPARE | ISR_SECOND;
     if (tsu->enabled != isr) {
+        gem_tsu_deliver(tsu);
         tsu->enabled = isr;
         gem_tsu_arm(tsu);
     }
@@ -122,6 +140,7 @@ void gem_tsu_enable(CadenceGEMTSU *tsu, uint32_t isr)
 
 void gem_tsu_set_error(CadenceGEMTSU *tsu, int64_t ppt)
 {
+    gem_tsu_deliver(tsu);
     tsu->error_ppt = ppt;
     ptp_clock_set_oscillator(&tsu->clock, gem_tsu_now(), tsu->hz, ppt);
     gem_tsu_arm(tsu);
@@ -174,6 +193,7 @@ void gem_tsu_write(CadenceGEMTSU *tsu, uint32_t offset, uint32_t value)
     PTPTime time = ptp_clock_get(&tsu->clock, now);
     uint32_t sub_ns;
 
+    gem_tsu_deliver(tsu);
     switch (offset) {
     case A_TSU_CMP_NS:
         tsu->cmp[0] = extract32(value, 0, TSU_NS_BITS - TSU_CMP_NS_SHIFT);
@@ -261,6 +281,8 @@ void gem_tsu_reset(CadenceGEMTSU *tsu)
     tsu->incr = 0;
     tsu->incr_sub_ns = 0;
     tsu->enabled = 0;
+    tsu->compare_due = INT64_MAX;
+    tsu->second_due = INT64_MAX;
     ptp_clock_reset(&tsu->clock, now);
     ptp_clock_set_oscillator(&tsu->clock, now, tsu->hz, tsu->error_ppt);
     timer_del(tsu->timer);

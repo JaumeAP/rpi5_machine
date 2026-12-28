@@ -96,6 +96,7 @@ struct BCM54210PEState {
     uint32_t interval;
     uint32_t width;
     bool armed;
+    bool matched;               /* the target of the pulse to come is past */
     int64_t edge;                           /* when the output changes */
     QEMUTimer *timer;
 };

@@ -441,6 +441,39 @@ static void test_tsu_interrupts(void)
     qtest_clock_step(t.qts, SECOND);
     g_assert_cmphex(gem_readl(&t, ISR), ==, 0);
 
+    /*
+     * An event whose timer has not run yet is not lost as software writes to
+     * the unit. No timer runs while the machine is stopped.
+     */
+    for (int i = 0; i < 4; i++) {
+        tsu_start(&t, 200, 0);
+        gem_writel(&t, TSU_CMP_NS, 0);
+        gem_writel(&t, TSU_CMP_SEC, 201);
+        gem_writel(&t, IER, ISR_COMPARE | ISR_SECOND);
+        qtest_qmp_assert_success(t.qts, "{ 'execute': 'stop' }");
+        qtest_clock_step(t.qts, SECOND + 1000);
+        switch (i) {
+        case 0:
+            gem_writel(&t, TSU_ADJUST, 20);
+            break;
+        case 1:
+            gem_writel(&t, TSU_CMP_SEC, 300);
+            break;
+        case 2:
+            gem_writel(&t, IDR, ISR_COMPARE | ISR_SECOND);
+            break;
+        case 3:
+            qtest_qmp_assert_success(t.qts, "{ 'execute': 'qom-set',"
+                " 'arguments': { 'path': '/machine/rp1/gem',"
+                " 'property': 'tsu-error-ppt', 'value': 0 } }");
+            break;
+        }
+        qtest_qmp_assert_success(t.qts, "{ 'execute': 'cont' }");
+        qtest_clock_step(t.qts, 1000);
+        g_assert_cmphex(gem_readl(&t, ISR), ==, ISR_COMPARE | ISR_SECOND);
+        gem_writel(&t, IDR, ISR_COMPARE | ISR_SECOND);
+    }
+
     /* Back past 0, to the last of 2^48 seconds, and on to 0 */
     tsu_start(&t, 0, 0);
     gem_writel(&t, TSU_ADJUST, TSU_ADJUST_SUBTRACT | 1000);
@@ -862,7 +895,49 @@ static void test_phy_perout(void)
     g_assert_cmpuint(heartbeat_read(&t), ==,
                      3000 * SECOND + 25 * MILLISECOND + 40);
 
-    /* Without a carrier, no pulses; and the clock stands still */
+    /*
+     * A framesync in the 8 ns between the time a pulse is for and its edge:
+     * the pulse is on its way, and the train goes on after it
+     */
+    t0 = phy_settime(&t, 3500, NCO_FREQ_MDIO_SEL);
+    perout_load(&t, 3500 * SECOND + 20 * MILLISECOND, 10, MILLISECOND / 8, 2,
+                0);
+    phy_write(&t, PHY_EXP_SEL, NSE_CTRL);
+    now = time_now(&t);
+    g_assert_cmpint(now, <, t0 + 19 * MILLISECOND);
+    qtest_clock_step(t.qts, t0 + 20 * MILLISECOND + 4 - MDIO_NS - now);
+    phy_write(&t, PHY_EXP_DATA, NSE_MODE_CPU | 2 | NSE_CPU);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 4);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 80);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, MILLISECOND - 80);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 80);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+
+    /*
+     * A time that has passed comes again as the local time, of 48 bits of
+     * nanoseconds, comes round: CM5.md, assumption 7
+     */
+    exp_write(&t, NSE_CTRL, NSE_MODE_CPU);
+    t0 = phy_settime(&t, 1000, NCO_FREQ_MDIO_SEL);
+    perout_load(&t, 900 * SECOND, 10, 0x3fffffff, 1, 0);
+    now = time_now(&t);
+    qtest_clock_step(t.qts, t0 + (1LL << 48) - 100 * SECOND + 8 - 1 - now);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 1);
+    g_assert_true(qtest_get_irq(t.qts, 0));
+    qtest_clock_step(t.qts, 80);
+    g_assert_false(qtest_get_irq(t.qts, 0));
+
+    /*
+     * Without a carrier, no pulses; and the clock stands still: "an external
+     * timestamp then keeps returning the same stale time", say the notes. So
+     * there is one, of that time.
+     */
+    t0 = phy_settime(&t, 3000, NCO_FREQ_MDIO_SEL);
     exp_write(&t, NSE_CTRL, NSE_MODE_CPU);
     set_link(&t, false);
     phy_gettime(&t, &time);

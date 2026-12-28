@@ -202,10 +202,12 @@ that network; two domains on one port are two masters.
 
 The PHY and the PIO have properties too, for `-global`: the error of the PHY's
 crystal is `bcm54210pe.clock-error-ppt` (also `/machine/phy.clock-error-ppt` for
-`set`) and that of the PIO's clock `rp1-pio.clock-error-ppt`.
-`/machine/phy.clock-time` and a master's `clock-time` read the machine's time and
-the clock's at one moment, so a test can compare two clocks without asking the
-guest.
+`set`), that of the MAC's clock `cadence_gem.tsu-error-ppt` (also
+`/machine/rp1/gem.tsu-error-ppt`) and that of the PIO's
+`rp1-pio.clock-error-ppt`. `/machine/phy.clock-time`,
+`/machine/rp1/gem.tsu-time` and a master's `clock-time` read the machine's time
+and the clock's at one moment, so a test can compare two clocks without asking
+the guest.
 
 ## 5. From another repository's CI
 
@@ -304,7 +306,7 @@ The faults of the real parts, for programs to live with:
 | One heartbeat time stamp for all: an edge that is not read before the next is lost, and nothing tells | yes |
 | Reading the clock loses an edge that comes meanwhile, or is taken for one | yes |
 | No interrupt for an edge: Linux polls, and the program hears up to a quarter of a second late | yes |
-| Without a carrier the clock does not take new settings and gives no time; it is behind by the outage after one | yes (`bcm54210pe.clock-needs-link=off` to try without) |
+| Without a carrier the clock stands still: reads and edges give the same stale time, no pulse comes out, and after the outage it is behind by that long | yes (`bcm54210pe.clock-needs-link=off` to try without) |
 | Slow MDIO: 2.08 MHz, 31 us a frame, two or three of them per register | yes |
 | Latencies are not compensated: a message received has its time stamp 265 ns late, so a client is 132 ns off | yes (`ingress-latency`, `egress-latency`) |
 | A step of the clock is late by the time it takes to set it | yes, from the bus's speed |
@@ -356,10 +358,12 @@ program depends on one of these, try it on a board.
    loads a new time.
 5. The frequency, and which one of two is used, are loaded with the time.
 6. A soft reset of the PHY resets the clock too. The clock runs whatever the
-   global mode, and needs a carrier to take settings.
+   global mode. Without a carrier it stands still, as the sources say; that it can
+   be set all the same, to go on from there, is assumed.
 7. The interval of a train of pulses is in units of 8 ns, and its two modes are
    one. A first pulse whose time has passed waits for the 48 bits of the
-   comparison to come round.
+   comparison to come round. A pulse whose time has come still gets out if the
+   settings change in the 8 ns before its edge.
 8. Messages are timed by the clock that Linux sets, also for the correction
    field. Which of the received messages get a time stamp follows the driver's
    settings.

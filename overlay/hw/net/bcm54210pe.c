@@ -177,11 +177,12 @@ static void bcm54210pe_schedule(BCM54210PEState *s, int64_t now)
     uint64_t ahead;
     PTPTime target;
 
-    if (!s->out_level) {
+    /* A pulse whose time has come is on its way, whatever changes now */
+    if (!s->out_level && !s->matched) {
         s->edge = INT64_MAX;
-        ahead = (s->target - bcm54210pe_local(s, now)) & LOCAL_MASK;
         /* A target that has passed comes again when the local time wraps */
-        if (s->armed && s->link && ahead < BIT_ULL(47)) {
+        ahead = (s->target - bcm54210pe_local(s, now)) & LOCAL_MASK;
+        if (s->armed && s->link) {
             target = ptp_clock_get(&s->local, now);
             ahead += target.ns;
             target.sec += ahead / NANOSECONDS_PER_SECOND;
@@ -309,6 +310,18 @@ static void bcm54210pe_update_pin(BCM54210PEState *s, int64_t when)
     }
 }
 
+/* The clock has come to the target: on to the next one */
+static void bcm54210pe_match(BCM54210PEState *s)
+{
+    s->matched = true;
+    if ((s->exp[EXP_NSE_CTRL] & NSE_SYNC_OUT_MASK) == NSE_ONE_SHOT ||
+        !s->interval) {
+        s->armed = false;
+    } else {
+        s->target += (uint64_t)s->interval * 8;
+    }
+}
+
 /*
  * Change the output as it should have by @until: before anything that depends
  * on it, as the timer may be late
@@ -318,18 +331,20 @@ static void bcm54210pe_run(BCM54210PEState *s, int64_t until)
     while (s->edge <= until) {
         int64_t when = s->edge;
 
+        if (!s->out_level && !s->matched) {
+            bcm54210pe_match(s);
+        }
+        s->matched = false;
         s->out_level = !s->out_level;
         if (s->out_level) {
             s->edge = when + s->width * 8;
-            if ((s->exp[EXP_NSE_CTRL] & NSE_SYNC_OUT_MASK) == NSE_ONE_SHOT ||
-                !s->interval) {
-                s->armed = false;
-            } else {
-                s->target += (uint64_t)s->interval * 8;
-            }
         }
         bcm54210pe_update_pin(s, when);
         bcm54210pe_schedule(s, when);
+    }
+    if (!s->out_level && !s->matched && s->edge != INT64_MAX &&
+        s->edge - s->sync_out_latency <= until) {
+        bcm54210pe_match(s);
     }
 }
 
@@ -661,6 +676,7 @@ static void bcm54210pe_soft_reset(GemPhyState *phy)
     s->interval = 0;
     s->width = 0;
     s->armed = false;
+    s->matched = false;
     s->edge = INT64_MAX;
     s->out_level = false;
 
@@ -781,6 +797,7 @@ static const VMStateDescription vmstate_bcm54210pe = {
         VMSTATE_UINT32(interval, BCM54210PEState),
         VMSTATE_UINT32(width, BCM54210PEState),
         VMSTATE_BOOL(armed, BCM54210PEState),
+        VMSTATE_BOOL(matched, BCM54210PEState),
         VMSTATE_INT64(edge, BCM54210PEState),
         VMSTATE_TIMER_PTR(timer, BCM54210PEState),
         VMSTATE_END_OF_LIST()
