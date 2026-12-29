@@ -2113,7 +2113,8 @@ model's migration, which lost the receive descriptor it had read ahead and
 so wrote the next frame to address 0. `/rp1/eth/*` test the registers,
 frames both ways and migration; `Rp1Test` exchanges frames with Linux, and
 by hand (user networking) Linux gets its DHCP lease. Deviations: the
-bare-metal frame is the qtest's, no `iperf3` run, and no time stamp unit.
+bare-metal frame is the qtest's and no `iperf3` run. Patch 0060 adds the
+time stamp unit (`tsu` property), which counts on the virtual clock.
 
 #### WS7.9 USB (M)
 **Depends:** WS7.2.
@@ -2503,7 +2504,7 @@ pin them check the model against itself, not against silicon.
 | P30 | the RP1's PCIe configuration block: that the set and clear aliases at `+0x2000`/`+0x3000` work beside Linux's `+0x800`/`+0xc00`, an XOR alias at `+0x400`, and that `INTSTATL/H` show the sources without `TEST` | `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P31 | the RP1's clocks as its own boot code leaves them: `clk_sys` 200 MHz from `pll_sys`, `clk_uart` 50 MHz from the crystal, the other PLLs and clocks off | `overlay/hw/misc/rp1_clocks.c` (reset) | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P32 | the RP1's GPIO: the pads' pulls after a reset, events taken before `INOVER`, banks 1 and 2 with all of bank 0's registers | `overlay/hw/gpio/rp1_gpio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
-| P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, partial store and forward or time stamp unit (the datasheet says there is one) | `overlay/hw/misc/rp1.c` | — | WS0.4 |
+| P33 | the RP1 Ethernet MAC's design configuration registers (`DCFG1` to `DCFG12`), which are QEMU's: among them clear-on-read interrupts and no TCP segmentation offload, or partial store and forward; only the bit for the time stamp unit is set as the datasheet implies | `overlay/hw/misc/rp1.c` | — | WS0.4 |
 | P34 | the RP1's SPI controllers: FIFOs of 64 frames, frames of up to 32 bits (`CTRLR0.DFS_32`), `IDR` and the reset values, which are an RP2040's | `overlay/hw/misc/rp1.c`, `overlay/hw/ssi/dw_apb_ssi.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P35 | the RP1's ADC: that it behaves as an RP2040's, with a FIFO of 8 samples and 96 cycles of a 50 MHz clock a conversion | `overlay/hw/misc/rp1_adc.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |
 | P36 | the RP1's SD hosts: their capabilities (SDR50 and SDR104 beside the datasheet's modes, 50 MHz base and timeout clocks), and the clock generator's division (`FREQ_SEL` + 1, and its split between `DIVA` and `DIVB`) and running clocks | `overlay/hw/sd/rp1_sdio.c` | `overlay/tests/qtest/rp1-test.c` | WS0.4 |

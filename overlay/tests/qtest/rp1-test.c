@@ -274,6 +274,22 @@
 #define GEM_SPADDR1LO           0x088
 #define GEM_SPADDR1HI           0x08c
 #define GEM_MODID               0x0fc
+#define GEM_TISUBN              0x1bc
+#define GEM_TSH                 0x1c0
+#define GEM_TSL                 0x1d0
+#define GEM_TN                  0x1d4
+#define GEM_TA                  0x1d8
+#define GEM_TI                  0x1dc
+#define GEM_DCFG5               0x290
+#define DCFG5_TSU               BIT(8)
+#define GEM_TXBDCTRL            0x4cc
+#define GEM_RXBDCTRL            0x4d0
+#define TSMODE_PTP_EVENT        (1 << 4)
+#define TSMODE_ALL              (3 << 4)
+#define DMACFG_TX_EXT           BIT(29)
+#define DMACFG_RX_EXT           BIT(28)
+#define TX_DESC_TS_VALID        BIT(23)
+#define RX_DESC_TS_VALID        BIT(2)
 #define GEM_TBQPH               0x4c8
 #define GEM_RBQPH               0x4d4
 #define TX_DESC_USED            BIT(31)
@@ -1669,6 +1685,111 @@ static void eth_expect(QTestState *qts, uint64_t desc, uint64_t buf,
     g_assert_cmpmem(got, sizeof(got), frame, sizeof(frame));
 }
 
+/* The time stamp unit counts at the rate it is told, from what it is set to */
+static void test_eth_tsu(void)
+{
+    QTestState *qts;
+    int peer;
+
+    qts = eth_init(&peer, "");
+    g_assert_true(gem_readl(qts, GEM_DCFG5) & DCFG5_TSU);
+
+    gem_writel(qts, GEM_TSH, 1);
+    gem_writel(qts, GEM_TSL, 100);
+    gem_writel(qts, GEM_TN, 500);
+    /* Stopped until it has an increment */
+    qtest_clock_step(qts, 1000);
+    g_assert_cmpuint(gem_readl(qts, GEM_TN), ==, 500);
+
+    /* 20 ns, the period of its 50 MHz clock: the time of the machine */
+    gem_writel(qts, GEM_TI, 20);
+    qtest_clock_step(qts, 2000000000);
+    g_assert_cmpuint(gem_readl(qts, GEM_TSH), ==, 1);
+    g_assert_cmpuint(gem_readl(qts, GEM_TSL), ==, 102);
+    g_assert_cmpuint(gem_readl(qts, GEM_TN), ==, 500);
+
+    /* Back 1000 ns, across a second */
+    gem_writel(qts, GEM_TA, BIT(31) | 1000);
+    g_assert_cmpuint(gem_readl(qts, GEM_TSL), ==, 101);
+    g_assert_cmpuint(gem_readl(qts, GEM_TN), ==, 999999500);
+    gem_writel(qts, GEM_TA, 1000);
+
+    /* Half a ns more on each tick, in the sub-ns register: 2.5 % faster */
+    gem_writel(qts, GEM_TISUBN, 0x8000);
+    gem_writel(qts, GEM_TI, 20);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmpuint(gem_readl(qts, GEM_TN), ==, 500 + 1025000);
+
+    qtest_quit(qts);
+    close(peer);
+}
+
+/* A PTP event message over Ethernet, or with @ptp false any other frame */
+static void eth_ts_frame(uint8_t *frame, bool ptp)
+{
+    eth_frame(frame, 0);
+    if (ptp) {
+        frame[13] = 0xf7;
+        frame[14] = 0;
+    }
+}
+
+/*
+ * The times of frames go in their descriptors: of all sent frames here, and of
+ * received PTP events only
+ */
+static void test_eth_timestamps(void)
+{
+    /* Six words: address, control, address high, unused, and the time */
+    const uint64_t tx = ETH_TX_RING, rx = ETH_RX_RING;
+    uint8_t packet[4 + ETH_LEN];
+    QTestState *qts;
+    int peer;
+
+    qts = eth_init(&peer, "");
+    for (int i = 0; i < 2; i++) {
+        eth_desc(qts, rx + 24 * i, PCI_RAM + ETH_RX_BUF + 0x800 * i,
+                 i ? RX_DESC_WRAP : 0, 0);
+    }
+    gem_writel(qts, GEM_NWCFG, NWCFG_FCS_REMOVE);
+    gem_writel(qts, GEM_DMACFG, DMACFG_ADDR_64 | DMACFG_RX_BUF(1536) |
+               DMACFG_TX_EXT | DMACFG_RX_EXT);
+    gem_writel(qts, GEM_TXQBASE, ETH_TX_RING);
+    gem_writel(qts, GEM_TBQPH, PCI_RAM >> 32);
+    gem_writel(qts, GEM_RXQBASE, ETH_RX_RING);
+    gem_writel(qts, GEM_RBQPH, PCI_RAM >> 32);
+    gem_writel(qts, GEM_TXBDCTRL, TSMODE_ALL);
+    gem_writel(qts, GEM_RXBDCTRL, TSMODE_PTP_EVENT);
+    /* Second 6 is 2 in the control word's two bits and 1 above them */
+    gem_writel(qts, GEM_TSL, 6);
+    gem_writel(qts, GEM_TN, 1234);
+    gem_writel(qts, GEM_NWCTRL, NWCTRL_RX | NWCTRL_TX);
+
+    eth_transmit(qts, 1);
+    peer_expect(peer, 1);
+    g_assert_true(qtest_readl(qts, tx + 4) & TX_DESC_TS_VALID);
+    g_assert_cmphex(qtest_readl(qts, tx + 16), ==, 2u << 30 | 1234);
+    g_assert_cmphex(qtest_readl(qts, tx + 20), ==, 1);
+
+    for (int i = 0; i < 2; i++) {
+        stl_be_p(packet, ETH_LEN);
+        eth_ts_frame(packet + 4, i == 0);
+        g_assert_cmpint(send(peer, packet, sizeof(packet), 0), ==,
+                        sizeof(packet));
+    }
+    for (int i = 0; !(qtest_readl(qts, rx + 24) & RX_DESC_USED); i++) {
+        g_assert_cmpint(i, <, 5000);
+        g_usleep(1000);
+    }
+    g_assert_true(qtest_readl(qts, rx) & RX_DESC_TS_VALID);
+    g_assert_cmphex(qtest_readl(qts, rx + 16), ==, 2u << 30 | 1234);
+    g_assert_cmphex(qtest_readl(qts, rx + 20), ==, 1);
+    g_assert_false(qtest_readl(qts, rx + 24) & RX_DESC_TS_VALID);
+
+    qtest_quit(qts);
+    close(peer);
+}
+
 /* The MAC's identity and address, and the PHY on its MDIO bus */
 static void test_eth_phy(void)
 {
@@ -2006,6 +2127,8 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1/eth/phy", test_eth_phy);
     qtest_add_func("/rp1/eth/frames", test_eth_frames);
     qtest_add_func("/rp1/eth/migrate", test_eth_migrate);
+    qtest_add_func("/rp1/eth/tsu", test_eth_tsu);
+    qtest_add_func("/rp1/eth/timestamps", test_eth_timestamps);
     qtest_add_func("/rp1/usb/config", test_usb_config);
     qtest_add_func("/rp1/usb/transfer", test_usb_transfer);
     qtest_add_func("/rp1/migrate", test_migrate);

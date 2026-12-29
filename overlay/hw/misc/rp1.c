@@ -112,6 +112,8 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_GEM_REVISION        0x00070109
 #define RP1_GEM_PHY_ADDR        1
 #define RP1_GEM_PHY_ID          0x600d84a2
+/* RP1_CLK_ETH_TSU in the Raspberry Pi's device tree */
+#define RP1_GEM_TSU_HZ          (50 * 1000 * 1000)
 
 /* The I2C controllers, DW_apb_i2c v2.02: datasheet, section 3.5.1 */
 #define RP1_I2C_VERSION         0x3230322a      /* "202*" */
@@ -538,6 +540,8 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     qdev_prop_set_uint32(DEVICE(sbd), "revision", RP1_GEM_REVISION);
     qdev_prop_set_uint8(DEVICE(sbd), "phy-addr", RP1_GEM_PHY_ADDR);
     qdev_prop_set_uint32(DEVICE(sbd), "phy-id", RP1_GEM_PHY_ID);
+    qdev_prop_set_bit(DEVICE(sbd), "tsu", true);
+    qdev_prop_set_uint32(DEVICE(sbd), "tsu-clock-frequency", RP1_GEM_TSU_HZ);
     object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dma),
                              &error_abort);
     if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
