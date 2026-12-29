@@ -402,10 +402,12 @@ host::
     -nic user,hostfwd=tcp::2222-:22
 
 Its address, which ``mac=`` sets, is also the one the firmware reports and
-puts in the device tree and on the command line. The MAC has no IEEE 1588
-time stamp unit, which Linux reports, and of the PHY only the registers
-IEEE 802.3 defines are modelled: the link is always 1 Gb/s, full duplex,
-without Energy Efficient Ethernet.
+puts in the device tree and on the command line. The MAC has its IEEE 1588
+time stamp unit, which counts on the virtual clock and stamps frames in their
+descriptors, so Linux offers a PTP hardware clock. One-step time stamping is
+not modelled: run ``ptp4l`` two-step, as it does by default. Of the PHY only
+the registers IEEE 802.3 defines are modelled: the link is always 1 Gb/s, full
+duplex, without Energy Efficient Ethernet.
 
 USB
 ---
