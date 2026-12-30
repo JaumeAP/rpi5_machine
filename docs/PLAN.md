@@ -2433,7 +2433,7 @@ Raspberry Pi OS's kernel mounts its root from the SD card.
 | Hardware validation is a parallel track, never a gate | a Pi 5 may not be available; drivers and documentation suffice to make progress, hardware raises confidence later |
 | Firmware behaviour is measured and reproduced, never emulated | the VideoCore firmware is closed; a host-side boot helper (WS3.5) and DT fix-ups (WS3.1) cover what an OS observes |
 | QEMU's `raspi4b` gets the limits of the BCM2711's SD host (WS5.4) | the drivers tested here are to run on a Pi 4 as well, and are only tested if the model refuses what the silicon refuses; the rest of `raspi4b` stays as QEMU has it |
-| TCG is the reference; `hvf` runs an OS at EL1 for speed | with hvf the guest gets the Mac's cores and counter, no EL2 or EL3, so it stands in for the Pi 5's software, not for its CPU; no test in the repository covers it. KVM on a Pi 5 host would need a different GIC and timer story; out of scope |
+| TCG is the reference; `hvf` runs an OS at EL1 for speed | with hvf the guest gets the Mac's cores and counter, no EL2 or EL3, so it stands in for the Pi 5's software, not for its CPU; no test in the repository covers it. `cpu-speed=pi5`, the default there, holds the cores to one published 7-Zip result of a Pi 5, until a board is at hand to measure. KVM on a Pi 5 host would need a different GIC and timer story; out of scope |
 
 Serial port map (`-serial` order), fixed now so it never changes:
 `serial_hd(0)` UART10 (debug header), `serial_hd(1)` UARTA (Bluetooth

@@ -59,11 +59,11 @@ The stock Raspberry Pi OS kernel mounts its root file system from an SD
 card on either device tree, or from an NVMe drive on PCIe1.
 ---
  hw/arm/Kconfig     | 9 +++++++++
- hw/arm/meson.build | 1 +
- 2 files changed, 10 insertions(+)
+ hw/arm/meson.build | 4 ++++
+ 2 files changed, 13 insertions(+)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 299b935d..b3ea696a 100644
+index 299b935..b3ea696 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -371,6 +371,15 @@ config RASPI
@@ -83,14 +83,17 @@ index 299b935d..b3ea696a 100644
      bool
      select ARM_GIC
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 413e115b..3f066a03 100644
+index 413e115..5bc773d 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -32,6 +32,7 @@ arm_common_ss.add(when: 'CONFIG_RASPI', if_true: files(
+@@ -32,6 +32,10 @@ arm_common_ss.add(when: 'CONFIG_RASPI', if_true: files(
    'raspi4b.c'
  ))
  arm_common_ss.add(when: 'CONFIG_BCM2712', if_true: files('bcm2712.c'))
-+arm_common_ss.add(when: 'CONFIG_RASPI5', if_true: files('raspi5b.c'))
++arm_common_ss.add(when: 'CONFIG_RASPI5', if_true: files(
++  'raspi5b.c',
++  'raspi5b_speed.c'
++))
  arm_common_ss.add(when: 'CONFIG_STM32F100_SOC', if_true: files('stm32f100_soc.c'))
  arm_common_ss.add(when: 'CONFIG_STM32F205_SOC', if_true: files('stm32f205_soc.c'))
  arm_common_ss.add(when: 'CONFIG_STM32F405_SOC', if_true: files('stm32f405_soc.c'))

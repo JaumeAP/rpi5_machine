@@ -32,6 +32,7 @@
 #include "qapi/visitor.h"
 #include "hw/arm/bcm2712.h"
 #include "hw/arm/boot.h"
+#include "hw/arm/raspi5b_speed.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
@@ -49,6 +50,7 @@
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/device_tree.h"
+#include "system/hvf.h"
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
@@ -82,6 +84,7 @@ struct Raspi5bMachineState {
     bool secure;
     BCM2712Stepping stepping;
     bool builtin_dtb;
+    bool host_speed;
     bool pcie2_preinit;
     /*
      * The firmware's boot count: boots since power-on, in 8 bits, which it
@@ -1630,6 +1633,9 @@ static void raspi5b_machine_init(MachineState *machine)
     }
     qemu_register_reset_nosnapshotload(raspi5b_bootloader, s);
     vmstate_register(NULL, 0, &vmstate_raspi5b, s);
+    if (hvf_enabled() && !s->host_speed) {
+        raspi5b_speed_start();
+    }
 }
 
 static char *raspi5b_get_stepping(Object *obj, Error **errp)
@@ -1646,6 +1652,20 @@ static void raspi5b_set_stepping(Object *obj, const char *value, Error **errp)
         }
     }
     error_setg(errp, "soc-stepping must be c1 or d0, not '%s'", value);
+}
+
+static char *raspi5b_get_cpu_speed(Object *obj, Error **errp)
+{
+    return g_strdup(RASPI5B_MACHINE(obj)->host_speed ? "host" : "pi5");
+}
+
+static void raspi5b_set_cpu_speed(Object *obj, const char *value, Error **errp)
+{
+    if (strcmp(value, "pi5") && strcmp(value, "host")) {
+        error_setg(errp, "cpu-speed must be pi5 or host, not '%s'", value);
+        return;
+    }
+    RASPI5B_MACHINE(obj)->host_speed = !strcmp(value, "host");
 }
 
 static bool raspi5b_get_secure(Object *obj, Error **errp)
@@ -1899,6 +1919,13 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
         "Image given with -kernel starts at EL2 either way; EL3 "
         "needs -bios or an ELF -kernel. Not available with hvf, which "
         "starts the guest at EL1");
+
+    object_class_property_add_str(oc, "cpu-speed", raspi5b_get_cpu_speed,
+                                  raspi5b_set_cpu_speed);
+    object_class_property_set_description(oc, "cpu-speed",
+        "With hvf, the speed of the guest's cores: pi5 (the default) times "
+        "the host's at start-up and holds them to about a Raspberry Pi 5's, "
+        "host lets them run at full speed. TCG always runs as fast as it can");
 
     object_class_property_add_str(oc, "soc-stepping", raspi5b_get_stepping,
                                   raspi5b_set_stepping);

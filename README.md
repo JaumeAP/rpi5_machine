@@ -82,6 +82,7 @@ rpi-utils/     the Raspberry Pi utilities, pinned as a git submodule, for
 overlay/       new files, laid out exactly as in the QEMU tree
   hw/arm/bcm2712.c              BCM2712 SoC
   hw/arm/raspi5b.c              Raspberry Pi 5 Model B board
+  hw/arm/raspi5b_speed.c        holds a Mac's cores to a Pi 5's speed (hvf)
   include/hw/arm/bcm2712.h
   tests/functional/aarch64/test_raspi5b.py
   tests/qtest/bcm2711-emmc2-test.c
@@ -178,8 +179,47 @@ the armstub where they are; TF-A then provides PSCI and enters the kernel
 at EL2. Full details, including device-tree handling, are in [the machine
 documentation](overlay/docs/system/arm/raspi5b.rst).
 
-On an Apple silicon Mac, `-accel hvf` runs an OS on the Mac's own cores, much
-faster, at EL1 and with the Mac's CPU in place of the Cortex-A76.
+### Emulated or virtualized: where each one runs
+
+The devices are the same models either way; what changes is what runs the
+guest's instructions.
+
+| Host | Emulated (TCG, the default) | Virtualized |
+| --- | --- | --- |
+| Linux, x86 or Arm, a cloud machine or container included | yes; what CI runs | no: KVM is not supported |
+| Apple silicon Mac | yes | yes, with `-accel hvf` |
+| Intel Mac | not tried | no: its cores do not run Arm code |
+
+**Emulated**, QEMU translates every instruction. It is slower, but it is the
+reference: the Cortex-A76, EL2 and EL3, `secure=on` and record/replay are
+there, and the tests run on it. Use it for firmware, hypervisors, microkernels
+such as seLe4n, and automatic tests.
+
+**Virtualized**, the Mac's own cores run the guest. Use it to work in an
+operating system such as Raspberry Pi OS:
+
+```
+$ build/qemu-system-aarch64 -M raspi5b -accel hvf ...
+$ build/qemu-system-aarch64 -M raspi5b,cpu-speed=host -accel hvf ...
+$ scripts/rpi5-boot raspios-lite.img -- -m 4G -accel hvf
+```
+
+The first command times the Mac at start-up and holds its cores to about a
+Pi 5's speed; the second lets them run at full speed; the third boots an SD
+card image (see below) at a Pi 5's speed. In all of them the guest
+starts at EL1, without EL2 or EL3, and sees the Mac's CPU in place of the
+Cortex-A76. The speed is matched to one published 7-Zip result with one
+thread: on an Apple M5 Max, four runs averaged within 1% of it (each within
+5%), but four threads together ran about 23% faster than the published
+figure, floating point about 24% faster, and copying memory about 11 times
+faster. Do not use it to predict
+how long a program takes on a Pi 5.
+
+**KVM**, Linux's counterpart of hvf, would need an Arm host that offers
+`/dev/kvm`: an x86 server cannot run Arm code with it, and cloud virtual
+machines and containers often do not offer it. The machine would also need
+work: starting the guest at EL1 as with hvf, a GICv2 on hosts that only
+have a GICv3, and the speed measurement, which is written for macOS.
 
 ### Booting an SD card image
 

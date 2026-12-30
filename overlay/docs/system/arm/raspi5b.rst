@@ -212,8 +212,17 @@ does not:
   the virtual timer raises interrupts;
 * record/replay needs TCG.
 
-Raspberry Pi OS boots this way. Nothing about its speed resembles a Raspberry
-Pi 5's.
+Raspberry Pi OS boots this way.
+
+At start-up the machine times a fixed load on the host, prints how many times
+as fast as a Raspberry Pi 5's its cores are, and holds the guest's cores to
+about a Pi 5's speed from then on, following the host's clock as it changes.
+``-machine cpu-speed=host`` turns this off and lets the guest run at full
+speed. The reference is one published 7-Zip result with one thread, not a
+measurement on a board, so it is the speed of general integer code that is
+close; floating point, memory bandwidth and the devices keep other speeds
+than a Pi 5's, and code is stopped for milliseconds at a time. While the
+guest computes, the host's cores are busy all the time.
 
 BCM2712 steppings
 -----------------
