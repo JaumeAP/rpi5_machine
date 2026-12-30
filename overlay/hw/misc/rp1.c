@@ -152,8 +152,8 @@ static const struct {
      * Under the models, whose DWC3 has no device-mode registers: Linux
      * resets that side in DCTL, and waits for the bit to read as 0
      */
-    { "rp1.usbhost0",          0x200000, 1 * MiB },
-    { "rp1.usbhost1",          0x300000, 1 * MiB },
+    { "rp1.usbhost0",          RP1_USB_BASE(0), 1 * MiB },
+    { "rp1.usbhost1",          RP1_USB_BASE(1), 1 * MiB },
 };
 
 const RP1SPIInfo rp1_spi_info[RP1_NUM_SPI] = {
@@ -452,6 +452,12 @@ static void rp1_map(RP1State *s, SysBusDevice *sbd, int n, hwaddr base)
                                 sysbus_mmio_get_region(sbd, n));
 }
 
+/* Realize a peripheral of the RP1's bus, which resets with the RP1 */
+static bool rp1_realize_child(RP1State *s, SysBusDevice *sbd, Error **errp)
+{
+    return qdev_realize(DEVICE(sbd), &s->bus, errp);
+}
+
 /*
  * Connect the requests of @dev to interfaces @rx, which moves what it
  * receives, and @rx + 1, which gives it what to transmit
@@ -478,13 +484,13 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     SysBusDevice *sbd;
 
     sbd = SYS_BUS_DEVICE(&s->clocks);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_CLOCKS_BASE);
 
     sbd = SYS_BUS_DEVICE(&s->gpio);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_IO_BANK_BASE);
@@ -497,7 +503,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     sbd = SYS_BUS_DEVICE(&s->pio);
     object_property_set_link(OBJECT(sbd), "gpio", OBJECT(&s->gpio),
                              &error_abort);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_PIO_BASE);
@@ -512,7 +518,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
                              &error_abort);
     object_property_set_link(OBJECT(sbd), "sram", OBJECT(&s->sram),
                              &error_abort);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_SYSCFG_BASE);
@@ -521,7 +527,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         sbd = SYS_BUS_DEVICE(&s->uart[i]);
         qdev_prop_set_bit(DEVICE(sbd), "r1p5", true);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_UART_BASE(i));
@@ -537,7 +543,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         qdev_prop_set_uint32(DEVICE(sbd), "component-version",
                              RP1_I2C_VERSION);
         qdev_prop_set_bit(DEVICE(sbd), "high-speed", false);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_I2C_BASE(i));
@@ -556,7 +562,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         qdev_prop_set_uint8(DEVICE(sbd), "num-cs", rp1_spi_info[i].num_cs);
         qdev_prop_set_uint32(DEVICE(sbd), "component-version",
                              RP1_SPI_VERSION);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, rp1_spi_info[i].base);
@@ -580,7 +586,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     }
 
     sbd = SYS_BUS_DEVICE(&s->adc);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_ADC_BASE);
@@ -588,7 +594,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
 
     for (int i = 0; i < RP1_NUM_PWM; i++) {
         sbd = SYS_BUS_DEVICE(&s->pwm[i]);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_PWM_BASE(i));
@@ -603,7 +609,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         qdev_prop_set_string(DEVICE(sbd), "bus-name", name);
         object_property_set_link(OBJECT(&s->sdio[i].sdhci), "dma",
                                  OBJECT(&s->dma), &error_abort);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_SDIO_BASE(i));
@@ -622,7 +628,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     qdev_prop_set_uint32(DEVICE(sbd), "tsu-hz", RP1_GEM_TSU_HZ);
     object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dma),
                              &error_abort);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_ETH_BASE);
@@ -638,7 +644,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         qdev_prop_set_uint32(xhci, "p3", RP1_USB3_PORTS);
         object_property_set_link(OBJECT(xhci), "dma", OBJECT(&s->dma),
                                  &error_abort);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_USB_BASE(i));
@@ -652,7 +658,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     qdev_prop_set_uint32(DEVICE(sbd), "component-version", RP1_DMAC_VERSION);
     object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dmac_bus),
                              &error_abort);
-    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+    if (!rp1_realize_child(s, sbd, errp)) {
         return false;
     }
     rp1_map(s, sbd, 0, RP1_DMA_BASE);
@@ -664,7 +670,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         qdev_prop_set_bit(DEVICE(sbd), "producer", i == 0);
         qdev_prop_set_uint8(DEVICE(sbd), "channels", i == 2 ? 2 : 4);
         qdev_connect_clock_in(DEVICE(sbd), "i2sclk", s->clocks.clk_i2s);
-        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        if (!rp1_realize_child(s, sbd, errp)) {
             return false;
         }
         rp1_map(s, sbd, 0, RP1_I2S_BASE(i));

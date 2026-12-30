@@ -173,6 +173,35 @@ class QemuTreeTest(unittest.TestCase):
         for name in names:
             self.assertFalse(os.path.lexists(os.path.join(self.qemu, name)))
 
+    def test_status_leaves_qemu_alone_after_a_move(self):
+        saved, text = self.apply_old()
+        with open(saved, 'w') as f:
+            f.write(text.replace('+old', '+new'))
+        self.tree('status')
+        self.assertEqual(self.read(), lines('one', 'old', 'three'))
+        self.tree('apply')
+        self.assertEqual(self.read(), lines('one', 'new', 'three'))
+
+    def test_absorbed_patch_is_kept_when_still_listed(self):
+        self.patch(lines('one', 'old', 'three'))
+        self.tree('apply')
+        self.commit('upstream takes the change')
+        self.tree('unapply')
+        self.assertEqual(self.read(), lines('one', 'old', 'three'))
+
+    def test_removed_new_file_patch_is_reverted(self):
+        self.write('qemu/n', 'hello\n')
+        self.git('add', '-N', 'n')
+        self.write('patches/0001-n.patch', self.git('diff', '--', 'n'))
+        self.git('reset', '-q', 'n')
+        os.remove(os.path.join(self.qemu, 'n'))
+        self.tree('apply')
+        self.assertTrue(os.path.exists(os.path.join(self.qemu, 'n')))
+        self.move()
+        os.remove(os.path.join(self.root, 'patches', '0001-n.patch'))
+        self.tree('unapply')
+        self.assertFalse(os.path.exists(os.path.join(self.qemu, 'n')))
+
 
 if __name__ == '__main__':
     unittest.main()
