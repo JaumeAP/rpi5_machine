@@ -693,6 +693,17 @@ class MachineTest(unittest.TestCase):
         (self.pi.path / "stay").unlink()        # it goes off by itself
         self.assertTrue(lab.wait_off(self.pi, 30))
 
+    def test_card_speed(self):
+        """Held where the guest's time is the host's, and only there"""
+        for argv, speed in (((), "host"), (("--mode", "fast"), "pi5")):
+            with mock.patch.object(lab, "accelerator", return_value="kvm"):
+                self.assertEqual(self.start("--no-wait", *argv)[0], 0)
+            log = (self.pi.path / "console.log").read_text()
+            self.assertIn(f"--sd-speed {speed} ",
+                          log.rsplit("\n--- ", 1)[1])
+            self.wait_for_qemu()
+            lab.kill(self.pi)
+
     def test_does_not_answer(self):
         """A machine that does not come up is not left on"""
         with mock.patch.object(lab.Pi, "ssh", side_effect=AssertionError):
