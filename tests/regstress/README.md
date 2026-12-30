@@ -9,17 +9,29 @@ It compares the model with documents, not with a Raspberry Pi 5.
 
 ## Results
 
-902 registers, 1869980 writes, 298 registers differ.
+902 registers, 1869980 writes, 200 registers differ.
 
 | Block (source) | Registers | Differ | Why |
 | --- | --- | --- | --- |
 | `PADS_BANK0`, `TICKS`, `DMA_TICK`, `PCIE_CFG`, `ETH_CFG` (RP1) | 176 | 0 | |
 | `IO_BANK0` (RP1) | 66 | 28 | `GPIOn_STATUS` shows the pin's level after a reset: depends on the pin |
 | `PWM` (RP1) | 50 | 2 | `INTR` reads `0x14` after a reset: raw status, open |
-| `UART` (RP2040) | 132 | 42 | QEMU's `pl011` keeps reserved bits; `PERIPHID2` is `0x14`, r1p5 is `0x34`: open |
-| `I2C` (RP2040) | 273 | 133 | QEMU's `designware-i2c` has no slave, DMA or `COMP_PARAM_1`, keeps reserved bits; some differences are the IP's version: open |
-| `SSI` (RP2040) | 196 | 91 | partly the RP1's configuration (version, FIFO depth), partly unmodelled registers: open |
+| `UART` (RP2040) | 132 | 0 | |
+| `I2C` (RP2040) | 273 | 84 | see below |
+| `SSI` (RP2040) | 196 | 84 | see below |
 | `ADC` (RP2040) | 9 | 2 | open |
+
+What is left of I2C and SSI is not changed: the RP2040's value is not the
+RP1's, or nothing says what the RP1's is.
+
+| Difference | Why it stays |
+| --- | --- |
+| `IC_COMP_VERSION`, `SSI_VERSION_ID` | the RP1 datasheet's later versions |
+| `IC_RX_TL`, `IC_TX_TL`, `TXFTLR`, `RXFTLR`, `DMATDLR`, `DMARDLR`, `IC_DMA_TDLR`, `IC_DMA_RDLR`, `SER` | follow the RP1's FIFO depth and chip selects |
+| `IC_ENABLE` | `ABORT` is cleared by the hardware |
+| `CTRLR0`, `BAUDR`, `DR0` | `DFS` gives way to `DFS_32`, `BAUDR` is even, `DR0` is a FIFO |
+| `SR`, `IMR` | the reset values of the IP, which the RP2040's table shows as 0 |
+| `IC_*_SCL_?CNT`, `IC_FS_SPKLEN`, `IC_COMP_PARAM_1`, `SPI_CTRLR0` reset | chosen where the RP1 was synthesized: unverified, to measure |
 
 Not covered: registers no table describes (`SYS_RIO`, clocks, SDIO, USB,
 Ethernet MAC) and the BCM2712, which has no register datasheet; `make fuzz`

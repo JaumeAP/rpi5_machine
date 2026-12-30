@@ -498,6 +498,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
 
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         sbd = SYS_BUS_DEVICE(&s->uart[i]);
+        qdev_prop_set_bit(DEVICE(sbd), "r1p5", true);
         if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
             return false;
         }

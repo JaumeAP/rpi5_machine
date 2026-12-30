@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 04:07:25 +0000
+Subject: [PATCH] hw/i2c/designware_i2c: Store the registers that have no
+ function
+
+Reserved bits read 0; SAR, the DMA levels, ACK_GENERAL_CALL,
+SLV_DATA_NACK_ONLY and TX_CMD_BLOCK hold what is written.
+---
+ hw/i2c/designware_i2c.c | 57 ++++++++++++-----------------------------
+ 1 file changed, 16 insertions(+), 41 deletions(-)
+
+diff --git a/hw/i2c/designware_i2c.c b/hw/i2c/designware_i2c.c
+index 1e77489..b83cb7d 100644
+--- a/hw/i2c/designware_i2c.c
++++ b/hw/i2c/designware_i2c.c
+@@ -280,26 +280,6 @@ static uint64_t dw_ic_intr_stat_reg_post_read(RegisterInfo *reg, uint64_t value)
+     return s->regs[R_DW_IC_RAW_INTR_STAT] & s->regs[R_DW_IC_INTR_MASK];
+ }
+ 
+-static uint64_t dw_ic_unsupported_reg_post_read(RegisterInfo *reg, uint64_t value)
+-{
+-    DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+-
+-    qemu_log_mask(LOG_UNIMP, "%s: unsupported read - %s\n",
+-                  DEVICE(s)->canonical_path, reg->access->name);
+-
+-    return 0;
+-}
+-
+-static uint64_t dw_ic_unsupported_reg_pre_write(RegisterInfo *reg, uint64_t value)
+-{
+-    DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+-
+-    qemu_log_mask(LOG_UNIMP, "%s: unsupported write - %s\n",
+-                  DEVICE(s)->canonical_path, reg->access->name);
+-
+-    return 0;
+-}
+-
+ static uint64_t dw_ic_con_reg_pre_write(RegisterInfo *reg, uint64_t value)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+@@ -474,7 +454,8 @@ static void dw_ic_enable_reg_post_write(RegisterInfo *reg, uint64_t value)
+ {
+     DesignWareI2CState *s = DESIGNWARE_I2C(reg->opaque);
+ 
+-    s->regs[R_DW_IC_ENABLE] = value & R_DW_IC_ENABLE_ENABLE_MASK;
++    s->regs[R_DW_IC_ENABLE] = value & (R_DW_IC_ENABLE_ENABLE_MASK |
++                                        R_DW_IC_ENABLE_TX_CMD_BLOCK_MASK);
+ 
+     if (!(value & R_DW_IC_ENABLE_ENABLE_MASK)) {
+         dw_i2c_reset_to_idle(s);
+@@ -544,37 +525,35 @@ static uint64_t dw_ic_tx_tl_reg_pre_write(RegisterInfo *reg, uint64_t value)
+ static const RegisterAccessInfo designware_i2c_regs_info[] = {
+     {   .name  = "DW_IC_CON", .addr = A_DW_IC_CON,
+         .reset =       0x7d,
+-        .unimp = 0xfffffc00,
++        .ro    = 0xfffffc00,
+         .pre_write = dw_ic_con_reg_pre_write,
+     },{ .name  = "DW_IC_TAR", .addr = A_DW_IC_TAR,
+         .reset =     0x1055,
+         .unimp = 0xfffff000,
+     },{ .name  = "DW_IC_SAR", .addr = A_DW_IC_SAR,
+         .reset =       0x55,
+-        .unimp = 0xfffffc00,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .ro    = 0xfffffc00,
+     },{ .name  = "DW_IC_DATA_CMD", .addr = A_DW_IC_DATA_CMD,
+         .post_read = dw_ic_data_cmd_reg_post_read,
+         .post_write = dw_ic_data_cmd_reg_post_write,
+     },{ .name  = "DW_IC_SS_SCL_HCNT", .addr = A_DW_IC_SS_SCL_HCNT,
+         .reset =      0x190,
+-        .unimp = 0xffff0000,
++        .ro    = 0xffff0000,
+     },{ .name  = "DW_IC_SS_SCL_LCNT", .addr = A_DW_IC_SS_SCL_LCNT,
+         .reset =      0x1d6,
+-        .unimp = 0xffff0000,
++        .ro    = 0xffff0000,
+     },{ .name  = "DW_IC_FS_SCL_HCNT", .addr = A_DW_IC_FS_SCL_HCNT,
+         .reset =       0x3c,
+-        .unimp = 0xffff0000,
++        .ro    = 0xffff0000,
+     },{ .name  = "DW_IC_FS_SCL_LCNT", .addr = A_DW_IC_FS_SCL_LCNT,
+         .reset =       0x82,
+-        .unimp = 0xffff0000,
++        .ro    = 0xffff0000,
+     },{ .name  = "DW_IC_INTR_STAT", .addr = A_DW_IC_INTR_STAT,
+         .ro    = 0xffffffff,
+         .post_read = dw_ic_intr_stat_reg_post_read,
+     },{ .name  = "DW_IC_INTR_MASK", .addr = A_DW_IC_INTR_MASK,
+         .reset =      0x8ff,
+-        .unimp = 0xffff8000,
++        .ro    = 0xffffe000,
+         .post_write = dw_ic_intr_mask_reg_post_write,
+     },{ .name  = "DW_IC_RAW_INTR_STAT", .addr = A_DW_IC_RAW_INTR_STAT,
+         .ro    = 0xffffffff,
+@@ -630,27 +609,23 @@ static const RegisterAccessInfo designware_i2c_regs_info[] = {
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_SDA_HOLD", .addr = A_DW_IC_SDA_HOLD,
+         .reset =        0x1,
+-        .unimp = 0xff000000,
++        .ro    = 0xff000000,
+     },{ .name  = "DW_IC_TX_ABRT_SOURCE", .addr = A_DW_IC_TX_ABRT_SOURCE,
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_SLV_DATA_NACK_ONLY", .addr = A_DW_IC_SLV_DATA_NACK_ONLY,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .ro    = 0xfffffffe,
+     },{ .name  = "DW_IC_DMA_CR", .addr = A_DW_IC_DMA_CR,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .ro    = 0xfffffffc,
+     },{ .name  = "DW_IC_DMA_TDLR", .addr = A_DW_IC_DMA_TDLR,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .ro    = 0xffffffe0,
+     },{ .name  = "DW_IC_DMA_RDLR", .addr = A_DW_IC_DMA_RDLR,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .ro    = 0xffffffe0,
+     },{ .name  = "DW_IC_SDA_SETUP", .addr = A_DW_IC_SDA_SETUP,
+         .reset =       0x64,
+         .unimp = 0xffffff00,
+     },{ .name  = "DW_IC_ACK_GENERAL_CALL", .addr = A_DW_IC_ACK_GENERAL_CALL,
+-        .post_read = dw_ic_unsupported_reg_post_read,
+-        .pre_write = dw_ic_unsupported_reg_pre_write,
++        .reset =        0x1,
++        .ro    = 0xfffffffe,
+     },{ .name  = "DW_IC_ENABLE_STATUS", .addr = A_DW_IC_ENABLE_STATUS,
+         .ro    = 0xffffffff,
+     },{ .name  = "DW_IC_FS_SPKLEN", .addr = A_DW_IC_FS_SPKLEN,

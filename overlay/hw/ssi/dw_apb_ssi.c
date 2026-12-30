@@ -100,6 +100,11 @@ REG32(SSI_VERSION_ID,           0x5c)
 REG32(DR0,                      0x60)
 REG32(DR35,                     0xec)
 REG32(RX_SAMPLE_DLY,            0xf0)
+/* The dual and quad formats' registers: storage, the formats have no model */
+REG32(SPI_CTRLR0,               0xf4)
+#define SPI_CTRLR0_WMASK        0xff07fb3f
+REG32(TXD_DRIVE_EDGE,           0xf8)
+#define TXD_DRIVE_EDGE_WMASK    0xff
 
 #define DW_APB_SSI_SIZE         0x100
 
@@ -417,6 +422,12 @@ static uint64_t dw_apb_ssi_read(void *opaque, hwaddr offset, unsigned size)
     case A_RX_SAMPLE_DLY:
         value = s->rx_sample_dly;
         break;
+    case A_SPI_CTRLR0:
+        value = s->spi_ctrlr0;
+        break;
+    case A_TXD_DRIVE_EDGE:
+        value = s->txd_drive_edge;
+        break;
     default:
         qemu_log_mask(LOG_UNIMP, "%s: unmodelled register 0x%02" HWADDR_PRIx
                       "\n", __func__, offset);
@@ -523,6 +534,12 @@ static void dw_apb_ssi_write(void *opaque, hwaddr offset, uint64_t value,
     case A_RX_SAMPLE_DLY:
         s->rx_sample_dly = value & 0xff;
         break;
+    case A_SPI_CTRLR0:
+        s->spi_ctrlr0 = value & SPI_CTRLR0_WMASK;
+        break;
+    case A_TXD_DRIVE_EDGE:
+        s->txd_drive_edge = value & TXD_DRIVE_EDGE_WMASK;
+        break;
     case A_TXFLR:
     case A_RXFLR:
     case A_SR:
@@ -575,6 +592,8 @@ static void dw_apb_ssi_reset_enter(Object *obj, ResetType type)
     s->dmatdlr = 0;
     s->dmardlr = 0;
     s->rx_sample_dly = 0;
+    s->spi_ctrlr0 = 0;
+    s->txd_drive_edge = 0;
     s->enabled = false;
     s->transferring = false;
     s->control_sent = false;
@@ -636,8 +655,8 @@ static void dw_apb_ssi_finalize(Object *obj)
 
 static const VMStateDescription vmstate_dw_apb_ssi = {
     .name = TYPE_DW_APB_SSI,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_FIFO32(tx_fifo, DWAPBSSIState),
         VMSTATE_FIFO32(rx_fifo, DWAPBSSIState),
@@ -654,6 +673,8 @@ static const VMStateDescription vmstate_dw_apb_ssi = {
         VMSTATE_UINT32(dmatdlr, DWAPBSSIState),
         VMSTATE_UINT32(dmardlr, DWAPBSSIState),
         VMSTATE_UINT32(rx_sample_dly, DWAPBSSIState),
+        VMSTATE_UINT32(spi_ctrlr0, DWAPBSSIState),
+        VMSTATE_UINT32(txd_drive_edge, DWAPBSSIState),
         VMSTATE_BOOL(enabled, DWAPBSSIState),
         VMSTATE_BOOL(transferring, DWAPBSSIState),
         VMSTATE_BOOL(control_sent, DWAPBSSIState),
