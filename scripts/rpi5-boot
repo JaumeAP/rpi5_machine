@@ -1143,10 +1143,10 @@ def machine_serial(qemu_args):
             continue
         for item in value.split(","):
             if item.startswith("serial="):
-                try:
-                    serial = int(item[len("serial="):], 0)
-                except ValueError:
-                    pass
+                text = item[len("serial="):]
+                number, end = c_strtoul(text)
+                if text and end == len(text):
+                    serial = number
     return serial
 
 

@@ -329,7 +329,9 @@ cmd_unapply() {
 
 cmd_status() {
     check_tree
+    local moved=
     if head_moved; then
+        moved=1             # the records say nothing of this commit's files
         echo "qemu/ moved since the last 'apply', which will re-check every patch"
     fi
 
@@ -341,7 +343,11 @@ cmd_status() {
     local r
     while IFS= read -r p; do
         r="$APPLIED/$(basename "$p")"
-        if [ -f "$r" ] && cmp -s "$r" "$p" && has_local_edits "$p"; then
+        if [ -n "$moved" ] && is_applied "$p"; then
+            info applied "$(basename "$p")"
+        elif [ -n "$moved" ] && { [ ! -f "$r" ] || cmp -s "$r" "$p"; }; then
+            info pending "$(basename "$p")"
+        elif [ -f "$r" ] && cmp -s "$r" "$p" && has_local_edits "$p"; then
             info applied "$(basename "$p") (with local edits)"
         elif [ -f "$r" ] && cmp -s "$r" "$p"; then
             info applied "$(basename "$p")"

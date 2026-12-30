@@ -224,14 +224,15 @@ At start-up the machine times a fixed load on the host, prints how many times
 as fast as a Raspberry Pi 5's its cores are, and holds the guest's cores to
 about a Pi 5's speed from then on, following the host's clock as it changes.
 ``-machine cpu-speed=host`` turns this off and lets the guest run at full
-speed, and ``-machine cpu-speed-ratio=N`` says how many times as fast the
-host's cores are instead of timing them; a running machine reads there the
-ratio in use. ``-trace raspi5b_speed_wait`` shows each wait. The reference is
-one published 7-Zip result with one thread, not a
-measurement on a board, so it is the speed of general integer code that is
-close; several cores together, floating point, memory bandwidth and the
-devices are faster than a Pi 5's or have speeds of their own, and code is stopped for milliseconds at a time. While the
-guest computes, the host's cores are busy all the time.
+speed, and ``-machine cpu-speed-ratio=N``, from 1 to 5, says how many times
+as fast the host's cores are instead of timing them; a running machine reads
+there the ratio in use. ``-trace raspi5b_speed_wait`` shows each wait. The
+reference is one published 7-Zip result with one thread, not a measurement on
+a board, so it is the speed of general integer code that is close; several
+cores together, floating point, memory bandwidth and the devices are faster
+than a Pi 5's or have speeds of their own, and code is stopped for
+milliseconds at a time. While the guest computes, the host's cores are busy
+all the time.
 
 BCM2712 steppings
 -----------------
@@ -349,9 +350,10 @@ lets go of it, as a switch wired to the header would::
     "high"
 
 Only the registers for software-driven GPIO (``gpio`` or ``a5`` in
-``pinctrl``) and the SPI controllers' chip selects reach the pins. A UART's data goes to its serial port and
-not to its pins, whatever function they have. The board's power LED is on
-GPIO 44 and, as the ACT LED, shows its changes as trace events.
+``pinctrl``) and the SPI controllers' chip selects reach the pins. A UART's
+data goes to its serial port and not to its pins, whatever function they
+have. The board's power LED is on GPIO 44 and, as the ACT LED, shows its
+changes as trace events.
 
 RP1 I2C
 -------

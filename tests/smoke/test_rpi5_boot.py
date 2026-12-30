@@ -977,6 +977,9 @@ class ConfigTest(unittest.TestCase):
                 (["-m", "serial=1"], rb.MACHINE_SERIAL),
                 (["-M", "raspi5b,serial=0x1122334455"], 0x1122334455),
                 (["-machine", "serial=7", "-M", "serial=8"], 8),
+                (["-M", "serial=010"], 8),
+                (["-M", "serial="], rb.MACHINE_SERIAL),
+                (["-M", "serial=1x"], rb.MACHINE_SERIAL),
                 (["-M", "serial=x"], rb.MACHINE_SERIAL)):
             with self.subTest(options=options):
                 self.assertEqual(rb.machine_serial(options), serial)
@@ -996,6 +999,10 @@ class ConfigTest(unittest.TestCase):
                 define = re.search(rf"#define {name}\s+(\w+)", board)
                 self.assertEqual(int(define[1].removesuffix("ULL"), 0),
                                  value)
+        header = (ROOT / "overlay/include/hw/misc/bcm2712_property.h")
+        self.assertRegex(header.read_text(),
+                         r"#define BCM2712_REBOOT_FLAG_TRYBOOT\s+"
+                         rf"\({rb.TRYBOOT_FLAG}u << 0\)\s")
 
     def test_boot_filters(self):
         """The reset that starts the boot sets what [tryboot], boot_count

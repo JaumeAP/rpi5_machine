@@ -98,7 +98,7 @@ static void rp1_fdt_ethernet(void *fdt, const char *pcie, uint32_t clocks)
     qemu_fdt_setprop_cells(fdt, path, "assigned-clocks",
                            clocks, RP1_CLK_ETH_TSU, clocks, RP1_CLK_ETH);
     qemu_fdt_setprop_cells(fdt, path, "assigned-clock-rates",
-                           50000000, 125000000);
+                           RP1_GEM_TSU_HZ, 125000000);
     qemu_fdt_setprop(fdt, path, "local-mac-address", mac, sizeof(mac));
     qemu_fdt_setprop_cell(fdt, path, "#address-cells", 1);
     qemu_fdt_setprop_cell(fdt, path, "#size-cells", 0);
@@ -272,6 +272,7 @@ void rp1_fdt_populate(void *fdt, const char *pcie)
     for (int i = ARRAY_SIZE(spi) - 1; i >= 0; i--) {
         const RP1SPIInfo *info = &rp1_spi_info[spi[i]];
 
+        assert(info->num_cs);
         rp1_fdt_spi(fdt, pcie, clocks, info->base, info->irq, info->num_cs);
     }
     for (int i = RP1_NUM_UARTS - 1; i >= 0; i--) {

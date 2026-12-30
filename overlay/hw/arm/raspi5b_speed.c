@@ -40,11 +40,12 @@
 /*
  * The load's speed on a Pi 5 core at 2.4 GHz, in MB/s. Unverified (PLAN.md
  * P40): derived on an Apple M5 Max from a published 7-Zip 16.02 result of a
- * Pi 5 (3305 MIPS with one thread), the guest's own there without a limit
- * (8914, the median of three) and the load's speed there (30.1 MB/s). It
- * holds for this very load, speed_fill() and speed_load() at -O1 or above:
- * after a change to them, take the last two again on one Mac, the guest's
- * with cpu-speed=host and the load's from the start-up message.
+ * Pi 5 (3305 MIPS with one thread; results/8-NK.txt of
+ * https://github.com/ThomasKaiser/sbc-bench), the guest's own there without
+ * a limit (8914, the median of three) and the load's speed there (30.1
+ * MB/s). It holds for this very load, speed_fill() and speed_load() at -O1
+ * or above: after a change to them, take the last two again on one Mac, the
+ * guest's with cpu-speed=host and the load's from the start-up message.
  */
 #define SPEED_PI5           (30.1 * 3305 / 8914)
 
@@ -57,7 +58,10 @@
 #define SPEED_CREDIT_NS     (2 * SCALE_MS)
 /* The most it can be ahead, so that no bad reading stops it for long */
 #define SPEED_AHEAD_MAX_NS  (50 * SCALE_MS)
-/* The longest wait, so that a vCPU always answers QEMU soon */
+/*
+ * The longest wait, so that a vCPU always answers QEMU soon. With a tick
+ * between two waits, the cores are held to a sixth of their speed at most.
+ */
 #define SPEED_WAIT_MAX_NS   (5 * SCALE_MS)
 
 typedef struct SpeedLimiter SpeedLimiter;
@@ -70,7 +74,7 @@ typedef struct SpeedCPU {
     int64_t ahead_ns;   /* how far ahead of a Pi 5 it was then */
     /* Written by the vCPU's thread, before it clears waiting */
     int64_t waited_ns;  /* the CPU time that the last wait used */
-    double core;        /* its core's speed over the one the load ran on, mean */
+    double core;        /* its core's mean speed over the load's core's */
     bool waiting;       /* a wait is queued or under way */
 } SpeedCPU;
 

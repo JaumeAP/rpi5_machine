@@ -96,8 +96,6 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_GEM_REVISION        0x00070109
 #define RP1_GEM_PHY_ADDR        1
 #define RP1_GEM_PHY_ID          0x600d84a2
-/* RP1_CLK_ETH_TSU in the Raspberry Pi's device tree */
-#define RP1_GEM_TSU_HZ          (50 * 1000 * 1000)
 
 /* The I2C controllers, DW_apb_i2c v2.02: datasheet, section 3.5.1 */
 #define RP1_I2C_VERSION         0x3230322a      /* "202*" */

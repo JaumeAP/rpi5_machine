@@ -87,8 +87,9 @@ flowchart TB
     rp1 -- DMA and MSI-X through PCIe2 inbound windows --> soc
 ```
 
-**Board** (`overlay/hw/arm/raspi5b.c`; its device tree in `raspi5b_fdt.c`). Creates the SoC and RP1 as siblings
-under the machine (`raspi5b_machine_init`). Owns RAM, boot loading, the
+**Board** (`overlay/hw/arm/raspi5b.c`; its device tree in `raspi5b_fdt.c`).
+Creates the SoC and RP1 as siblings under the machine
+(`raspi5b_machine_init`). Owns RAM, boot loading, the
 machine options, the board revision and the device-tree changes. It reaches
 into SoC state directly: it writes the MAC address into
 `soc.property`, reads and writes `soc.pm.rsts` and
@@ -121,7 +122,7 @@ its device-tree nodes.
 | Models | Origin |
 | --- | --- |
 | `brcmstb_{l2_intc,gpio,pinctrl,i2c,reset,pcie}`, `bcm2712_{mip,sdhci,property}`, `bcm2711_{rng200,avs_monitor,emmc2}` | new, in `overlay/` |
-| `rp1*`, `dw_apb_ssi` | new, in `overlay/` |
+| `rp1*`, `dw_apb_ssi`, `cadence_gem_tsu` | new, in `overlay/` |
 | PL011, 16550, GIC, SDHCI, GEM, DWC3, DesignWare I2C, BCM283x systimer/PM/mbox/FB/OTP | QEMU's, some patched |
 
 `bcm2712-property` is a subclass of QEMU's `bcm2835-property`. The hook

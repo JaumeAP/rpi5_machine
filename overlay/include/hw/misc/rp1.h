@@ -90,6 +90,9 @@ enum {
 };
 #define RP1_INT_UART(n)         ((n) ? RP1_INT_UART1 + (n) - 1 : RP1_INT_UART0)
 
+/* RP1_CLK_ETH_TSU's rate in the Raspberry Pi's device tree */
+#define RP1_GEM_TSU_HZ          (50 * 1000 * 1000)
+
 /* The SPI controllers; the slaves, without a model, have no chip selects */
 typedef struct RP1SPIInfo {
     uint32_t base;

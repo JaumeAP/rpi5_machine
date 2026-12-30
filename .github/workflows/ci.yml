@@ -110,7 +110,7 @@ jobs:
   # The code only a Mac compiles: the speed limiter for the hvf accelerator.
   # Its tests skip themselves on a runner without Hypervisor.framework.
   macos:
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

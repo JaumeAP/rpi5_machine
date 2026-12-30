@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# The machine on a Mac's own cores (-accel hvf). CI has no Mac, so this runs
-# by hand on one with Apple silicon, as part of 'make check-smoke'.
+# The machine on a Mac's own cores (-accel hvf). CI's macOS runner may lack
+# Hypervisor.framework, so run it by hand too, on a Mac with Apple silicon:
+# 'make check-smoke' has it.
 
 import os
 import platform
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -33,6 +35,13 @@ GUEST = (
     0x14000000,     # b     .
 )
 
+# 2^30 turns of a loop first: a quarter of a second or so at full speed
+COUNT = (
+    0xd2a80002,     # movz  x2, #0x4000, lsl #16
+    0xf1000442,     # subs  x2, x2, #1
+    0x54ffffe1,     # b.ne  . - 4
+)
+
 
 def hvf_supported():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
@@ -46,10 +55,10 @@ def hvf_supported():
 @unittest.skipUnless(hvf_supported(), "needs an Apple silicon Mac")
 class HvfTest(unittest.TestCase):
 
-    def boot(self, machine="raspi5b", *args):
+    def boot(self, machine="raspi5b", *args, code=GUEST):
         """Run the guest and return (exit status, UART output, messages)."""
         with tempfile.NamedTemporaryFile(suffix=".bin") as guest:
-            guest.write(struct.pack(f"<{len(GUEST)}I", *GUEST))
+            guest.write(struct.pack(f"<{len(code)}I", *code))
             guest.flush()
             result = subprocess.run(
                 [str(QEMU), "-M", machine, "-accel", "hvf", "-display",
@@ -64,7 +73,20 @@ class HvfTest(unittest.TestCase):
     def test_held_to_a_pi5s_speed(self):
         status, out, err = self.boot()
         self.assertEqual((status, out), (0, "1"), err)
-        self.assertIn("a Raspberry Pi 5's", err)
+        self.assertIn("holding them to its speed", err)
+
+    def test_ratio_slows_the_cores(self):
+        """Held to a fifth of the host's speed, a loop takes several times
+        as long, though both runs count the time QEMU takes to start"""
+        took = {}
+        for option in ("cpu-speed=host", "cpu-speed-ratio=5"):
+            start = time.monotonic()
+            status, out, err = self.boot(f"raspi5b,{option}",
+                                         code=COUNT + GUEST)
+            took[option] = time.monotonic() - start
+            self.assertEqual((status, out), (0, "1"), err)
+        self.assertGreater(took["cpu-speed-ratio=5"],
+                           2 * took["cpu-speed=host"], took)
 
     def test_host_speed(self):
         status, out, err = self.boot("raspi5b,cpu-speed=host")
@@ -83,6 +105,21 @@ class HvfTest(unittest.TestCase):
         status, _, err = self.boot("raspi5b,secure=on")
         self.assertNotEqual(status, 0)
         self.assertIn("cannot run a guest at EL3", err)
+
+
+@unittest.skipUnless(QEMU.exists(), "build QEMU first (make build)")
+class RatioTest(unittest.TestCase):
+
+    def test_range(self):
+        """Checked whatever the accelerator and the host"""
+        for value in ("0.5", "5.5", "-1"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [str(QEMU), "-M", f"raspi5b,cpu-speed-ratio={value}",
+                     "-display", "none", "-S"], stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=TIMEOUT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be from 1 to 5", result.stderr)
 
 
 if __name__ == "__main__":

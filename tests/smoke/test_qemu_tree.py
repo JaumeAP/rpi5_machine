@@ -122,6 +122,12 @@ class QemuTreeTest(unittest.TestCase):
         self.tree('unapply')
         self.assertEqual(self.read(), lines())
 
+    def test_status_after_a_move_looks_at_the_files(self):
+        self.apply_old()
+        self.assertRegex(self.tree('status'), r'applied +0001-f\.patch\n')
+        self.git('checkout', '--', 'f')
+        self.assertRegex(self.tree('status'), r'pending +0001-f\.patch\n')
+
     def test_overlay_is_linked(self):
         os.makedirs(os.path.join(self.root, 'overlay', 'hw', 'arm'))
         names = ('top.c', 'hw/arm/nested.c')

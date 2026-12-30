@@ -95,6 +95,7 @@ struct Raspi5bMachineState {
  * room to spare for a busy guest.
  */
 #define RASPI5B_PWR_BUTTON_DEBOUNCE_MS  50
+#define RASPI5B_PWR_BUTTON_PRESS_MS     200
 
 /*
  * "New-style" board revision code, see

@@ -43,7 +43,6 @@
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
-#include "system/device_tree.h"
 #include "system/hvf.h"
 #include "system/reset.h"
 #include "system/runstate.h"
@@ -59,8 +58,6 @@
 #define RASPI5B_RP1_GPIO_PWR_LED        44
 /* RP1's UART0, on GPIO 14 and 15 of the header; the others follow */
 #define RASPI5B_RP1_UART_SERIAL         2
-
-#define RASPI5B_PWR_BUTTON_PRESS_MS     200
 
 /* A monitor's EDID answers at this address on its HDMI port's DDC bus */
 #define RASPI5B_DDC_EDID_ADDR           0x50
@@ -540,9 +537,9 @@ static void raspi5b_boot_armstub(Raspi5bMachineState *s,
  * Without -bios or secure=on, the firmware's own armstub: the kernel,
  * initrd and device tree go where the firmware puts them, as with -bios,
  * and the first core starts at address 0 in EL2 (EL1 with hvf), the level
- * BL31 enters the OS at, in a stub that passes the device tree in x0, as BL31 does,
- * and branches to the kernel. QEMU's PSCI over SMC stands in for BL31's:
- * the other cores wait, powered off, for CPU_ON.
+ * BL31 enters the OS at, in a stub that passes the device tree in x0, as
+ * BL31 does, and branches to the kernel. QEMU's PSCI over SMC stands in for
+ * BL31's: the other cores wait, powered off, for CPU_ON.
  */
 static void raspi5b_boot_builtin_armstub(Raspi5bMachineState *s,
                                          MachineState *machine)
@@ -686,6 +683,10 @@ static void raspi5b_machine_init(MachineState *machine)
         error_report("Raspberry Pi 5 boards have 1, 2, 4, 8 or 16 GiB of RAM");
         exit(EXIT_FAILURE);
     }
+    if (hvf_enabled() && s->secure) {
+        error_report("the hvf accelerator cannot run a guest at EL3");
+        exit(EXIT_FAILURE);
+    }
     if (machine->firmware && !s->secure) {
         error_report("-bios loads firmware that runs at EL3; "
                      "use -M raspi5b,secure=on");
@@ -771,9 +772,8 @@ static void raspi5b_machine_init(MachineState *machine)
     }
     qemu_register_reset_nosnapshotload(raspi5b_bootloader, s);
     vmstate_register(NULL, 0, &vmstate_raspi5b, s);
-    if (hvf_enabled() && !s->host_speed) {
-        s->speed_ratio = raspi5b_speed_start(s->speed_ratio);
-    }
+    s->speed_ratio = hvf_enabled() && !s->host_speed ?
+                     raspi5b_speed_start(s->speed_ratio) : 0;
 }
 
 static char *raspi5b_get_stepping(Object *obj, Error **errp)
@@ -838,8 +838,9 @@ static void raspi5b_set_speed_ratio(Object *obj, Visitor *v, const char *name,
         !visit_type_number(v, name, &value, errp)) {
         return;
     }
-    if (!(value >= 1 && value <= 100)) {
-        error_setg(errp, "%s must be from 1 to 100", name);
+    /* The waits of raspi5b_speed.c, 5 ms of every 6 or so, hold no more */
+    if (!(value >= 1 && value <= 5)) {
+        error_setg(errp, "%s must be from 1 to 5", name);
         return;
     }
     RASPI5B_MACHINE(obj)->speed_ratio = value;
@@ -1046,7 +1047,12 @@ static int raspi5b_get_physical_address_range(MachineState *ms,
     return default_ipa_size >= needed ? default_ipa_size : max_ipa_size;
 }
 
-/* With hvf the guest runs on the host's own cores, whatever they are */
+/*
+ * Hypervisor.framework runs the host's own cores, without EL3, and with
+ * their counter's frequency in place of 54 MHz. They have no EL2 either: the
+ * framework does not report the moves between EL2 and EL1 that a GICv2
+ * outside the kernel has to follow, so the guest starts in EL1.
+ */
 static const char *raspi5b_get_default_cpu_type(const MachineState *ms)
 {
     return hvf_enabled() ? ARM_CPU_TYPE_NAME("host")
@@ -1106,7 +1112,7 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
                               raspi5b_set_speed_ratio, NULL, NULL);
     object_class_property_set_description(oc, "cpu-speed-ratio",
         "With hvf and cpu-speed=pi5, how many times as fast as a Raspberry "
-        "Pi 5's the host's cores are, from 1 to 100, instead of timing them; "
+        "Pi 5's the host's cores are, from 1 to 5, instead of timing them; "
         "a running machine reads the one in use, 0 if it holds none");
 
     object_class_property_add_str(oc, "soc-stepping", raspi5b_get_stepping,
