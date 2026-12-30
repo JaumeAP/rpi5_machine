@@ -85,10 +85,10 @@ TRYBOOT_FLAG = 0x1
 RSTS_PARTITION_BITS = 6
 # What the SD card does on a Pi 5, which QEMU holds the image to: Raspberry
 # Pi's own 64 GB card as measured in the board's slot (CNX Software,
-# 2024-11-19, iozone), in bytes and 4 KiB operations a second
+# 2024-11-19, iozone), in bytes a second. Its operations a second are not
+# held: QEMU counts block requests, of 512 bytes at times, not the card's
 PI5_SD_CARD = ",".join(f"throttling.{name}={value}" for name, value in (
-    ("bps-read", 94000000), ("bps-write", 75000000),
-    ("iops-read", 6700), ("iops-write", 4000)))
+    ("bps-read", 94000000), ("bps-write", 75000000)))
 # The partitions the bootloader walks through for one it can boot
 WALK_LAST = 8
 

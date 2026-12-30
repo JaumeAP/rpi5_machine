@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:19:59 +0100
+Subject: [PATCH] block-backend: Do not throttle zero writes that may unmap
+
+Such a write moves no data: it is how the SD card model erases. Counted as
+written bytes against throttling.bps-write, a file system's trim of a few
+gigabytes made the writes after it wait for a minute or more.
+---
+ block/block-backend.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/block/block-backend.c b/block/block-backend.c
+index 656c0aed..0b8d2d0d 100644
+--- a/block/block-backend.c
++++ b/block/block-backend.c
+@@ -1432,8 +1432,9 @@ blk_co_do_pwritev_part(BlockBackend *blk, int64_t offset, int64_t bytes,
+     }
+ 
+     bdrv_inc_in_flight(bs);
+-    /* throttling disk I/O */
+-    if (qatomic_load_acquire(&tgm->throttle_state)) {
++    /* throttling disk I/O; a zero write that may unmap moves no data */
++    if (qatomic_load_acquire(&tgm->throttle_state) &&
++        !(flags & BDRV_REQ_MAY_UNMAP)) {
+         throttle_group_co_io_limits_intercept(tgm, bytes, THROTTLE_WRITE);
+     }
+ 
