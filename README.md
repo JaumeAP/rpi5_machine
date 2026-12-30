@@ -9,6 +9,13 @@ first hardware target is the Pi 5, boots on, and more generally to run
 the Pi 5's own boot chain, bare-metal code and Raspberry Pi OS without
 the hardware.
 
+**Runs at the Pi 5's speed.** By definition, the machine runs its guest at
+the speed of a Raspberry Pi 5, and imitates the board as closely as it can,
+in speed as in everything else. Building may go as fast as the host does;
+running may not. What runs faster than the board is a shortcoming of the
+model, listed in [the speed's limits](#emulated-or-virtualized-where-each-one-runs),
+and `cpu-speed=host` is an exception that has to be asked for.
+
 **Out-of-tree, not for upstream.** The model is not submitted to QEMU.
 QEMU's code-provenance policy (`docs/devel/code-provenance.rst`)
 declines contributions that include or derive from AI-generated

@@ -94,6 +94,10 @@ Upstream API churn (header moves such as `hw/boards.h` becoming
 We follow QEMU's conventions, so the code reads like QEMU's own and
 rebases cleanly onto new releases:
 
+* The machine runs at the Raspberry Pi 5's speed, always: every default, script
+  and target that runs a guest keeps it (`cpu-speed=pi5`), and a new device
+  takes the board's time where the model can tell it. Only the build goes as
+  fast as the host can.
 * `docs/devel/style.rst` (QEMU's `scripts/checkpatch.pl` can check a
   file by hand; CI does not run it).
 * One device per file under the matching `hw/<subsystem>/`, header in
