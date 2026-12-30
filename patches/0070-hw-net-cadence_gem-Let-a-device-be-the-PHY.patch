@@ -1,0 +1,427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:59:47 +0100
+Subject: [PATCH] hw/net/cadence_gem: Let a device be the PHY
+
+The model has a PHY of its own, with the registers IEEE 802.3 defines. The
+new link property "phy" adds a device of the abstract type gem-phy to it,
+which has the registers from 16 on, hears of the link and of resets, and
+sees each frame that passes, whose bytes it may change. bcm54210pe.c is one.
+
+MDIO accesses were instantaneous. With "pclk-hz" set, a management frame
+takes the 64 cycles of the divided clock it has on the bus, during which
+the network status register does not show the interface idle, and the PHY
+acts as it ends: Linux times its reads of a PHY's clock by this.
+---
+ hw/arm/Kconfig               |   1 +
+ hw/core/Kconfig              |   3 +
+ hw/core/meson.build          |   1 +
+ hw/net/Kconfig               |   5 ++
+ hw/net/cadence_gem.c         | 141 ++++++++++++++++++++++++++++++++++++++---
+ hw/net/meson.build           |   3 +-
+ hw/net/trace-events          |   9 +++
+ include/hw/net/cadence_gem.h |  12 ++++
+ 8 files changed, 165 insertions(+), 10 deletions(-)
+
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index 9662d7bc..13f16d5b 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -378,6 +378,7 @@ config RASPI5
+     depends on TCG && AARCH64
+     imply PCI_DEVICES
+     select BCM2712
++    select BCM54210PE
+     select DDC
+     select LED
+     select RP1
+diff --git a/hw/core/Kconfig b/hw/core/Kconfig
+index d1bdf765..e5e78b7a 100644
+--- a/hw/core/Kconfig
++++ b/hw/core/Kconfig
+@@ -35,6 +35,9 @@ config REGISTER
+ config SPLIT_IRQ
+     bool
+ 
++config TIMED_IRQ
++    bool
++
+ config EIF
+     bool
+     depends on LIBCBOR && GNUTLS
+diff --git a/hw/core/meson.build b/hw/core/meson.build
+index 8fe776d2..399edf40 100644
+--- a/hw/core/meson.build
++++ b/hw/core/meson.build
+@@ -23,6 +23,7 @@ system_ss.add(when: 'CONFIG_PLATFORM_BUS', if_true: files('platform-bus.c'))
+ system_ss.add(when: 'CONFIG_PTIMER', if_true: files('ptimer.c'))
+ system_ss.add(when: 'CONFIG_REGISTER', if_true: files('register.c'))
+ system_ss.add(when: 'CONFIG_SPLIT_IRQ', if_true: files('split-irq.c'))
++system_ss.add(when: 'CONFIG_TIMED_IRQ', if_true: files('timed_irq.c'))
+ system_ss.add(when: 'CONFIG_XILINX_AXI', if_true: files('stream.c'))
+ system_ss.add(when: 'CONFIG_PLATFORM_BUS', if_true: files('sysbus-fdt.c'))
+ system_ss.add(when: 'CONFIG_EIF', if_true: [files('eif.c'), zlib, libcbor, gnutls])
+diff --git a/hw/net/Kconfig b/hw/net/Kconfig
+index 4a2cacbc..f54b3808 100644
+--- a/hw/net/Kconfig
++++ b/hw/net/Kconfig
+@@ -92,6 +92,11 @@ config IMX_FEC
+ config CADENCE
+     bool
+ 
++config BCM54210PE
++    bool
++    select CADENCE
++    select TIMED_IRQ
++
+ config STELLARIS_ENET
+     bool
+ 
+diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
+index 6b2f0d40..b56b9920 100644
+--- a/hw/net/cadence_gem.c
++++ b/hw/net/cadence_gem.c
+@@ -113,6 +113,7 @@ REG32(NWCFG, 0x4) /* Network Config reg */
+     FIELD(NWCFG, UNI_DIRECTION_ENABLE, 31, 1)
+ 
+ REG32(NWSTATUS, 0x8) /* Network Status reg */
++    FIELD(NWSTATUS, PHY_MGMT_IDLE, 2, 1)
+ REG32(USERIO, 0xc) /* User IO reg */
+ 
+ REG32(DMACFG, 0x10) /* DMA Control reg */
+@@ -394,6 +395,7 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
+ #define PHY_REG_CONTROL_RST       0x8000
+ #define PHY_REG_CONTROL_LOOP      0x4000
+ #define PHY_REG_CONTROL_ANEG      0x1000
++#define PHY_REG_CONTROL_PDOWN     0x0800
+ #define PHY_REG_CONTROL_ANRESTART 0x0200
+ 
+ #define PHY_REG_STATUS_LINK     0x0004
+@@ -687,10 +689,17 @@ static void gem_init_register_masks(CadenceGEMState *s)
+  */
+ static void phy_update_link(CadenceGEMState *s)
+ {
+-    DB_PRINT("down %d\n", qemu_get_queue(s->nic)->link_down);
++    bool down = qemu_get_queue(s->nic)->link_down;
++
++    DB_PRINT("down %d\n", down);
++
++    if (s->phy) {
++        down |= !!(s->phy_regs[PHY_REG_CONTROL] & PHY_REG_CONTROL_PDOWN);
++        gem_phy_link(s->phy, !down);
++    }
+ 
+     /* Autonegotiation status mirrors link status.  */
+-    if (qemu_get_queue(s->nic)->link_down) {
++    if (down) {
+         s->phy_regs[PHY_REG_STATUS] &= ~(PHY_REG_STATUS_ANEGCMPL |
+                                          PHY_REG_STATUS_LINK);
+     } else {
+@@ -1198,6 +1207,17 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+     bool stamped = false;
+     PTPTime time;
+ 
++    if (!s->phy_loop &&
++        !FIELD_EX32(s->regs[R_NWCTRL], NWCTRL, LOOPBACK_LOCAL)) {
++        size_t len = gem_phy_receive(s->phy, buf, size, s->phy_packet,
++                                     sizeof(s->phy_packet), when);
++
++        if (len) {
++            buf = s->phy_packet;
++            size = frame_len = len;
++        }
++    }
++
+     /* Is this destination MAC address "for us" ? */
+     maf = gem_mac_address_filter(s, buf);
+     if (maf == GEM_RX_REJECT) {
+@@ -1553,6 +1573,7 @@ static void gem_transmit(CadenceGEMState *s)
+                     qemu_receive_packet(qemu_get_queue(s->nic), s->tx_packet,
+                                         total_bytes);
+                 } else {
++                    gem_phy_transmit(s->phy, s->tx_packet, total_bytes, when);
+                     qemu_send_packet(qemu_get_queue(s->nic), s->tx_packet,
+                                      total_bytes);
+                 }
+@@ -1674,7 +1695,10 @@ static void gem_reset(DeviceState *d)
+         s->sar_active[i] = false;
+     }
+ 
++    gem_phy_cold_reset(s->phy);
+     gem_phy_reset(s);
++    s->mdio_busy = false;
++    timer_del(s->mdio_timer);
+ 
+     gem_update_int_status(s);
+ }
+@@ -1690,17 +1714,26 @@ static bool gem_phy_has_reg(CadenceGEMState *s, unsigned reg_num)
+            reg_num <= PHY_REG_1000BTSTAT || reg_num == PHY_REG_EXTSTAT;
+ }
+ 
+-static uint16_t gem_phy_read(CadenceGEMState *s, unsigned reg_num)
++/* The accesses get to the PHY at @when, of QEMU_CLOCK_VIRTUAL */
++static uint16_t gem_phy_read(CadenceGEMState *s, unsigned reg_num,
++                             int64_t when)
+ {
++    uint16_t value;
++
++    if (gem_phy_vendor_read(s->phy, reg_num, when, &value)) {
++        return value;
++    }
+     DB_PRINT("reg: %d value: 0x%04x\n", reg_num, s->phy_regs[reg_num]);
+     return s->phy_regs[reg_num];
+ }
+ 
+-static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
++static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val,
++                          int64_t when)
+ {
+     DB_PRINT("reg: %d value: 0x%04x\n", reg_num, val);
+ 
+-    if (!gem_phy_has_reg(s, reg_num)) {
++    if (gem_phy_vendor_write(s->phy, reg_num, val, when) ||
++        !gem_phy_has_reg(s, reg_num)) {
+         return;
+     }
+ 
+@@ -1708,6 +1741,7 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
+     case PHY_REG_CONTROL:
+         if (val & PHY_REG_CONTROL_RST) {
+             /* Phy reset */
++            gem_phy_soft_reset(s->phy);
+             gem_phy_reset(s);
+             val &= ~(PHY_REG_CONTROL_RST | PHY_REG_CONTROL_LOOP);
+             s->phy_loop = 0;
+@@ -1726,9 +1760,13 @@ static void gem_phy_write(CadenceGEMState *s, unsigned reg_num, uint16_t val)
+         break;
+     }
+     s->phy_regs[reg_num] = val;
++    if (s->phy && reg_num == PHY_REG_CONTROL) {
++        /* It may have been powered down or up */
++        phy_update_link(s);
++    }
+ }
+ 
+-static void gem_handle_phy_access(CadenceGEMState *s)
++static void gem_handle_phy_access(CadenceGEMState *s, int64_t when)
+ {
+     uint32_t val = s->regs[R_PHYMNTNC];
+     uint32_t phy_addr, reg_num;
+@@ -1756,11 +1794,11 @@ static void gem_handle_phy_access(CadenceGEMState *s)
+     switch (op) {
+     case MDIO_OP_READ:
+         s->regs[R_PHYMNTNC] = FIELD_DP32(val, PHYMNTNC, DATA,
+-                                         gem_phy_read(ps, reg_num));
++                                         gem_phy_read(ps, reg_num, when));
+         break;
+ 
+     case MDIO_OP_WRITE:
+-        gem_phy_write(ps, reg_num, val);
++        gem_phy_write(ps, reg_num, val, when);
+         break;
+ 
+     default:
+@@ -1768,6 +1806,55 @@ static void gem_handle_phy_access(CadenceGEMState *s)
+     }
+ }
+ 
++/* What a PHY does on a management frame, it does as the frame ends */
++static void gem_mdio_finish(CadenceGEMState *s)
++{
++    s->mdio_busy = false;
++    timer_del(s->mdio_timer);
++    s->regs[R_NWSTATUS] |= R_NWSTATUS_PHY_MGMT_IDLE_MASK;
++    gem_handle_phy_access(s, s->mdio_done);
++    gem_set_isr(s, 0, R_ISR_MGNT_FRAME_SENT_MASK);
++    gem_update_int_status(s);
++}
++
++static void gem_mdio_tick(void *opaque)
++{
++    CadenceGEMState *s = opaque;
++
++    if (s->mdio_busy) {
++        gem_mdio_finish(s);
++    }
++}
++
++/* Software may look before the main loop gets to the timer */
++static void gem_mdio_poll(CadenceGEMState *s)
++{
++    if (s->mdio_busy &&
++        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->mdio_done) {
++        gem_mdio_finish(s);
++    }
++}
++
++static void gem_mdio_start(CadenceGEMState *s)
++{
++    static const uint8_t mdc_div[] = { 1, 2, 4, 6, 8, 12, 16, 28 };
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    uint32_t pclks;
++
++    if (!s->pclk_hz) {
++        gem_handle_phy_access(s, now);
++        return;
++    }
++
++    /* IEEE 802.3 clause 22.2.4.5: 32 bits of preamble, and 32 of the frame */
++    pclks = 64 * 8 * mdc_div[FIELD_EX32(s->regs[R_NWCFG], NWCFG,
++                                        MDC_CLOCK_DIV)];
++    s->mdio_busy = true;
++    s->mdio_done = now + muldiv64(pclks, NANOSECONDS_PER_SECOND, s->pclk_hz);
++    s->regs[R_NWSTATUS] &= ~R_NWSTATUS_PHY_MGMT_IDLE_MASK;
++    timer_mod(s->mdio_timer, s->mdio_done);
++}
++
+ /*
+  * gem_read32:
+  * Read a GEM register.
+@@ -1785,6 +1872,9 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
+         return extract32(gem_tsu_read(&s->tsu, offset & ~3), shift, size * 8);
+     }
+     offset >>= 2;
++    if (offset == R_NWSTATUS || offset == R_PHYMNTNC) {
++        gem_mdio_poll(s);
++    }
+     retval = s->regs[offset];
+ 
+     DB_PRINT("offset: 0x%04x read: 0x%08x\n", (unsigned)offset * 4,
+@@ -1844,6 +1934,15 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+     }
+     offset >>= 2;
+ 
++    if (offset == R_PHYMNTNC && s->mdio_busy) {
++        gem_mdio_poll(s);
++        if (s->mdio_busy) {
++            qemu_log_mask(LOG_GUEST_ERROR,
++                          "gem: PHY access before the last one ended\n");
++            gem_mdio_finish(s);
++        }
++    }
++
+     /* Squash bits which are read only in write value */
+     write_val &= ~(s->regs_ro[offset]);
+ 
+@@ -1937,7 +2036,7 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+         break;
+     case R_PHYMNTNC:
+         if (access_mask & (R_PHYMNTNC_OP_MASK | R_PHYMNTNC_ST_MASK)) {
+-            gem_handle_phy_access(s);
++            gem_mdio_start(s);
+         }
+         break;
+     }
+@@ -2009,6 +2108,7 @@ static void gem_realize(DeviceState *dev, Error **errp)
+     }
+ 
+     gem_tsu_init(&s->tsu, s->tsu_hz, gem_tsu_interrupt, s);
++    s->mdio_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gem_mdio_tick, s);
+ }
+ 
+ static void gem_get_tsu_error(Object *obj, Visitor *v, const char *name,
+@@ -2072,6 +2172,26 @@ static const VMStateDescription vmstate_cadence_gem_tsu = {
+     }
+ };
+ 
++static bool gem_mdio_needed(void *opaque)
++{
++    CadenceGEMState *s = opaque;
++
++    return s->mdio_busy;
++}
++
++static const VMStateDescription vmstate_cadence_gem_mdio = {
++    .name = "cadence_gem/mdio",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = gem_mdio_needed,
++    .fields = (const VMStateField[]) {
++        VMSTATE_BOOL(mdio_busy, CadenceGEMState),
++        VMSTATE_INT64(mdio_done, CadenceGEMState),
++        VMSTATE_TIMER_PTR(mdio_timer, CadenceGEMState),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ static const VMStateDescription vmstate_cadence_gem = {
+     .name = "cadence_gem",
+     .version_id = 5,
+@@ -2091,6 +2211,7 @@ static const VMStateDescription vmstate_cadence_gem = {
+     },
+     .subsections = (const VMStateDescription * const []) {
+         &vmstate_cadence_gem_tsu,
++        &vmstate_cadence_gem_mdio,
+         NULL
+     }
+ };
+@@ -2116,6 +2237,8 @@ static const Property gem_properties[] = {
+     DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
+     DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
+                      TYPE_CADENCE_GEM, CadenceGEMState *),
++    DEFINE_PROP_LINK("phy", CadenceGEMState, phy, TYPE_GEM_PHY, GemPhyState *),
++    DEFINE_PROP_UINT32("pclk-hz", CadenceGEMState, pclk_hz, 0),
+ 
+     DEFINE_PROP_LINK("dma", CadenceGEMState, dma_mr,
+                      TYPE_MEMORY_REGION, MemoryRegion *),
+diff --git a/hw/net/meson.build b/hw/net/meson.build
+index 13735f0a..bf621c58 100644
+--- a/hw/net/meson.build
++++ b/hw/net/meson.build
+@@ -28,7 +28,8 @@ system_ss.add(when: 'CONFIG_ALLWINNER_SUN8I_EMAC', if_true: files('allwinner-sun
+ system_ss.add(when: 'CONFIG_IMX_FEC', if_true: files('imx_fec.c'))
+ system_ss.add(when: 'CONFIG_MSF2', if_true: files('msf2-emac.c'))
+ 
+-system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'ptp_message.c', 'ptp_model.c'))
++system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c', 'cadence_gem_tsu.c', 'gem_phy.c', 'ptp_message.c', 'ptp_model.c'))
++system_ss.add(when: 'CONFIG_BCM54210PE', if_true: files('bcm54210pe.c'))
+ system_ss.add(when: 'CONFIG_STELLARIS_ENET', if_true: files('stellaris_enet.c'))
+ system_ss.add(when: 'CONFIG_LANCE', if_true: files('lance.c'))
+ system_ss.add(when: 'CONFIG_LASI_82596', if_true: files('lasi_i82596.c'))
+diff --git a/hw/net/trace-events b/hw/net/trace-events
+index 709b0edc..5fc1049b 100644
+--- a/hw/net/trace-events
++++ b/hw/net/trace-events
+@@ -545,3 +545,12 @@ bcm2838_genet_tx_dma_ring_active(unsigned int ring, const char *ring_state) "rin
+ bcm2838_genet_tx_request(unsigned int ring_idx, uint32_t prod_idx, uint32_t cons_idx) "ring %u, PROD_INDEX %u, CONS_INDEX %u"
+ bcm2838_genet_tx(unsigned int ring_idx, uint64_t desc_idx, uint32_t desc_status, uint64_t data_addr) "ring %u, descriptor %" PRIu64 ": 0x%08x, data @ 0x%08" PRIx64
+ bcm2838_genet_rx_dma_ring_active(unsigned int ring, const char *ring_state) "ring %u is %s"
++
++# bcm54210pe.c
++bcm54210pe_capture(int64_t when, uint64_t sec, uint32_t ns) "at %" PRId64 ": time %" PRIu64 ".%09u"
++bcm54210pe_framesync(int64_t when, uint16_t nse, uint16_t load) "at %" PRId64 ": NSE 0x%04x, load 0x%04x"
++bcm54210pe_pin(int64_t when, bool level) "at %" PRId64 ": %d"
++bcm54210pe_exp_read(int64_t when, unsigned int reg, uint16_t value) "at %" PRId64 ": reg 0x%03x value 0x%04x"
++bcm54210pe_exp_write(int64_t when, unsigned int reg, uint16_t value) "at %" PRId64 ": reg 0x%03x value 0x%04x"
++bcm54210pe_transmit(int64_t when, uint8_t type, uint16_t seq, unsigned int mode, uint64_t sec, uint32_t ns) "at %" PRId64 ": type %u sequence %u mode %u time %" PRIu64 ".%09u"
++bcm54210pe_receive(int64_t when, uint8_t type, uint16_t seq, unsigned int mode, uint64_t sec, uint32_t ns) "at %" PRId64 ": type %u sequence %u mode %u time %" PRIu64 ".%09u"
+diff --git a/include/hw/net/cadence_gem.h b/include/hw/net/cadence_gem.h
+index 1d086671..9e1e1d26 100644
+--- a/include/hw/net/cadence_gem.h
++++ b/include/hw/net/cadence_gem.h
+@@ -32,6 +32,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(CadenceGEMState, CADENCE_GEM)
+ #include "net/net.h"
+ #include "hw/core/sysbus.h"
+ #include "hw/net/cadence_gem_tsu.h"
++#include "hw/net/gem_phy.h"
+ 
+ #define CADENCE_GEM_MAXREG        (0x00000800 / 4) /* Last valid GEM address */
+ 
+@@ -104,6 +105,17 @@ struct CadenceGEMState {
+     bool has_tsu;
+     uint32_t tsu_hz;
+     CadenceGEMTSU tsu;
++
++    /* What the PHY has beside the registers of IEEE 802.3, or NULL */
++    GemPhyState *phy;
++    uint8_t phy_packet[MAX_FRAME_SIZE];
++
++    /* With the rate of pclk, a management frame takes its time on the MDIO */
++    uint32_t pclk_hz;
++    QEMUTimer *mdio_timer;
++    bool mdio_busy;
++    int64_t mdio_done;
++
+ };
+ 
+ #endif

@@ -1,0 +1,540 @@
+/*
+ * Instruments for the pins of a Raspberry Pi: a pulse source, a recorder and
+ * a wire
+ *
+ * Copyright (c) 2026 Jaume Puig
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * They are what would be on the bench beside the board, so nothing here is
+ * something the guest can see but by its pins. Each is added with -device:
+ *
+ *  pulse-source,pin=P     drives P with pulses, as a GPS receiver does, with
+ *                         the errors its properties give it;
+ *  pin-recorder,file=F    writes the changes of pins to a file, with their
+ *                         time;
+ *  pin-wire,from=P,to=Q   drives Q to the level of P.
+ *
+ * A pin is "GPIO0" to "GPIO53", or "SYNC_OUT", the pin of that name of the
+ * Compute Module, which its BCM54210PE has. Times are of QEMU_CLOCK_VIRTUAL,
+ * and are those an edge should have, not those QEMU got to it.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/cutils.h"
+#include "qemu/timer.h"
+#include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
+#include "qapi/visitor.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/timed_irq.h"
+#include "hw/gpio/rp1_gpio.h"
+#include "hw/misc/instruments.h"
+#include "hw/net/bcm54210pe.h"
+#include "migration/vmstate.h"
+
+#define SYNC_OUT_NAME   "SYNC_OUT"
+
+static bool pin_find(const char *name, TimedPin *pin, Error **errp)
+{
+    Object *obj;
+    unsigned n;
+
+    if (!name) {
+        error_setg(errp, "a pin is missing: GPIO0 to GPIO%d or " SYNC_OUT_NAME,
+                   RP1_GPIO_NUM_PINS - 1);
+        return false;
+    }
+    if (g_str_equal(name, SYNC_OUT_NAME)) {
+        obj = object_resolve_path_type("", TYPE_BCM54210PE, NULL);
+        if (!obj) {
+            error_setg(errp, "this machine has no pin " SYNC_OUT_NAME
+                       ": the raspi-cm5 has");
+            return false;
+        }
+        *pin = bcm54210pe_get_sync_pin(BCM54210PE(obj));
+        return true;
+    }
+    obj = object_resolve_path_type("", TYPE_RP1_GPIO, NULL);
+    if (!obj) {
+        error_setg(errp, "this machine has no RP1");
+        return false;
+    }
+    if (!g_str_has_prefix(name, "GPIO") ||
+        qemu_strtoui(name + 4, NULL, 10, &n) < 0 || n >= RP1_GPIO_NUM_PINS) {
+        error_setg(errp, "there is no pin '%s': GPIO0 to GPIO%d or "
+                   SYNC_OUT_NAME, name, RP1_GPIO_NUM_PINS - 1);
+        return false;
+    }
+    *pin = rp1_gpio_get_pin(RP1_GPIO(obj), n);
+    return true;
+}
+
+/*
+ * The pulse source
+ */
+
+#define TYPE_PULSE_SOURCE "pulse-source"
+OBJECT_DECLARE_SIMPLE_TYPE(PulseSourceState, PULSE_SOURCE)
+
+/*
+ * The clock the pulses are of has an error of "error-ppt" parts in 10^12, to
+ * which each pulse adds a step of a random walk: over a second, one of
+ * standard deviation "wander-ppt". An edge is off its clock by "jitter" ns,
+ * its standard deviation, each on its own. Out of a million pulses about
+ * "missing-ppm" do not come. The numbers are those of "seed", the same on
+ * every run. "period", "width" and "offset", the time of the first pulse,
+ * are in nanoseconds; "error-ppt" and "enabled" may change while the machine
+ * runs. "sent" counts the pulses that went out.
+ */
+struct PulseSourceState {
+    DeviceState parent_obj;
+
+    char *pin_name;
+    uint64_t period;
+    uint64_t width;
+    uint64_t offset;
+    int64_t error_ppt;
+    uint32_t wander_ppt;
+    uint32_t jitter;
+    uint32_t missing_ppm;
+    uint64_t seed;
+    bool enabled;
+
+    TimedPin pin;
+    QEMUTimer *timer;
+    Noise noise;
+    uint64_t count;             /* of periods */
+    double phase;               /* what the clock is ahead of its nominal, ns */
+    double walk;                /* what wander has made of the error, ppt */
+    int64_t rise;               /* of the pulse to come or going on */
+    bool high;
+    bool skip;
+    uint64_t sent;
+};
+
+/* A clock that is e too fast is ahead by e / (1 + e) of each true period */
+static double pulse_source_gain(PulseSourceState *s)
+{
+    double error = (s->error_ppt + s->walk) * 1e-12;
+
+    return s->period * error / (1 + error);
+}
+
+/* Work out the next pulse; each takes the same numbers, used or not */
+static void pulse_source_next(PulseSourceState *s)
+{
+    double wander = noise_normal(&s->noise);
+    double jitter = noise_normal(&s->noise);
+
+    s->rise = s->offset + s->count * s->period -
+              llrint(s->phase + jitter * s->jitter);
+    s->skip = noise_happens(&s->noise, s->missing_ppm);
+
+    s->walk += wander * s->wander_ppt *
+               sqrt((double)s->period / NANOSECONDS_PER_SECOND);
+    s->phase += pulse_source_gain(s);
+    s->count++;
+}
+
+static void pulse_source_tick(void *opaque)
+{
+    PulseSourceState *s = opaque;
+
+    if (s->high) {
+        s->high = false;
+        timed_irq_set(s->pin.drive, 0, s->rise + s->width);
+        pulse_source_next(s);
+    } else if (!s->enabled) {
+        return;
+    } else if (s->skip) {
+        pulse_source_next(s);
+    } else {
+        s->high = true;
+        s->sent++;
+        timed_irq_set(s->pin.drive, 1, s->rise);
+    }
+    timer_mod(s->timer, s->high ? s->rise + s->width : s->rise);
+}
+
+/*
+ * While it is off there is no tick for each pulse, which may be millions in a
+ * second: go on to the first that is not past. The clock went on meanwhile,
+ * but for its wander.
+ */
+static void pulse_source_catch_up(PulseSourceState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->rise < now) {
+        uint64_t past = (now - s->rise) / s->period;
+
+        s->count += past;
+        s->phase += past * pulse_source_gain(s);
+    }
+    while (s->rise < now) {
+        pulse_source_next(s);
+    }
+}
+
+static bool pulse_source_is_off(PulseSourceState *s)
+{
+    return s->timer && !timer_pending(s->timer);
+}
+
+static void pulse_source_realize(DeviceState *dev, Error **errp)
+{
+    PulseSourceState *s = PULSE_SOURCE(dev);
+
+    if (!pin_find(s->pin_name, &s->pin, errp)) {
+        return;
+    }
+    if (s->period > INT32_MAX * 1000LL || !s->width ||
+        s->width >= s->period / 2) {
+        error_setg(errp, "a period is up to %" PRId64 " ns, and a pulse is "
+                   "shorter than half of it", (int64_t)INT32_MAX * 1000);
+        return;
+    }
+    /* An edge must not get to the wrong side of another */
+    if (s->jitter > s->period / 100) {
+        error_setg(errp, "jitter is up to a hundredth of the period");
+        return;
+    }
+    if (s->offset > INT64_MAX / 2) {
+        error_setg(errp, "the offset is too large");
+        return;
+    }
+    instrument_check_time(TYPE_PULSE_SOURCE);
+    s->noise = s->seed;
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pulse_source_tick, s);
+    qemu_set_irq(s->pin.drive, 0);
+    pulse_source_next(s);
+    timer_mod(s->timer, s->rise);
+}
+
+static void pulse_source_unrealize(DeviceState *dev)
+{
+    PulseSourceState *s = PULSE_SOURCE(dev);
+
+    qemu_set_irq(s->pin.drive, -1);
+    timer_free(s->timer);
+}
+
+static void pulse_source_get_error(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    visit_type_int64(v, name, &PULSE_SOURCE(obj)->error_ppt, errp);
+}
+
+static void pulse_source_set_error(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    int64_t value;
+
+    if (!visit_type_int64(v, name, &value, errp)) {
+        return;
+    }
+    if (value < -10000000000LL || value > 10000000000LL) {
+        error_setg(errp, "%s is up to 10^10, one per cent", name);
+        return;
+    }
+    if (pulse_source_is_off(PULSE_SOURCE(obj))) {
+        pulse_source_catch_up(PULSE_SOURCE(obj));
+    }
+    PULSE_SOURCE(obj)->error_ppt = value;
+}
+
+static bool pulse_source_get_enabled(Object *obj, Error **errp)
+{
+    return PULSE_SOURCE(obj)->enabled;
+}
+
+static void pulse_source_set_enabled(Object *obj, bool value, Error **errp)
+{
+    PulseSourceState *s = PULSE_SOURCE(obj);
+
+    s->enabled = value;
+    if (value && pulse_source_is_off(s)) {
+        pulse_source_catch_up(s);
+        timer_mod(s->timer, s->rise);
+    }
+}
+
+static void pulse_source_init(Object *obj)
+{
+    PulseSourceState *s = PULSE_SOURCE(obj);
+
+    s->enabled = true;
+    object_property_add_uint64_ptr(obj, "sent", &s->sent, OBJ_PROP_FLAG_READ);
+}
+
+static const Property pulse_source_properties[] = {
+    DEFINE_PROP_STRING("pin", PulseSourceState, pin_name),
+    DEFINE_PROP_UINT64("period", PulseSourceState, period,
+                       NANOSECONDS_PER_SECOND),
+    DEFINE_PROP_UINT64("width", PulseSourceState, width, 100000),
+    DEFINE_PROP_UINT64("offset", PulseSourceState, offset,
+                       NANOSECONDS_PER_SECOND),
+    DEFINE_PROP_UINT32("wander-ppt", PulseSourceState, wander_ppt, 0),
+    DEFINE_PROP_UINT32("jitter", PulseSourceState, jitter, 0),
+    DEFINE_PROP_UINT32("missing-ppm", PulseSourceState, missing_ppm, 0),
+    DEFINE_PROP_UINT64("seed", PulseSourceState, seed, 1),
+};
+
+static const VMStateDescription vmstate_pulse_source = {
+    .name = TYPE_PULSE_SOURCE,
+    .unmigratable = 1,
+};
+
+static void pulse_source_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->desc = "Pulses on a pin of a Raspberry Pi, with a clock's errors";
+    dc->realize = pulse_source_realize;
+    dc->unrealize = pulse_source_unrealize;
+    dc->vmsd = &vmstate_pulse_source;
+    device_class_set_props(dc, pulse_source_properties);
+    set_bit(DEVICE_CATEGORY_MISC, dc->categories);
+    object_class_property_add(klass, "error-ppt", "int", &int64_type_info,
+                              pulse_source_get_error, pulse_source_set_error,
+                              NULL, NULL);
+    object_class_property_add_bool(klass, "enabled", pulse_source_get_enabled,
+                                   pulse_source_set_enabled);
+}
+
+/*
+ * The recorder
+ */
+
+#define TYPE_PIN_RECORDER "pin-recorder"
+OBJECT_DECLARE_SIMPLE_TYPE(PinRecorderState, PIN_RECORDER)
+
+typedef struct RecordedPin {
+    Notifier notifier;
+    PinRecorderState *recorder;
+    char *name;
+    TimedPin pin;
+} RecordedPin;
+
+/*
+ * A line for each change: the time in nanoseconds, the pin and its level, in
+ * the order QEMU got to them, which may differ from that of the times by
+ * microseconds. First, a line for each pin with its level at the start.
+ * "pins" are separated by colons; all that have a name on the 40-pin header
+ * and SYNC_OUT without it. "failed" is true once the file cannot be written
+ * to; it ends there.
+ */
+struct PinRecorderState {
+    DeviceState parent_obj;
+
+    char *pins;
+    char *file_name;
+
+    InstrumentLog log;
+    RecordedPin *pin;
+    unsigned num_pins;
+};
+
+static void pin_recorder_write(RecordedPin *p, int64_t when, bool level)
+{
+    instrument_log_printf(&p->recorder->log, "%" PRId64 " %s %d\n", when,
+                          p->name, level);
+}
+
+static void pin_recorder_notify(Notifier *notifier, void *data)
+{
+    RecordedPin *p = container_of(notifier, RecordedPin, notifier);
+    TimedEdge *edge = data;
+
+    if (edge->pin == p->pin.number) {
+        pin_recorder_write(p, edge->when, edge->level);
+    }
+}
+
+static char *pin_recorder_all_pins(void)
+{
+    GString *all = g_string_new("GPIO0");
+
+    for (int i = 1; i < 28; i++) {
+        g_string_append_printf(all, ":GPIO%d", i);
+    }
+    if (object_resolve_path_type("", TYPE_BCM54210PE, NULL)) {
+        g_string_append(all, ":" SYNC_OUT_NAME);
+    }
+    return g_string_free(all, false);
+}
+
+static void pin_recorder_realize(DeviceState *dev, Error **errp)
+{
+    PinRecorderState *s = PIN_RECORDER(dev);
+    g_autofree char *list = s->pins ? g_strdup(s->pins)
+                                    : pin_recorder_all_pins();
+    g_auto(GStrv) names = g_strsplit(list, ":", 0);
+    unsigned num = g_strv_length(names);
+    g_autofree RecordedPin *pins = g_new0(RecordedPin, num);
+
+    for (unsigned i = 0; i < num; i++) {
+        if (!pin_find(names[i], &pins[i].pin, errp)) {
+            return;
+        }
+    }
+    if (!instrument_log_open(&s->log, TYPE_PIN_RECORDER, s->file_name, errp)) {
+        return;
+    }
+    instrument_check_time(TYPE_PIN_RECORDER);
+    s->pin = g_steal_pointer(&pins);
+    s->num_pins = num;
+    for (unsigned i = 0; i < num; i++) {
+        RecordedPin *p = &s->pin[i];
+
+        p->recorder = s;
+        p->name = g_strdup(names[i]);
+        p->notifier.notify = pin_recorder_notify;
+        pin_recorder_write(p, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                           p->pin.level);
+        notifier_list_add(p->pin.watchers, &p->notifier);
+    }
+}
+
+static void pin_recorder_unrealize(DeviceState *dev)
+{
+    PinRecorderState *s = PIN_RECORDER(dev);
+
+    for (unsigned i = 0; i < s->num_pins; i++) {
+        notifier_remove(&s->pin[i].notifier);
+        g_free(s->pin[i].name);
+    }
+    g_free(s->pin);
+    instrument_log_close(&s->log);
+}
+
+static bool pin_recorder_get_failed(Object *obj, Error **errp)
+{
+    return PIN_RECORDER(obj)->log.failed;
+}
+
+static const Property pin_recorder_properties[] = {
+    DEFINE_PROP_STRING("pins", PinRecorderState, pins),
+    DEFINE_PROP_STRING("file", PinRecorderState, file_name),
+};
+
+static const VMStateDescription vmstate_pin_recorder = {
+    .name = TYPE_PIN_RECORDER,
+    .unmigratable = 1,
+};
+
+static void pin_recorder_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->desc = "Recorder of the pins of a Raspberry Pi";
+    dc->realize = pin_recorder_realize;
+    dc->unrealize = pin_recorder_unrealize;
+    dc->vmsd = &vmstate_pin_recorder;
+    device_class_set_props(dc, pin_recorder_properties);
+    set_bit(DEVICE_CATEGORY_MISC, dc->categories);
+    object_class_property_add_bool(klass, "failed", pin_recorder_get_failed,
+                                   NULL);
+}
+
+/*
+ * The wire
+ */
+
+#define TYPE_PIN_WIRE "pin-wire"
+OBJECT_DECLARE_SIMPLE_TYPE(PinWireState, PIN_WIRE)
+
+/* One way only: "from" is the end that something drives */
+struct PinWireState {
+    DeviceState parent_obj;
+
+    char *from_name;
+    char *to_name;
+
+    TimedPin from;
+    TimedPin to;
+    Notifier notifier;
+};
+
+static void pin_wire_notify(Notifier *notifier, void *data)
+{
+    PinWireState *s = container_of(notifier, PinWireState, notifier);
+    TimedEdge *edge = data;
+
+    if (edge->pin == s->from.number) {
+        timed_irq_set(s->to.drive, edge->level, edge->when);
+    }
+}
+
+static void pin_wire_realize(DeviceState *dev, Error **errp)
+{
+    PinWireState *s = PIN_WIRE(dev);
+
+    if (!pin_find(s->from_name, &s->from, errp) ||
+        !pin_find(s->to_name, &s->to, errp)) {
+        return;
+    }
+    if (g_str_equal(s->from_name, s->to_name)) {
+        error_setg(errp, "a pin-wire joins two pins");
+        return;
+    }
+    qemu_set_irq(s->to.drive, s->from.level);
+    s->notifier.notify = pin_wire_notify;
+    notifier_list_add(s->from.watchers, &s->notifier);
+}
+
+static void pin_wire_unrealize(DeviceState *dev)
+{
+    PinWireState *s = PIN_WIRE(dev);
+
+    notifier_remove(&s->notifier);
+    qemu_set_irq(s->to.drive, -1);
+}
+
+static const Property pin_wire_properties[] = {
+    DEFINE_PROP_STRING("from", PinWireState, from_name),
+    DEFINE_PROP_STRING("to", PinWireState, to_name),
+};
+
+static const VMStateDescription vmstate_pin_wire = {
+    .name = TYPE_PIN_WIRE,
+    .unmigratable = 1,
+};
+
+static void pin_wire_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->desc = "Wire between two pins of a Raspberry Pi";
+    dc->realize = pin_wire_realize;
+    dc->unrealize = pin_wire_unrealize;
+    dc->vmsd = &vmstate_pin_wire;
+    device_class_set_props(dc, pin_wire_properties);
+    set_bit(DEVICE_CATEGORY_MISC, dc->categories);
+}
+
+static const TypeInfo pin_tools_types[] = {
+    {
+        .name           = TYPE_PULSE_SOURCE,
+        .parent         = TYPE_DEVICE,
+        .instance_size  = sizeof(PulseSourceState),
+        .instance_init  = pulse_source_init,
+        .class_init     = pulse_source_class_init,
+    },
+    {
+        .name           = TYPE_PIN_RECORDER,
+        .parent         = TYPE_DEVICE,
+        .instance_size  = sizeof(PinRecorderState),
+        .class_init     = pin_recorder_class_init,
+    },
+    {
+        .name           = TYPE_PIN_WIRE,
+        .parent         = TYPE_DEVICE,
+        .instance_size  = sizeof(PinWireState),
+        .class_init     = pin_wire_class_init,
+    },
+};
+
+DEFINE_TYPES(pin_tools_types)

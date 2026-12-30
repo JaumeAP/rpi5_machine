@@ -322,6 +322,34 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
                     self.assertEqual(set(run.results), EXPECTED, run.out)
                 self.assertEqual(runs[0].out, runs[1].out)
 
+    def test_lead(self):
+        """With -icount lead, the guest's times are the same on every run:
+        how late the host is does not show"""
+        runs = [run_suite("-icount", "shift=6,sleep=on,lead=10000000",
+                          "-rtc", "base=2026-01-01T00:00:00,clock=vm",
+                          "-seed", "1", "-nic", "none") for _ in range(2)]
+        for run in runs:
+            self.assertExited(run)
+            self.assertIn("END: PASS", run.out, run.out)
+            self.assertEqual(set(run.results), EXPECTED, run.out)
+        # The machine resets itself some times before this measurement, and
+        # a reset waits for the host: the rest does not depend on when it was
+        first, second = ([line for line in run.out.splitlines()
+                          if not line.startswith("# systimer/rate:")]
+                         for run in runs)
+        self.assertEqual(first, second)
+
+    def test_lead_refused(self):
+        for options in ("shift=0,sleep=off,lead=1000", "shift=auto,lead=1000",
+                        "shift=0,lead=2000000000"):
+            with self.subTest(options=options):
+                proc = subprocess.run([str(QEMU), "-M", "raspi5b", "-display",
+                                       "none", "-icount", options],
+                                      capture_output=True, text=True,
+                                      timeout=TIMEOUT, check=False)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("icount: lead is up to a second", proc.stderr)
+
     def test_dt_addresses_used(self):
         """Every device the runtime uses is found in both trees."""
         for mode in ("builtin", "file"):

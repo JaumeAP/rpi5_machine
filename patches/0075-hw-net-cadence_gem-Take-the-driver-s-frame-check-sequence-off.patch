@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:26:55 +0100
+Subject: [PATCH] hw/net/cadence_gem: Take the driver's frame check sequence
+ off
+
+A driver may compute a frame's FCS itself, put it after the frame and say so
+in the first descriptor. The model sent those four bytes as if they were
+part of the frame. Linux does so with every frame whose checksums it does
+not leave to the MAC. IP does not mind, as it has a length of its own, but
+protocols right over Ethernet get four bytes too many: ptp4l takes them for
+a TLV and drops the message. Nor does the MAC compute checksums in such a
+frame.
+---
+ hw/net/cadence_gem.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
+index 3b63aa2a..a43ce1ab 100644
+--- a/hw/net/cadence_gem.c
++++ b/hw/net/cadence_gem.c
+@@ -422,6 +422,7 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
+ 
+ #define DESC_1_TX_WRAP 0x40000000
+ #define DESC_1_TX_LAST 0x00008000
++#define DESC_1_TX_NO_CRC 0x00010000 /* of a frame's first descriptor */
+ #define DESC_1_TX_TS_VALID 0x00800000
+ 
+ /* Which frames have their time stored in their descriptors */
+@@ -478,6 +479,12 @@ static inline unsigned tx_desc_get_last(uint32_t *desc)
+     return (desc[1] & DESC_1_TX_LAST) ? 1 : 0;
+ }
+ 
++/* The driver has padded the frame and put its FCS after it */
++static inline bool tx_desc_get_no_crc(uint32_t *desc)
++{
++    return desc[1] & DESC_1_TX_NO_CRC;
++}
++
+ static inline unsigned tx_desc_get_length(uint32_t *desc)
+ {
+     return desc[1] & DESC_1_LENGTH;
+@@ -1521,6 +1528,7 @@ static void gem_transmit(CadenceGEMState *s)
+                 uint32_t desc_first[DESC_MAX_NUM_WORDS];
+                 hwaddr desc_addr = gem_get_tx_desc_addr(s, q);
+                 int64_t when = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++                bool has_fcs;
+                 PTPTime time;
+ 
+                 /* Modify the 1st descriptor of this packet to be owned by
+@@ -1529,6 +1537,11 @@ static void gem_transmit(CadenceGEMState *s)
+                 address_space_read(&s->dma_as, desc_addr,
+                                    MEMTXATTRS_UNSPECIFIED, desc_first,
+                                    sizeof(desc_first));
++                /* A frame check sequence is not part of a frame in QEMU */
++                has_fcs = tx_desc_get_no_crc(desc_first);
++                if (has_fcs && total_bytes > ETH_FCS_LEN) {
++                    total_bytes -= ETH_FCS_LEN;
++                }
+                 if (s->has_tsu &&
+                     gem_timestamp(s, s->tx_packet, total_bytes, when, true,
+                                   FIELD_EX32(s->regs[R_TXBDCTRL], TXBDCTRL,
+@@ -1560,8 +1573,9 @@ static void gem_transmit(CadenceGEMState *s)
+                     gem_one_step(s, s->tx_packet, total_bytes, when);
+                 }
+ 
+-                /* Is checksum offload enabled? */
+-                if (FIELD_EX32(s->regs[R_DMACFG], DMACFG, TX_PBUF_CSUM_OFFLOAD)) {
++                /* Is checksum offload enabled, and not in the way of the FCS? */
++                if (!has_fcs &&
++                    FIELD_EX32(s->regs[R_DMACFG], DMACFG, TX_PBUF_CSUM_OFFLOAD)) {
+                     net_checksum_calculate(s->tx_packet, total_bytes, CSUM_ALL);
+                 }
+ 

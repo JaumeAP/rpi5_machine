@@ -1,0 +1,25 @@
+# A PTP grandmaster's clock: ts2phc (linuxptp) disciplines the clock of the
+# PHY by a pulse per second on SYNC_OUT, from a clock 100 ppb fast.
+# The card needs: linuxptp
+
+[machine]
+board = "cm5"               # the plain Pi 5's PHY has no clock
+mode = "exact"
+
+[[device]]
+type = "pulse-source"
+id = "gps"
+pin = "SYNC_OUT"
+error-ppt = 100000
+jitter = 2                  # ns
+
+[[device]]
+type = "pin-recorder"
+pins = "SYNC_OUT"
+
+[push]
+"pps.sh" = "."
+
+[run]
+command = "sudo PATH=$PATH:/usr/sbin sh pps.sh 50 20"
+timeout = 1200

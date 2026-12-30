@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:39:59 +0100
+Subject: [PATCH] accel/tcg/icount: Let idle time end on time, whatever the
+ host does
+
+With sleep=on, idle time lasts until the host's timer runs, some 50 us or,
+on a busy host, milliseconds after the deadline, and the guest sees it: a
+driver that sleeps for a few microseconds between two reads of a register
+takes ten times as long as it would. With sleep=off nothing is late, but an
+idle guest does not wait for anyone outside. With lead=ns idle time ends
+exactly at the deadline, and waits for the host's clock only when it is that
+much ahead of it.
+---
+ accel/tcg/icount-common.c | 69 ++++++++++++++++++++++++++++++++++++++++++++-
+ qemu-options.hx           | 11 ++++++--
+ system/vl.c               |  3 ++
+ 3 files changed, 80 insertions(+), 3 deletions(-)
+
+diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
+index b1b6c005..27a27e2e 100644
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -45,6 +45,25 @@
+  * is TCG-specific, and does not need to be built for other accels.
+  */
+ static bool icount_sleep = true;
++
++/*
++ * With "lead", idle time ends at the next deadline of QEMU_CLOCK_VIRTUAL,
++ * however late the host gets to it, so that the guest cannot tell a busy host
++ * from an idle one. And it does not wait for the host's clock until it is
++ * this many ns ahead of it: a host's timers are some 50 us late, or much
++ * more, and a driver may sleep for a few us many times. Time the guest is
++ * behind, having had too much to do, is not made up for: idle time never
++ * runs faster than the host's clock but for this lead.
++ *
++ * vm_clock_seqlock protects the rest: QEMU_CLOCK_VIRTUAL less the host's clock
++ * when the two are level; how long the idle time that goes on is to last, and
++ * how long the host is to wait for that.
++ */
++static int64_t icount_lead;
++static int64_t icount_level = INT64_MAX;
++static int64_t icount_idle_ns;
++static int64_t icount_wait_ns;
++
+ /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
+ #define MAX_ICOUNT_SHIFT 10
+ 
+@@ -268,6 +287,10 @@ static void icount_warp_rt(void)
+             }
+             warp_delta = MIN(warp_delta, delta);
+         }
++        if (icount_lead) {
++            warp_delta = warp_delta >= icount_wait_ns
++                         ? icount_idle_ns : MIN(warp_delta, icount_idle_ns);
++        }
+         qatomic_set(&timers_state.qemu_icount_bias,
+                     timers_state.qemu_icount_bias + warp_delta);
+     }
+@@ -280,6 +303,26 @@ static void icount_warp_rt(void)
+     }
+ }
+ 
++/*
++ * The CPUs are idle for @deadline ns to come: how long the host is to wait
++ * from the start of the warp, which is @clock if there is none yet
++ */
++static int64_t icount_lead_wait_locked(int64_t clock, int64_t deadline)
++{
++    int64_t start = timers_state.vm_clock_warp_start;
++    int64_t ahead;
++
++    if (start == -1 || start > clock) {
++        start = clock;
++    }
++    ahead = icount_get_locked() - start;
++    /* Behind, it is level from here on; and it is never ahead by more */
++    icount_level = MAX(MIN(icount_level, ahead), ahead - icount_lead);
++    icount_idle_ns = deadline;
++    icount_wait_ns = MAX(ahead + deadline - icount_level - icount_lead, 0);
++    return icount_wait_ns;
++}
++
+ static void icount_timer_cb(void *opaque)
+ {
+     /*
+@@ -374,8 +417,23 @@ void icount_start_warp_timer(void)
+              * you will not be sending network packets continuously instead of
+              * every 100ms.
+              */
++            int64_t wait = deadline;
++
+             seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                                &timers_state.vm_clock_lock);
++            if (icount_lead) {
++                wait = icount_lead_wait_locked(clock, deadline);
++            }
++            if (!wait) {
++                qatomic_set(&timers_state.qemu_icount_bias,
++                            timers_state.qemu_icount_bias + deadline);
++                timers_state.vm_clock_warp_start = -1;
++                seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                                     &timers_state.vm_clock_lock);
++                timer_del(timers_state.icount_warp_timer);
++                qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++                return;
++            }
+             if (timers_state.vm_clock_warp_start == -1
+                 || timers_state.vm_clock_warp_start > clock) {
+                 timers_state.vm_clock_warp_start = clock;
+@@ -383,7 +441,7 @@ void icount_start_warp_timer(void)
+             seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+                                  &timers_state.vm_clock_lock);
+             timer_mod_anticipate(timers_state.icount_warp_timer,
+-                                 clock + deadline);
++                                 clock + wait);
+         }
+     } else if (deadline == 0) {
+         qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
+@@ -457,6 +515,15 @@ bool icount_configure(QemuOpts *opts, Error **errp)
+ 
+     icount_align_option = align;
+ 
++    icount_lead = qemu_opt_get_number(opts, "lead", 0);
++    if (icount_lead && (!sleep || time_shift < 0 || icount_lead < 0 ||
++                        icount_lead > NANOSECONDS_PER_SECOND ||
++                        qemu_opt_get(opts, "rr"))) {
++        error_setg(errp, "icount: lead is up to a second, and needs a shift "
++                   "that is a number, sleep=on and no rr");
++        return false;
++    }
++
+     if (time_shift >= 0) {
+         timers_state.icount_time_shift = time_shift;
+         icount_enable_precise();
+diff --git a/qemu-options.hx b/qemu-options.hx
+index 5fe9d73e..eb43f2f1 100644
+--- a/qemu-options.hx
++++ b/qemu-options.hx
+@@ -5358,13 +5358,13 @@ SRST
+ ERST
+ 
+ DEF("icount", HAS_ARG, QEMU_OPTION_icount, \
+-    "-icount [shift=N|auto][,align=on|off][,sleep=on|off][,rr=record|replay,rrfile=<filename>[,rrsnapshot=<snapshot>]]\n" \
++    "-icount [shift=N|auto][,align=on|off][,sleep=on|off][,lead=ns][,rr=record|replay,rrfile=<filename>[,rrsnapshot=<snapshot>]]\n" \
+     "                enable virtual instruction counter with 2^N clock ticks per\n" \
+     "                instruction, enable aligning the host and virtual clocks\n" \
+     "                or disable real time cpu sleeping, and optionally enable\n" \
+     "                record-and-replay mode\n", QEMU_ARCH_ALL)
+ SRST
+-``-icount [shift=N|auto][,align=on|off][,sleep=on|off][,rr=record|replay,rrfile=filename[,rrsnapshot=snapshot]]``
++``-icount [shift=N|auto][,align=on|off][,sleep=on|off][,lead=ns][,rr=record|replay,rrfile=filename[,rrsnapshot=snapshot]]``
+     Enable virtual instruction counter. The virtual cpu will execute one
+     instruction every 2^N ns of virtual time. If ``auto`` is specified
+     then the virtual cpu speed will be automatically adjusted to keep
+@@ -5386,6 +5386,13 @@ SRST
+     ``sleep=off`` cannot be used together with either ``shift=auto``
+     or ``align=on``.
+ 
++    ``lead=ns`` is between the two, with ``sleep=on``: the virtual time of
++    a sleeping cpu gets exactly to the next timer deadline, however late
++    the host is, and does not wait for the host's clock until it is that
++    many nanoseconds ahead of it. Execution times are then deterministic
++    as with ``sleep=off``, but for what comes from outside, and a guest
++    that waits for the outside does so for about as long as it takes.
++
+     ``align=on`` will activate the delay algorithm which will try to
+     synchronise the host clock and the virtual clock. The goal is to
+     have a guest running at the real frequency imposed by the shift
+diff --git a/system/vl.c b/system/vl.c
+index 7ae6a829..0634a0ab 100644
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -450,6 +450,9 @@ static QemuOptsList qemu_icount_opts = {
+         }, {
+             .name = "sleep",
+             .type = QEMU_OPT_BOOL,
++        }, {
++            .name = "lead",
++            .type = QEMU_OPT_NUMBER,
+         }, {
+             .name = "rr",
+             .type = QEMU_OPT_STRING,

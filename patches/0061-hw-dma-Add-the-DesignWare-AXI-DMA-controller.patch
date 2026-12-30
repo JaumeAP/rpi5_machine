@@ -53,15 +53,15 @@ index a494755b..eb1b864c 100644
 +dw_axi_dmac_done(int channel) "channel %d"
 +dw_axi_dmac_error(int channel, uint64_t addr, uint32_t result) "channel %d: 0x%" PRIx64 " answered 0x%" PRIx32
 diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
-index 83193448..9c589aec 100644
+index 57964f89..514d3d5c 100644
 --- a/tests/qtest/meson.build
 +++ b/tests/qtest/meson.build
 @@ -291,7 +291,7 @@ qtests_aarch64 = \
    (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
    (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
      ['bcm2711-emmc2-test', 'bcm2838-genet-test'] : []) + \
--  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test'] : []) +  \
-+  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-dma-test'] : []) +  \
+-  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test'] : []) +  \
++  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test', 'rp1-dma-test'] : []) +  \
    (config_all_accel.has_key('CONFIG_TCG') and                                            \
     config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
    (config_all_devices.has_key('CONFIG_ASPEED_SOC') ? qtests_aspeed64 : []) + \

@@ -15,9 +15,20 @@
 #include "hw/core/boards.h"
 #include "hw/core/registerfields.h"
 #include "hw/misc/rp1.h"
+#include "hw/net/bcm54210pe.h"
 
 #define TYPE_RASPI5B_MACHINE MACHINE_TYPE_NAME("raspi5b")
+#define TYPE_RASPI_CM5_MACHINE MACHINE_TYPE_NAME("raspi-cm5")
 OBJECT_DECLARE_SIMPLE_TYPE(Raspi5bMachineState, RASPI5B_MACHINE)
+
+/* In what the boards with this SoC and an RP1 differ */
+typedef struct Raspi5bBoard {
+    const char *model;
+    const char *compat;             /* and the SoC's */
+    uint8_t rev_type;               /* in the revision code */
+    uint8_t phy_addr;
+    bool ptp_phy;                   /* a BCM54210PE; else the MAC model's */
+} Raspi5bBoard;
 
 struct Raspi5bMachineState {
     /*< private >*/
@@ -26,6 +37,8 @@ struct Raspi5bMachineState {
     /*< public >*/
     BCM2712State soc;
     RP1State rp1;
+    const Raspi5bBoard *board;
+    BCM54210PEState phy;            /* if the board has one */
     struct arm_boot_info binfo;
     uint32_t board_rev;
     uint64_t serial;
@@ -87,6 +100,11 @@ struct Raspi5bMachineState {
 #define RASPI5B_AON_GPIO_SD_VCC         4
 #define RASPI5B_AON_GPIO_SD_CDET_N      5
 #define RASPI5B_AON_GPIO_ACT_LED        9
+
+/* RP1's GPIO that resets the Ethernet PHY */
+#define RASPI5B_RP1_GPIO_PHY_RESET  32
+/* The CM5's PHY interrupt, active low (bcm2712-rpi-cm5.dtsi) */
+#define RASPI_CM5_RP1_GPIO_PHY_INT  37
 
 /*
  * system_powerdown presses the power button for a moment. Linux reports

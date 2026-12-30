@@ -1,0 +1,35 @@
+# A program for the PIO: divide a 3.072 MHz clock on GPIO5 by 64 on GPIO6.
+# pins.txt has every edge, so the divided clock can be checked to the ns.
+# The card needs: gcc pkg-config libpio-dev
+
+[machine]
+mode = "exact"
+
+[[device]]
+type = "pulse-source"
+id = "clock"
+pin = "GPIO5"
+period = 326                # ns: 3.067 MHz, as a period is a whole number
+width = 150
+enabled = false
+
+[[device]]
+type = "pin-recorder"
+pins = "GPIO6"
+
+[push]
+"pio-divider.c" = "."
+
+[run]
+setup = ["cc -o pio-divider pio-divider.c $(pkg-config --cflags --libs libpio)"]
+command = "./pio-divider 5 6 64 2"
+
+[[event]]                   # A clock this fast is work for the simulator
+at = 0.5
+set = "clock.enabled"
+value = true
+
+[[event]]
+at = 0.6
+set = "clock.enabled"
+value = false

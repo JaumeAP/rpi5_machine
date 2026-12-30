@@ -14,6 +14,13 @@ The machine is under active development. Bare-metal code, the Pi's boot
 firmware (TF-A, U-Boot, the EDK2 port) and Linux run on it, the latter
 with its root file system on an SD card or an NVMe drive.
 
+The ``raspi-cm5`` machine is a Raspberry Pi Compute Module 5 Lite on its IO
+Board. It differs from ``raspi5b`` in its Ethernet PHY, a BCM54210PE, whose
+IEEE 1588 clock, time stamps and SYNC_OUT pin are modelled, and in its board
+revision. ``-device pulse-source``, ``pin-recorder``, ``pin-wire``,
+``ptp-master``, ``net-impair`` and ``ptp-recorder`` are instruments for the
+pins and the network of both.
+
 Implemented devices
 -------------------
 

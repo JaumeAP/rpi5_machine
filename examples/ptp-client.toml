@@ -1,0 +1,70 @@
+# A PTP client on a network with faults, and two grandmasters: one in domain
+# 0, which it follows, and one in domain 1, which a second client watches
+# without touching the clock. ptp.txt has every message with its time.
+# The card needs: linuxptp
+
+[machine]
+mode = "exact"
+
+[network]
+eth0 = "none"               # nothing but the instruments
+
+[[device]]
+type = "ptp-master"
+id = "gm0"
+domain = 0
+error-ppt = 5000000         # 5 ppm fast
+wander-ppt = 1000           # 1 ppb over a second
+
+[[device]]
+type = "ptp-master"
+id = "gm1"
+domain = 1
+mac = "02:00:00:15:88:11"
+ip = "192.0.2.11"
+error-ppt = -3000000
+seed = 2
+
+[[device]]
+type = "net-impair"
+id = "network"
+direction = "both"
+delay = 20000               # ns
+jitter = 200
+seed = 3
+
+[[device]]
+type = "ptp-recorder"       # the last: it sees what the guest does
+
+[push]
+"ptp-client.conf" = "."
+
+[run]
+setup = [
+    "sudo nmcli -w 20 con add type ethernet ifname eth0 con-name cable connection.autoconnect-priority 100 ipv4.method manual ipv4.addresses 192.0.2.50/24 ipv6.method disabled",
+    "sudo nmcli -w 20 con up cable",
+]
+command = "sudo timeout --preserve-status -s INT 90 /usr/sbin/ptp4l -f ptp-client.conf -i eth0"
+timeout = 1800
+
+[[event]]                   # the second domain, listened to only
+at = 1
+command = "sudo timeout -s INT 80 /usr/sbin/ptp4l -f ptp-client.conf -i eth0 --domainNumber 1 --free_running 1 --uds_address /var/run/ptp4l-1 --uds_ro_address /var/run/ptp4lro-1"
+
+[[event]]                   # one message in twenty is lost
+at = 50
+set = "network.loss-ppm"
+value = 50000
+
+[[event]]
+at = 60
+link = "down"
+
+[[event]]
+at = 63
+link = "up"
+
+[[event]]                   # the grandmaster's clock jumps by 1 us
+at = 75
+set = "gm0.step-ns"
+value = 1000
