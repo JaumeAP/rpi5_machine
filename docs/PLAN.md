@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.12:
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.12, with WS7.10 and the I²S of WS7.11 delivered after it:
 
 | Area | State |
 | --- | --- |
@@ -2362,7 +2362,7 @@ Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
 (`tests/qtest/fuzz/generic_fuzz_configs.h`) covering our devices; fix
 what it finds.
 
-*Delivered for the RP1 (in M5):* eight targets, one for each kind of its
+*Delivered for the RP1 (in M5, the DMA's with WS7.10):* eight targets, one for each kind of its
 peripherals, which `make fuzz` builds with ASan and UBSan and runs; CI runs
 each for a minute. The fuzzer needed changes to run this board at all
 (`patches/0046-*`): its executables lacked the Arm stubs, a clock step failed
@@ -2477,7 +2477,8 @@ UART), `serial_hd(2..7)` RP1 UART0–5.
 
 ## 10. Provisional values and deferred work
 
-The one list of what the model takes on trust and of work put off. A value
+The one list of what the model takes on trust and of work put off, but for
+the reviews' low findings, in [deferred-findings.md](deferred-findings.md). A value
 the code cannot yet take from hardware is marked there as `Unverified
 (PLAN.md Pnn)`, and a deferred fix as `Deferred (PLAN.md Pnn)`, naming its
 row here; the row says what to measure and which unit owns it, and leaves

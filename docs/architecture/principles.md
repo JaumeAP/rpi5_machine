@@ -1,6 +1,6 @@
 # Architecture principles: rpi5_machine
 
-Maintained by architecture-review. Edit freely; later reviews read this first.
+Edit freely; reviews read this first.
 
 ## Context
 A QEMU overlay and patch series that adds a Raspberry Pi 5 machine. One main
