@@ -23,7 +23,7 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        check-functional fuzz fuzz-build lint run-hello \
+        check-functional fuzz fuzz-build lint run-hello tools vm \
         clean distclean
 
 help:
@@ -31,6 +31,8 @@ help:
 	@echo 'apply        apply patches/ and link overlay/ into qemu/'
 	@echo 'unapply      restore qemu/ to the pristine pinned commit'
 	@echo 'status       show overlay/patch state and unmanaged qemu/ changes'
+	@echo 'vm           make a Raspberry Pi OS machine in $$(VM_DIR) and start it'
+	@echo 'tools        build dtc and mtools in build-tools/ (a Mac without Homebrew)'
 	@echo 'configure    configure QEMU in $$(BUILD_DIR) (default: build/)'
 	@echo 'build        build qemu-system-aarch64 and dtmerge (default target)'
 	@echo 'guest        build the bare-metal test guests (clang + lld)'
@@ -52,7 +54,20 @@ setup:
 apply unapply status:
 	scripts/qemu-tree $@
 
-CONFIGURE_ARGS  := $(strip $(CONFIGURE_FLAGS) $(EXTRA_CONFIGURE_FLAGS))
+# QEMU's hvf accelerator needs macOS 15.2's SDK to compile; with an older
+# one the build leaves it out, and the machine is emulated
+ifeq ($(shell uname -s),Darwin)
+# The newest macOS the compiler's SDK knows, 150200 for 15.2
+MACOS_SDK ?= $(shell echo __MAC_OS_X_VERSION_MAX_ALLOWED | \
+               $(CC) -E -P -x c -include Availability.h -)
+HVF_FLAGS := $(shell [ '$(MACOS_SDK)' -ge 150200 ] || echo --disable-hvf)
+# The machine's network (-nic user): QEMU fetches its pinned libslirp when
+# the Mac has none
+SLIRP_FLAGS := --enable-slirp
+endif
+
+CONFIGURE_ARGS  := $(strip $(CONFIGURE_FLAGS) $(HVF_FLAGS) $(SLIRP_FLAGS) \
+                           $(EXTRA_CONFIGURE_FLAGS))
 CONFIGURE_STAMP := $(BUILD_DIR)/.configure-args
 
 # Holds the arguments of the last configure and is rewritten only when they
@@ -108,9 +123,27 @@ $(RPI_UTILS_STAMP): FORCE
 # The sources are as new as the stamp says: made by its recipe
 $(RPI_UTILS_SRCS): $(RPI_UTILS_STAMP) ;
 
+# The libfdt of 'make tools', where the host may have none
+TOOLS_DIR   := build-tools
+TOOLS_FLAGS  = $(if $(wildcard $(TOOLS_DIR)/include), \
+                    -I$(TOOLS_DIR)/include -L$(TOOLS_DIR)/lib)
+
 $(DTMERGE): $(RPI_UTILS_SRCS) $(RPI_UTILS_STAMP)
 	@mkdir -p $(@D)
-	$(CC) -O2 -Irpi-utils/dtmerge -o $@ $(filter %.c,$^) -lfdt
+	$(CC) -O2 -Irpi-utils/dtmerge $(TOOLS_FLAGS) -o $@ $(filter %.c,$^) -lfdt
+
+tools:
+	scripts/host-tools $(TOOLS_DIR)
+
+# A machine to work in: Raspberry Pi OS on a card in $(VM_DIR), which
+# nothing here removes
+VM_DIR ?= vm
+
+vm:
+	@command -v fdtput >/dev/null && command -v mcopy >/dev/null || \
+		$(MAKE) tools
+	$(MAKE) build
+	scripts/rpi5-vm '$(VM_DIR)'
 
 # After 'build', never beside it: two ninja processes must not share a
 # build directory (make -j would otherwise run both at once)
@@ -259,9 +292,10 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 
 # The repository's own scripts: the shell ones with shellcheck, the Python
 # ones with ruff, configured in ruff.toml
-SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware $(wildcard tests/os/*.sh)
-PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot tests/fuzz tests/os \
-                  tests/smoke
+SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware scripts/host-tools \
+                  $(wildcard tests/os/*.sh)
+PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot scripts/rpi5-vm \
+                  tests/fuzz tests/os tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)
@@ -301,3 +335,4 @@ distclean: clean
 	$(call rm_made,$(MINIMAL_BUILD_DIR),[ -f '$(MINIMAL_BUILD_DIR)/$(notdir $(CONFIGURE_STAMP))' ])
 	$(call rm_made,$(DT_SCHEMA_DIR),[ -f '$(DT_SCHEMA_MARKER)' ])
 	$(call rm_made,$(FIRMWARE_DIR),[ -f '$(FIRMWARE_DIR)/.check-firmware' ])
+	$(call rm_made,$(TOOLS_DIR),[ -f '$(TOOLS_DIR)/.host-tools' ])

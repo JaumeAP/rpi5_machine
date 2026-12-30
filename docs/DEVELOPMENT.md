@@ -135,6 +135,7 @@ rebases cleanly onto new releases:
 | Random accesses to the SoC's devices and the RP1's peripherals, and random data for their DMA, with ASan and UBSan; what a failure finds is fixed with a qtest that has it | `generic-fuzz-raspi5b-*` in QEMU's `tests/qtest/fuzz/generic_fuzz_configs.h` | `make fuzz` |
 | Save and restore: the suite and Linux while the machine moves from QEMU to QEMU (`moving.py`), and back to a snapshot | `test_moving*`, `test_devices_moving`, `test_snapshot` in `tests/smoke/test_suite.py` and `test_firmware.py` | `make check-smoke`, `make check-firmware` |
 | Record and replay: a recorded run of the suite and of Linux replays bit for bit | `test_replay` in the same files | `make check-smoke`, `make check-firmware` |
+| `scripts/rpi5-vm`: the card it makes from an image, here a small one | `tests/smoke/test_rpi5_vm.py` | `make check-smoke` |
 | Raspberry Pi OS under load for minutes (`stress.sh`), and each device (`devices.sh`) and the I2S sound (`sound.py`) through its drivers | `tests/os/` | by hand, [below](#raspberry-pi-os-under-load) |
 | Linux and UEFI firmware in QEMU's own test runner, with public images pinned by hash | `overlay/tests/functional/aarch64/test_raspi5b.py` | `make check-functional` |
 
@@ -149,7 +150,8 @@ failure that is seldom, and samples a QEMU that hangs on macOS.
 ### Raspberry Pi OS under load
 
 `tests/os/run.py` boots an SD card with `scripts/rpi5-boot`, runs a script in
-it as root and ends with the script's status. The card is one of Raspberry Pi
+it as root and ends with the script's status. `scripts/rpi5-vm --no-start DIR`
+makes such a card. It is one of Raspberry Pi
 OS (Lite) that logs a user in on the serial console by itself, with `sudo`
 without a password; `dtparam=spi=on` and `dtoverlay=hifiberry-dac` in its
 `config.txt` add the SPI and sound checks. The scripts write to it, so give

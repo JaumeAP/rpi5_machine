@@ -11,3 +11,10 @@ Low findings of the reviews that were left for later, one per line.
 - `tests/fuzz/seeds.py`: the list of `dma()` never reaches its second item, as an odd count of reads keeps the two patterns in step; make it 12.
 - `-seed` on a macOS host: QEMU's main loop runs in a thread that `-seed` does not seed, so the RNG200's data differs from run to run and the qtest `rng/seed` fails there; seed that thread in `qemu/system/main.c`.
 - `tests/smoke/test_suite.py`: `test_replay` fails now and then with "Missing random event in the replay log", more often on a busy host. At a reset the main loop reads the device tree's seeds, while the log has first the `CHECKPOINT_CLOCK_WARP_ACCOUNT` that QEMU's vCPU thread wrote before it stopped; in the replay the thread can stop before it gets there. The race is in QEMU's `main_loop_should_exit()` and `rr_cpu_thread_fn()`.
+- `patches/0064`: `*res` of `sdhci_adma_whole_blocks()` is set for reads only and carries over between descriptors, and the message still says that reads into memory that does not answer go through the FIFO buffer; set it in the helper, restore upstream's initialiser and correct the message.
+- `patches/0063`: the block accounting of `sd_blocks_moved()` could go further into `sd.c`'s byte-wise path.
+- `tests/os/run.py`: the prompt is missed when a kernel message or a colour reset comes with it, and the run then waits for all of `--seconds`; drop `\Z` and require the `:` after the host name, and say when there was no prompt. `--help` no longer names the QEMU options, and what SCRIPT needs of the guest is not documented.
+- `tests/os/stress.sh`: its Python is written inside the shell script.
+- `tests/os/sound.py`: a class for one instance, and another way of choosing the card than `stress.sh`.
+- `overlay/tests/qtest/raspi5b-test.c`: the `adma2` loop over 1 and 2 blocks tests one path twice, and the FIFO's error path is untested; pass a length in bytes, one block and 100.
+- `scripts/qtest-loop`: each TEST lists every program again; a test that hangs for good blocks its worker and prints nothing; the documented `raspi5b-test -l` needs `QTEST_QEMU_BINARY`.

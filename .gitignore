@@ -12,6 +12,12 @@
 # Firmware built for make check-firmware
 /build-firmware/
 
+# dtc and mtools (make tools)
+/build-tools/
+
+# The machine of 'make vm'
+/vm/
+
 __pycache__/
 .ruff_cache/
 *.py[co]

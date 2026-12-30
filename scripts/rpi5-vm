@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+"""Make a Raspberry Pi 5 with Raspberry Pi OS on it, and start it.
+
+    scripts/rpi5-vm [OPTION...] DIR [-- QEMU-OPTION...]
+
+DIR/card.img is the machine's SD card. If it is not there, it is made from
+the latest Raspberry Pi OS Lite, downloaded from raspberrypi.com and checked
+against the SHA-256 published beside it. The image's own cloud-init sets it
+up on its first boot: the user pi, whom the serial console logs in by itself
+and who has neither a password nor needs one for sudo, SPI, and a HiFiBerry
+DAC on the 40-pin header, for the sound. A card that is there is started as
+it is, never made again: to have a newer Raspberry Pi OS, name another DIR.
+
+The machine has 4 GiB of memory and the host's network. On a Mac it plays
+its sound, and is virtualized if the Mac can; elsewhere it is emulated,
+which is slower. Options after "--" go to QEMU after these, and win.
+"""
+
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import lzma
+import platform
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+PROG = "rpi5-vm"
+LATEST = "https://downloads.raspberrypi.com/raspios_lite_arm64_latest"
+XZ_MAGIC = b"\xfd7zXZ\0"
+CHUNK = 1 << 20
+CARD_SIZE = 4 << 30
+
+USER_DATA = b"""\
+#cloud-config
+users:
+- name: pi
+  shell: /bin/bash
+  groups: [sudo, adm, dialout, audio, video, plugdev, users, input, render,
+           netdev, gpio, i2c, spi]
+  sudo: "ALL=(ALL) NOPASSWD: ALL"
+write_files:
+- path: /etc/systemd/system/serial-getty@ttyAMA10.service.d/autologin.conf
+  content: |
+    [Service]
+    ExecStart=
+    ExecStart=-/sbin/agetty --autologin pi --keep-baud 115200 - vt100
+runcmd:
+- passwd -d pi
+- systemctl disable --now userconfig.service
+- systemctl mask userconfig.service
+- systemctl daemon-reload
+- systemctl restart serial-getty@ttyAMA10.service
+"""
+CONFIG = b"\n[all]\ndtparam=spi=on\ndtoverlay=hifiberry-dac\n"
+
+# The calls that give the guest 40-bit addresses (qemu/target/arm/hvf) came
+# with macOS 13
+VIRTUALIZATION_NEEDS = (
+    "virtualization needs an Apple silicon Mac with macOS 13 or later, whose "
+    "hypervisor offers 40-bit addresses (a base M1 is reported to offer 36), "
+    "and a QEMU built with the SDK of macOS 15.2 or later")
+
+
+def load_rpi5_boot():
+    path = str(Path(__file__).resolve().with_name("rpi5-boot"))
+    loader = importlib.machinery.SourceFileLoader("rpi5_boot", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+rpi5_boot = load_rpi5_boot()
+BootError = rpi5_boot.BootError
+
+
+def log(message):
+    print(f"{PROG}: {message}", file=sys.stderr, flush=True)
+
+
+class Hashed:
+    """The file @source, whose SHA-256 is taken as it is read"""
+
+    def __init__(self, source):
+        self.source = source
+        self.sha256 = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.source.read(size)
+        self.sha256.update(data)
+        return data
+
+
+def copy(source, card):
+    while chunk := source.read(CHUNK):
+        card.write(chunk)
+
+
+def download(card):
+    """Write the latest Raspberry Pi OS Lite to @card"""
+    with urllib.request.urlopen(LATEST, timeout=60) as response:
+        # LATEST leads to the image by its name, whose own SHA-256 stays the
+        # right one if a newer image comes meanwhile
+        url = response.geturl()
+        with urllib.request.urlopen(url + ".sha256", timeout=60) as published:
+            expected = published.read().split()[0].decode()
+        size = int(response.headers["Content-Length"])
+        name = urllib.parse.urlsplit(url).path.rpartition("/")[2]
+        log(f"downloading {name}, {size >> 20} MiB")
+        source = Hashed(response)
+        with lzma.open(source) as image:
+            copy(image, card)
+    if source.sha256.hexdigest() != expected:
+        raise BootError(f"{url} does not have the SHA-256 published for it")
+
+
+def copy_image(path, card):
+    with open(path, "rb") as source:
+        compressed = source.read(len(XZ_MAGIC)) == XZ_MAGIC
+        source.seek(0)
+        if compressed:
+            with lzma.open(source) as image:
+                copy(image, card)
+        else:
+            copy(source, card)
+
+
+def set_up(card):
+    """Have the image's first boot make the user, and config.txt the sound"""
+    partitions = rpi5_boot.fat_partitions(card)
+    if not partitions:
+        raise BootError("the image has no boot partition")
+    boot = rpi5_boot.BootFs(card, partitions[0])
+    if not boot.exists("user-data"):
+        raise BootError("the image has no cloud-init to set it up with, as "
+                        "Raspberry Pi OS trixie does")
+    boot.write("user-data", USER_DATA)
+    boot.write("config.txt", boot.read("config.txt") + CONFIG)
+
+
+def make_card(card, image):
+    """Make @card, from the file @image if there is one"""
+    partial = card.with_name(card.name + ".partial")
+    try:
+        with open(partial, "wb") as out:
+            if image:
+                copy_image(image, out)
+            else:
+                download(out)
+            if out.tell() > CARD_SIZE:
+                raise BootError("the image does not fit in the card")
+            out.truncate(CARD_SIZE)
+        set_up(str(partial))
+        partial.rename(card)
+    finally:
+        partial.unlink(missing_ok=True)
+    log(f"{card} is ready; its first boot takes longer, to set it up")
+
+
+def virtualization_error(qemu):
+    """Why @qemu cannot virtualize the machine on this Mac, or None"""
+    if platform.machine() != "arm64":
+        return "this is not an Apple silicon Mac"
+    try:
+        proc = subprocess.run(
+            [qemu, "-M", "raspi5b,cpu-speed=host", "-accel", "hvf", "-S",
+             "-nodefaults", "-display", "none", "-monitor", "stdio"],
+            input=b"quit\n", capture_output=True, timeout=60, check=False)
+    except OSError as err:
+        raise BootError(f"cannot run {qemu}: {err.strerror}: run "
+                        "'make build'") from None
+    except subprocess.TimeoutExpired:
+        return "QEMU did not answer"
+    if not proc.returncode:
+        return None
+    said = proc.stderr.decode(errors="replace").strip().splitlines()
+    return said[0] if said else f"QEMU ended with {proc.returncode}"
+
+
+def host_options(qemu, options):
+    """QEMU's options for this host, but for what @options choose"""
+    chosen = ["-m", "4G"]
+    if "-nic" not in options:
+        chosen += ["-nic", "user"]
+    if sys.platform != "darwin":
+        return chosen
+    if "-audio" not in options:
+        chosen += ["-audio", "driver=coreaudio"]
+    if "-accel" not in options:
+        error = virtualization_error(qemu)
+        if error is None:
+            chosen += ["-accel", "hvf"]
+        else:
+            log(f"no virtualization here: {error}")
+            log(f"{VIRTUALIZATION_NEEDS}; this Mac has macOS "
+                f"{platform.mac_ver()[0]}")
+            log("emulating the machine instead, which is slower")
+    return chosen
+
+
+def parse_args(argv):
+    end = argv.index("--") if "--" in argv else len(argv)
+    parser = argparse.ArgumentParser(
+        prog=PROG, usage="%(prog)s [OPTION...] DIR [-- QEMU-OPTION...]",
+        description="Make a Raspberry Pi 5 with the latest Raspberry Pi OS "
+        "Lite in DIR, if there is none, and start it.")
+    parser.add_argument("dir", metavar="DIR", type=Path,
+                        help="the machine's directory, for its card.img")
+    parser.add_argument("--image", metavar="FILE",
+                        help="make the card from this image of Raspberry Pi "
+                        "OS (.img or .img.xz) instead of downloading one")
+    parser.add_argument("--no-start", action="store_true",
+                        help="only make the card")
+    args = parser.parse_args(argv[:end])
+    args.qemu_options = argv[end + 1:]
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    card = args.dir.absolute() / "card.img"
+    try:
+        rpi5_boot.use_repo_tools()
+        if not card.exists():
+            card.parent.mkdir(parents=True, exist_ok=True)
+            make_card(card, args.image)
+        elif args.image:
+            raise BootError(f"{card} exists: name another directory")
+        if args.no_start:
+            return 0
+        qemu = rpi5_boot.parse_args([str(card)]).qemu
+        options = host_options(qemu, args.qemu_options)
+    except (BootError, OSError, EOFError, lzma.LZMAError) as err:
+        log(err)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return rpi5_boot.main([str(card), "--", *options, *args.qemu_options])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

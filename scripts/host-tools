@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+#
+# Build the tools scripts/rpi5-boot runs, for a Mac that has no Homebrew to
+# bring them: dtc's, with libfdt, which dtmerge needs too, at the commit QEMU
+# pins, and mtools, checked against its SHA-256.
+#
+#   scripts/host-tools DIR
+#
+# DIR receives bin/, lib/ and include/. The tools find libfdt by DIR's path,
+# so a DIR that has moved is built again, as is one made from other pins
+# (DIR/.host-tools records both). DIR must be new, empty, or made by an
+# earlier run; 'make distclean' removes it only if it has that file.
+#
+# It needs a C compiler, make, bison, flex, curl and git, which Apple's
+# command line tools include.
+
+set -euo pipefail
+
+MTOOLS_URL=https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz
+MTOOLS_SHA256=368d0b601724513f14feed232c4deba0cf24167fdab58dd5eb3f5938e42fb817
+
+die() {
+    echo "host-tools: $*" >&2
+    exit 1
+}
+
+[ $# -eq 1 ] || die "usage: scripts/host-tools DIR"
+[ "$(uname -s)" = Darwin ] ||
+    die "this is for macOS; install device-tree-compiler, libfdt and mtools"
+top=$(cd "$(dirname "$0")/.." && pwd -P)
+wrap=$top/qemu/subprojects/dtc.wrap
+[ -f "$wrap" ] || die "no $wrap: run 'make setup' first"
+dtc_url=$(sed -n 's/^url = //p' "$wrap")
+dtc_commit=$(sed -n 's/^revision = //p' "$wrap")
+
+dir=$1
+if [ -e "$dir" ] && [ ! -f "$dir/.host-tools" ] &&
+   [ -n "$(find -H "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>&1)" ]; then
+    die "$dir exists and was not made here; use a new or empty directory"
+fi
+mkdir -p "$dir"
+dir=$(cd "$dir" && pwd -P)
+case $dir in
+    *[[:space:],]*) die "$dir: the path cannot hold spaces or commas" ;;
+esac
+made="$dir $dtc_commit $MTOOLS_SHA256"
+if [ "$(cat "$dir/.host-tools" 2>/dev/null)" = "$made" ]; then
+    exit 0
+fi
+echo incomplete >"$dir/.host-tools"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+jobs=$(getconf _NPROCESSORS_ONLN)
+
+git init -q "$work/dtc"
+git -C "$work/dtc" fetch -q --depth 1 "$dtc_url" "$dtc_commit"
+git -C "$work/dtc" checkout -q FETCH_HEAD
+# dtc gives its library no path to be found by: SHAREDLIB_LDFLAGS ends where
+# its makefile appends the name
+make -C "$work/dtc" -j "$jobs" install PREFIX="$dir" NO_PYTHON=1 NO_YAML=1 \
+    SHAREDLIB_LDFLAGS="-fPIC -dynamiclib -Wl,-install_name -Wl,$dir/lib/"
+
+curl -fsSL --retry 3 -o "$work/mtools.tar.gz" "$MTOOLS_URL"
+echo "$MTOOLS_SHA256  $work/mtools.tar.gz" | shasum -a 256 -c - >/dev/null ||
+    die "$MTOOLS_URL does not have the pinned SHA-256"
+mkdir "$work/mtools"
+tar -xzf "$work/mtools.tar.gz" -C "$work/mtools" --strip-components 1
+(cd "$work/mtools" && ./configure --quiet --prefix="$dir" --without-x \
+    --disable-floppyd)
+make -C "$work/mtools" -j "$jobs" mtools
+install "$work/mtools/mtools" "$dir/bin"
+for command in mcopy mdir mformat mmd; do
+    ln -sf mtools "$dir/bin/$command"
+done
+
+echo "$made" >"$dir/.host-tools"

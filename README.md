@@ -248,6 +248,35 @@ machines and containers often do not offer it. The machine would also need
 work: starting the guest at EL1 as with hvf, a GICv2 on hosts that only
 have a GICv3, and the speed measurement, which is written for macOS.
 
+### A machine to work in
+
+```
+$ make setup vm
+```
+
+This builds QEMU, makes `vm/card.img` from the latest Raspberry Pi OS Lite
+(downloaded from raspberrypi.com and checked against the SHA-256 published
+beside it) and boots it. The first boot sets the card up: the user `pi`, whom
+the serial console logs in by itself and who has no password and needs none
+for `sudo`, SPI, and a HiFiBerry DAC on the 40-pin header for the sound. The
+machine has 4 GiB of memory, a 4 GiB card and the host's network. `sudo
+poweroff` in it ends it.
+
+`make vm` starts the same card again. It never makes a card over one that is
+there: for a newer Raspberry Pi OS, name another directory (`make vm
+VM_DIR=...`). Nothing here removes `vm/`. `scripts/rpi5-vm --help` has the
+rest, such as an image already downloaded (`--image`) and QEMU's own options.
+
+On a Mac it is virtualized and plays its sound. Virtualization needs an Apple
+silicon Mac with macOS 13 or later whose hypervisor offers 40-bit addresses,
+and a QEMU built with the SDK of macOS 15.2 or later; without any of these
+the script says so and emulates the machine, which is slower.
+
+A Mac without Homebrew's `dtc` and `mtools` gets them built in `build-tools/`
+(`make tools`). The other build requirements below (a compiler, Python, ninja,
+pkg-config, GLib, pixman) still have to be there, and the first build and
+`make vm` need the network.
+
 ### Booting an SD card image
 
 `scripts/rpi5-boot` boots a Raspberry Pi OS image as a Pi 5 boots its card,

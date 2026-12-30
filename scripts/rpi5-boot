@@ -91,6 +91,23 @@ def log(message):
 # submodule) instead of carrying a copy of the code, reads trees with
 # libfdt, and writes single properties with dtc's fdtput.
 
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REPO_TOOLS = os.path.join(REPO, "build-tools")
+
+
+def use_repo_tools():
+    """Let the tools this checkout built (make tools), if it did, stand in
+    for those the host lacks"""
+    os.environ["PATH"] = os.pathsep.join(
+        [os.environ.get("PATH", os.defpath), os.path.join(REPO_TOOLS, "bin")])
+
+
+def repo_libfdt():
+    """The libfdt that came with them, if they were built"""
+    path = os.path.join(REPO_TOOLS, "lib", "libfdt.dylib")
+    return path if os.path.exists(path) else None
+
+
 def run_tool(cmd, need):
     """@cmd run to its end, its output captured; @need says what a
     missing tool keeps from working"""
@@ -137,7 +154,8 @@ class Fdt:
     @classmethod
     def library(cls):
         if cls.lib is None:
-            name = ctypes.util.find_library("fdt") or "libfdt.so.1"
+            name = ctypes.util.find_library("fdt") or repo_libfdt() or \
+                "libfdt.so.1"
             try:
                 lib = ctypes.CDLL(name)
             except OSError:
@@ -218,8 +236,7 @@ class Fdt:
 
 def repo_dtmerge():
     """The dtmerge this checkout builds (make build), if it is built"""
-    top = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    path = os.path.join(top, "build", "dtmerge")
+    path = os.path.join(REPO, "build", "dtmerge")
     return path if os.access(path, os.X_OK) else None
 
 
@@ -482,6 +499,14 @@ class BootFs:
         if path is None:
             raise BootError(f"{name} is not in the boot partition")
         return self._mtools("mcopy", "-n", self.pattern(path), "-")
+
+    def write(self, name, data):
+        """Replace the file @name with one that holds @data"""
+        with tempfile.NamedTemporaryFile() as source:
+            source.write(data)
+            source.flush()
+            self._mtools("mcopy", "-o", source.name,
+                         "::/" + self.normalize(name))
 
     def copy(self, name, dest):
         path = self.files.get(self.normalize(name).lower())
@@ -1381,8 +1406,7 @@ def run_qemu(cmd, verbose):
 
 def repo_qemu():
     """The QEMU this checkout builds (make), if it is built"""
-    top = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    path = os.path.join(top, "build", "qemu-system-aarch64")
+    path = os.path.join(REPO, "build", "qemu-system-aarch64")
     return path if os.access(path, os.X_OK) else None
 
 
@@ -1489,6 +1513,7 @@ def boot_loop(args):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    use_repo_tools()
     try:
         return boot_loop(args)
     except BootError as err:
