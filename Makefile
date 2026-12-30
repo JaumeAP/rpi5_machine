@@ -23,7 +23,8 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        check-functional fuzz fuzz-build lint run-hello tools vm \
+        check-functional check-registers fuzz fuzz-build lint \
+        run-hello tools vm \
         clean distclean
 
 help:
@@ -42,6 +43,7 @@ help:
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
 	@echo 'check-functional boot in QEMU'\''s functional test runner (network)'
+	@echo 'check-registers stress the RP1 registers against the datasheets (pdfplumber)'
 	@echo 'fuzz         fuzz the devices, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
 	@echo 'run-hello    boot the hello guest interactively'
@@ -250,6 +252,20 @@ check-functional: build
 		pyvenv/bin/python3 -B \
 		$(CURDIR)/qemu/tests/functional/aarch64/test_raspi5b.py
 
+# Every register the datasheets describe, against the model: reset values,
+# patterns and the atomic aliases (tests/regstress/README.md). It reports
+# differences; it does not fail on them.
+REGSTRESS_DIR := $(BUILD_DIR)/regstress
+
+$(REGSTRESS_DIR)/%.json: docs/datasheets/%.pdf tests/regstress/extract.py
+	@mkdir -p $(@D)
+	$(PYTHON) -B tests/regstress/extract.py $< $@
+
+check-registers: build $(REGSTRESS_DIR)/rp1-peripherals.json \
+		$(REGSTRESS_DIR)/rp2040-datasheet.json
+	$(PYTHON) -B tests/regstress/stress.py $(abspath $(QEMU_BIN)) \
+		$(filter %.json,$^) $(REGSTRESS_DIR)/report.json
+
 # QEMU's generic fuzzer (tests/qtest/fuzz) on the machine's devices, with
 # ASan and UBSan and no devices but those the targets use. Each target reads
 # and writes one group of the devices, and fills the memory these read, for
@@ -296,7 +312,8 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware scripts/host-tools \
                   $(wildcard tests/os/*.sh)
 PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot scripts/rpi5-vm \
-                  tests/fuzz tests/os tests/smoke
+                  tests/fuzz tests/os tests/regstress \
+                  tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)

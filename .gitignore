@@ -21,3 +21,7 @@
 __pycache__/
 .ruff_cache/
 *.py[co]
+
+# Fetched by docs/datasheets/fetch.sh, not redistributed
+/docs/datasheets/bcm2711-peripherals.pdf
+/docs/datasheets/raspberry-pi-5-*.pdf

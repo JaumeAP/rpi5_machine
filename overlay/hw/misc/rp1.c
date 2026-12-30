@@ -137,7 +137,6 @@ static const struct {
     { "rp1.busfabric-monitor", 0x0c0000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-axishim", 0x0c4000, RP1_BLOCK_SIZE },
     { "rp1.pads-eth",          0x0fc000, RP1_BLOCK_SIZE },
-    { "rp1.eth-cfg",           0x104000, RP1_BLOCK_SIZE },
     { "rp1.mipi0",             0x110000, 6 * RP1_BLOCK_SIZE },
     { "rp1.mipi1",             0x128000, 6 * RP1_BLOCK_SIZE },
     { "rp1.video-out-cfg",     0x140000, RP1_BLOCK_SIZE },
@@ -145,13 +144,11 @@ static const struct {
     { "rp1.video-out-dpi",     0x148000, RP1_BLOCK_SIZE },
     { "rp1.xosc",              0x150000, RP1_BLOCK_SIZE },
     { "rp1.watchdog",          0x154000, RP1_BLOCK_SIZE },
-    { "rp1.dma-tick",          0x158000, RP1_BLOCK_SIZE },
     { "rp1.usbhost0-cfg",      0x160000, RP1_BLOCK_SIZE },
     { "rp1.usbhost1-cfg",      0x164000, RP1_BLOCK_SIZE },
     { "rp1.rosc0",             0x168000, RP1_BLOCK_SIZE },
     { "rp1.rosc1",             0x16c000, RP1_BLOCK_SIZE },
     { "rp1.vbusctrl",          0x170000, RP1_BLOCK_SIZE },
-    { "rp1.ticks",             0x174000, RP1_BLOCK_SIZE },
     { "rp1.pio",               0x178000, RP1_BLOCK_SIZE },
     /*
      * Under the models, whose DWC3 has no device-mode registers: Linux
@@ -292,6 +289,84 @@ static RP1Atomic rp1_pcie_cfg_op(hwaddr offset)
     return op == RP1_ATOMIC_RW ? extract64(offset, 10, 2) : op;
 }
 
+/* The registers that are only storage, in rp1_regfile.h */
+static const RP1Reg *rp1_reg_find(const RP1Reg *regs, unsigned num,
+                                  hwaddr offset)
+{
+    for (unsigned i = 0; i < num; i++) {
+        if (regs[i].offset == offset) {
+            return &regs[i];
+        }
+    }
+    return NULL;
+}
+
+static uint32_t rp1_regfile_read(const RP1Reg *regs, unsigned num,
+                                 const uint32_t *values, hwaddr offset)
+{
+    const RP1Reg *r = rp1_reg_find(regs, num, offset);
+
+    if (!r) {
+        qemu_log_mask(LOG_UNIMP, "rp1: unmodelled register 0x%03" HWADDR_PRIx
+                      "\n", offset);
+        return 0;
+    }
+    return values[r - regs];
+}
+
+static void rp1_regfile_write(const RP1Reg *regs, unsigned num,
+                              uint32_t *values, hwaddr offset, RP1Atomic op,
+                              uint32_t value)
+{
+    const RP1Reg *r = rp1_reg_find(regs, num, offset);
+    uint32_t *v;
+
+    if (!r) {
+        qemu_log_mask(LOG_UNIMP, "rp1: unmodelled register 0x%03" HWADDR_PRIx
+                      "\n", offset);
+        return;
+    }
+    v = &values[r - regs];
+    *v = (*v & ~r->wmask) | (rp1_atomic_apply(op, *v, value) & r->wmask);
+}
+
+static void rp1_regfile_reset(const RP1Reg *regs, unsigned num,
+                              uint32_t *values)
+{
+    for (unsigned i = 0; i < num; i++) {
+        values[i] = regs[i].reset;
+    }
+}
+
+#define RP1_REGFILE_OPS(name, NAME)                                          \
+    static uint64_t rp1_##name##_read(void *opaque, hwaddr offset,           \
+                                      unsigned size)                         \
+    {                                                                        \
+        RP1State *s = RP1(opaque);                                           \
+                                                                             \
+        return rp1_regfile_read(rp1_##name##_regs, RP1_NUM_##NAME##_REGS,    \
+                                s->name, rp1_atomic_reg(offset));            \
+    }                                                                        \
+    static void rp1_##name##_write(void *opaque, hwaddr offset,              \
+                                   uint64_t value, unsigned size)            \
+    {                                                                        \
+        RP1State *s = RP1(opaque);                                           \
+                                                                             \
+        rp1_regfile_write(rp1_##name##_regs, RP1_NUM_##NAME##_REGS, s->name, \
+                          rp1_atomic_reg(offset), rp1_atomic_op(offset),     \
+                          value);                                            \
+    }                                                                        \
+    static const MemoryRegionOps rp1_##name##_ops = {                        \
+        .read = rp1_##name##_read,                                           \
+        .write = rp1_##name##_write,                                         \
+        .endianness = DEVICE_LITTLE_ENDIAN,                                  \
+        .valid = { .min_access_size = 4, .max_access_size = 4 },             \
+    };
+
+RP1_REGFILE_OPS(ticks, TICKS)
+RP1_REGFILE_OPS(dma_tick, DMA_TICK)
+RP1_REGFILE_OPS(eth_cfg, ETH_CFG)
+
 static uint64_t rp1_pcie_cfg_read(void *opaque, hwaddr offset, unsigned size)
 {
     RP1State *s = RP1(opaque);
@@ -313,8 +388,8 @@ static uint64_t rp1_pcie_cfg_read(void *opaque, hwaddr offset, unsigned size)
         value = s->lines >> 32;
         break;
     default:
-        qemu_log_mask(LOG_UNIMP, "%s: unmodelled register 0x%03" HWADDR_PRIx
-                      "\n", __func__, reg);
+        value = rp1_regfile_read(rp1_pcie_ext_regs, RP1_NUM_PCIE_EXT_REGS,
+                                 s->pcie_ext, reg);
         break;
     }
 
@@ -352,8 +427,8 @@ static void rp1_pcie_cfg_write(void *opaque, hwaddr offset, uint64_t value,
                       HWADDR_PRIx "\n", __func__, reg);
         break;
     default:
-        qemu_log_mask(LOG_UNIMP, "%s: unmodelled register 0x%03" HWADDR_PRIx
-                      "\n", __func__, reg);
+        rp1_regfile_write(rp1_pcie_ext_regs, RP1_NUM_PCIE_EXT_REGS,
+                          s->pcie_ext, reg, op, value);
         break;
     }
 }
@@ -722,6 +797,16 @@ static void rp1_init(Object *obj)
     memory_region_init_io(&s->pcie_cfg, obj, &rp1_pcie_cfg_ops, s,
                           "rp1.pcie-cfg", RP1_BLOCK_SIZE);
     memory_region_add_subregion(&s->periph, RP1_PCIE_CFG_BASE, &s->pcie_cfg);
+    memory_region_init_io(&s->ticks_mr, obj, &rp1_ticks_ops, s,
+                          "rp1.ticks", RP1_BLOCK_SIZE);
+    memory_region_add_subregion(&s->periph, RP1_TICKS_BASE, &s->ticks_mr);
+    memory_region_init_io(&s->dma_tick_mr, obj, &rp1_dma_tick_ops, s,
+                          "rp1.dma-tick", RP1_BLOCK_SIZE);
+    memory_region_add_subregion(&s->periph, RP1_DMA_TICK_BASE,
+                                &s->dma_tick_mr);
+    memory_region_init_io(&s->eth_cfg_mr, obj, &rp1_eth_cfg_ops, s,
+                          "rp1.eth-cfg", RP1_BLOCK_SIZE);
+    memory_region_add_subregion(&s->periph, RP1_ETH_CFG_BASE, &s->eth_cfg_mr);
 
     object_initialize_child(obj, "clocks", &s->clocks, TYPE_RP1_CLOCKS);
     object_initialize_child(obj, "gpio", &s->gpio, TYPE_RP1_GPIO);
@@ -766,6 +851,10 @@ static void rp1_reset_enter(Object *obj, ResetType type)
     s->lines = 0;
     s->masked = 0;
     s->asserted = 0;
+    rp1_regfile_reset(rp1_ticks_regs, RP1_NUM_TICKS_REGS, s->ticks);
+    rp1_regfile_reset(rp1_dma_tick_regs, RP1_NUM_DMA_TICK_REGS, s->dma_tick);
+    rp1_regfile_reset(rp1_eth_cfg_regs, RP1_NUM_ETH_CFG_REGS, s->eth_cfg);
+    rp1_regfile_reset(rp1_pcie_ext_regs, RP1_NUM_PCIE_EXT_REGS, s->pcie_ext);
 }
 
 /*
@@ -790,8 +879,8 @@ static const VMStateDescription vmstate_rp1 = {
     .name = TYPE_RP1,
     /* Before the USB controllers on it, which read the memory through it */
     .priority = MIG_PRI_IOMMU,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, RP1State),
         VMSTATE_STRUCT(parent_obj.exp.aer_log, RP1State, 0,
@@ -802,6 +891,10 @@ static const VMStateDescription vmstate_rp1 = {
         VMSTATE_UINT64(lines, RP1State),
         VMSTATE_UINT64(masked, RP1State),
         VMSTATE_UINT64(asserted, RP1State),
+        VMSTATE_UINT32_ARRAY(ticks, RP1State, RP1_NUM_TICKS_REGS),
+        VMSTATE_UINT32_ARRAY(dma_tick, RP1State, RP1_NUM_DMA_TICK_REGS),
+        VMSTATE_UINT32_ARRAY(eth_cfg, RP1State, RP1_NUM_ETH_CFG_REGS),
+        VMSTATE_UINT32_ARRAY(pcie_ext, RP1State, RP1_NUM_PCIE_EXT_REGS),
         VMSTATE_END_OF_LIST()
     }
 };
