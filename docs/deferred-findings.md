@@ -23,3 +23,4 @@ Low findings of the reviews that were left for later, one per line.
 - `scripts/rpi5-vm`: it walks the `-M`/`-machine` pairs as `rpi5-boot`'s `machine_serial` does; share one helper. A user's `-audiodev` with the id `audiodev0` may clash with the added `-audio`. The card is made with mode 0600. The module docstring's sentence on memory and network is badly wrapped.
 - `scripts/rpi5-boot`: the SD card's throttle waits inside `sd.c`'s synchronous transfers, with the BQL held, a few ms at a time while the card is busy; pace the SDHCI's completion on its transfer timer instead. The card's operations a second are not held.
 - `scripts/rpi5-vm`: no `--sd-speed` to pass to `rpi5-boot`.
+- `patches/0066`: no test of its own, and its message does not say that it also exempts virtio-blk's, SCSI's and NVMe's unmapping zero writes. The machine documentation does not say that `rpi5-boot` holds the SD card's speed.
