@@ -19,3 +19,5 @@ Low findings of the reviews that were left for later, one per line.
 - `overlay/tests/qtest/raspi5b-test.c`: the `adma2` loop over 1 and 2 blocks tests one path twice, and the FIFO's error path is untested; pass a length in bytes, one block and 100.
 - `scripts/qtest-loop`: each TEST lists every program again; a test that hangs for good blocks its worker and prints nothing; the documented `raspi5b-test -l` needs `QTEST_QEMU_BINARY`.
 - `scripts/rpi5-vm`: a SIGHUP or SIGTERM while the card is made leaves the partial file behind; handle both as `rpi5-boot`'s `stop` does.
+- `tests/smoke/test_rpi5_vm.py`: nothing tests that `download` uses `HttpsOnly`; answer `https_open` with a redirect to http.
+- `scripts/rpi5-vm`: it walks the `-M`/`-machine` pairs as `rpi5-boot`'s `machine_serial` does; share one helper. A user's `-audiodev` with the id `audiodev0` may clash with the added `-audio`. The card is made with mode 0600. The module docstring's sentence on memory and network is badly wrapped.
