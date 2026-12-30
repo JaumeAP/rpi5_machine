@@ -109,6 +109,13 @@ class QemuTreeTest(unittest.TestCase):
         self.tree('unapply')
         self.assertEqual(self.read(), lines())
 
+    def test_restored_file_is_patched_again(self):
+        self.patch(lines('one', 'old', 'three'))
+        self.tree('apply')
+        self.git('checkout', '--', 'f')
+        self.tree('apply')
+        self.assertEqual(self.read(), lines('one', 'old', 'three'))
+
     def test_change_absorbed_upstream_is_kept(self):
         self.patch(lines('one', 'old', 'three'))
         self.tree('apply')
