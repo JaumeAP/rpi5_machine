@@ -24,7 +24,7 @@ EXTRA_CONFIGURE_FLAGS ?=
 .DEFAULT_GOAL := build
 .PHONY: FORCE help setup apply unapply status configure build guest qtests check \
         check-qtest check-smoke check-minimal check-dt firmware check-firmware \
-        check-functional check-registers fuzz fuzz-build lint \
+        check-functional check-image check-registers fuzz fuzz-build lint \
         run-hello tools vm \
         clean distclean
 
@@ -44,6 +44,7 @@ help:
 	@echo 'firmware     build the pinned firmware check-firmware boots (network)'
 	@echo 'check-firmware boot real firmware with -bios (needs aarch64-linux-gnu-gcc)'
 	@echo 'check-functional boot in QEMU'\''s functional test runner (network)'
+	@echo 'check-image  boot the card image $$(IMAGE) of scripts/rpi5-image'
 	@echo 'check-registers stress the RP1 registers against the datasheets (pdfplumber)'
 	@echo 'fuzz         fuzz the devices, $$(FUZZ_TIME) seconds a target (needs clang)'
 	@echo 'lint         shellcheck the shell scripts, ruff the Python'
@@ -253,6 +254,13 @@ check-functional: build
 		pyvenv/bin/python3 -B \
 		$(CURDIR)/qemu/tests/functional/aarch64/test_raspi5b.py
 
+# The image of scripts/rpi5-image, built before (image/README.md)
+check-image: build
+	@[ -f '$(IMAGE)' ] || { echo 'check-image: set IMAGE to a card image' >&2; exit 1; }
+	IMAGE='$(abspath $(IMAGE))' QEMU=$(abspath $(QEMU_BIN)) \
+		DTMERGE=$(abspath $(DTMERGE)) \
+		$(PYTHON) -m unittest discover -s tests/image -v
+
 # Every register the datasheets describe, against the model: reset values,
 # patterns and the atomic aliases (tests/regstress/README.md). It reports
 # differences; it does not fail on them.
@@ -311,10 +319,11 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 # The repository's own scripts: the shell ones with shellcheck, the Python
 # ones with ruff, configured in ruff.toml
 SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware scripts/host-tools \
+                  scripts/rpi5-image \
                   speed/guest/bench.sh speed/guest/install.sh examples/pps.sh \
                   $(wildcard tests/os/*.sh)
 PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot scripts/rpi5-lab \
-                  scripts/rpi5-vm speed/pi5-speed tests/fuzz tests/os \
+                  scripts/rpi5-vm speed/pi5-speed tests/fuzz tests/image tests/os \
                   tests/regstress tests/smoke
 
 lint:

@@ -1,0 +1,17 @@
+The device tree of the Pi 5 with 64-bit memory sizes
+
+The trees that Raspberry Pi ships are built this way. Without it QEMU cannot
+describe 4 GiB of RAM, and the emulator does not boot.
+
+--- a/arch/arm64/boot/dts/broadcom/bcm2712-rpi-5-b.dts	2026-12-29 20:26:02.643050614 +0000
++++ b/arch/arm64/boot/dts/broadcom/bcm2712-rpi-5-b.dts	2026-12-29 20:26:02.648804091 +0000
+@@ -1,6 +1,9 @@
+ // SPDX-License-Identifier: (GPL-2.0 OR MIT)
+ /dts-v1/;
+ 
++/* As the firmware of a Pi 5 expects today: 64-bit memory sizes, like its own trees. */
++#define FIRMWARE_UPDATED
++
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/clock/rp1.h>
+ #include <dt-bindings/interrupt-controller/irq.h>

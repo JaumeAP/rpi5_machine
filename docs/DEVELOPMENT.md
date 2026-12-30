@@ -143,6 +143,7 @@ rebases cleanly onto new releases:
 | Record and replay: a recorded run of the suite and of Linux replays bit for bit | `test_replay` in the same files | `make check-smoke`, `make check-firmware` |
 | `scripts/rpi5-vm`: the card it makes from an image, here a small one | `tests/smoke/test_rpi5_vm.py` | `make check-smoke` |
 | Raspberry Pi OS under load for minutes (`stress.sh`), and each device (`devices.sh`) and the I2S sound (`sound.py`) through its drivers | `tests/os/` | by hand, [below](#raspberry-pi-os-under-load) |
+| The Linux of `image/`: it boots, gets an address and does not write to its card | `tests/image/` | `make check-image`, with the image that `scripts/rpi5-image` built |
 | Linux and UEFI firmware in QEMU's own test runner, with public images pinned by hash | `overlay/tests/functional/aarch64/test_raspi5b.py` | `make check-functional` |
 
 Each new device lands with a qtest for its registers and reset values. The

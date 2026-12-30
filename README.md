@@ -155,12 +155,15 @@ scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                tests boot; rpi5-boot: boots an SD card image as a Pi 5's
                firmware does; rpi5-lab: runs a program in a simulated Pi;
                qtest-loop: repeats board tests
+image/         a small Linux for the board, to put an application in, which
+               scripts/rpi5-image builds (image/README.md)
 speed/         an earlier limit to the speed of a Pi 5, for -accel hvf
 examples/      scenarios for rpi5-lab
 tests/guest/   bare-metal runtime, smoke guest and test suite, and a Linux
                /init for the rpi5-boot tests (clang + lld, no GCC)
 tests/smoke/   end-to-end tests that boot the guests
 tests/os/      checks that run in Raspberry Pi OS, by hand
+tests/image/   boots that Linux
 tests/configs/ QEMU device configurations for test builds
 docs/          plan, development guide, hardware reference
 ```
