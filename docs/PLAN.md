@@ -71,7 +71,7 @@ readable to QEMU developers and make rebasing onto new releases cheap.
 
 ## 2. Current state
 
-Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.9, WS7.11 and WS7.12, with WS7.10 deferred:
+Delivered so far: M1 (WS0.1–WS0.3, WS0.5, WS0.6, WS2.1, WS2.2, WS2.3a, WS2.4, WS2.5, WS3.2, WS3.6, WS9.2), M2 (WS1.2, WS1.5, WS3.1, WS3.3, WS3.4), M3 (WS2.3b–WS2.3e, WS2.6, WS3.5, WS4.1–WS4.6 and WS5.1, with WS5.2 deferred) and M4 (WS2.3f and WS6.1–WS6.5, with RP1's half of WS6.4 delivered in M5). M5 is WS7.1–WS7.12:
 
 | Area | State |
 | --- | --- |
@@ -2362,7 +2362,7 @@ Add a `raspi5b` entry to QEMU's generic MMIO fuzzer configuration
 (`tests/qtest/fuzz/generic_fuzz_configs.h`) covering our devices; fix
 what it finds.
 
-*Delivered for the RP1 (in M5):* seven targets, one for each kind of its
+*Delivered for the RP1 (in M5):* eight targets, one for each kind of its
 peripherals, which `make fuzz` builds with ASan and UBSan and runs; CI runs
 each for a minute. The fuzzer needed changes to run this board at all
 (`patches/0046-*`): its executables lacked the Arm stubs, a clock step failed
@@ -2525,5 +2525,5 @@ pin them check the model against itself, not against silicon.
 | P38 | the BCM2711's EMMC2: its capabilities, which are from the log of one Pi 4, what it does with an access of 8 or 16 bits, and which writes it loses | `overlay/hw/sd/bcm2711_emmc2.c` | `overlay/tests/qtest/bcm2711-emmc2-test.c` | WS5.4 |
 | P39 | the size the Pi 4's firmware writes to `emmc2bus`'s `dma-ranges` for the C0 stepping | `patches/0059-*` (`hw/arm/raspi4b.c`) | — | WS5.4 |
 | P40 | a Pi 5 core's speed at the load that times the host for `cpu-speed=pi5`, now derived from one published 7-Zip 16.02 result (3305 MIPS, one thread; [sbc-bench](https://github.com/ThomasKaiser/sbc-bench/blob/master/results/8-NK.txt)); run the load, and 7-Zip, on a board. On an Apple M5 Max the held guest averaged within 1% of that over four runs, each within 5%; against the same source it ran 23% faster with four threads, 24% faster in floating point and 11 times faster in memory copies | `overlay/hw/arm/raspi5b_speed.c` (`SPEED_PI5`) | — | WS0.4 |
-| P41 | the RP1's DMA controller: `COMPVER` (from the datasheet's 1.02a) and the reset values of the interrupt enables; that software's reset leaves `CFG`; and a list item's `status` and cleared `LLI_VALID`, written back as Linux's driver expects | `overlay/hw/dma/dw_axi_dmac.c`, `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |
+| P41 | the RP1's DMA controller: `COMPVER` (from the datasheet's 1.02a) and the reset values of the interrupt enables; that software's reset leaves `CFG`; that disabling a channel ends its suspension; and a list item's `status` and cleared `LLI_VALID`, written back as Linux's driver expects | `overlay/hw/dma/dw_axi_dmac.c`, `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |
 | P42 | the RP1's I²S controllers: `COMP_PARAM_1` and `COMP_PARAM_2`, which follow the datasheet's configuration, and the reset values of the FIFOs' thresholds | `overlay/hw/audio/designware_i2s.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |

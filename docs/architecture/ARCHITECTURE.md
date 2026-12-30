@@ -6,7 +6,6 @@ design. Paths are relative to the repository root.
 It was written from the files in this repository only. The `qemu/` and
 `rpi-utils/` submodules were not checked out, so statements about upstream
 QEMU behaviour rest on how this repository uses it, or on its patches.
-`vendor/` and `.claude/` are assistant tooling and are not described.
 
 ## 1. Purpose
 

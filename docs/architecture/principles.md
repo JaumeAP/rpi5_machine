@@ -19,9 +19,6 @@ author. Not intended to go upstream.
 
 ## Accepted trade-offs
 
-## Not worth reviewing
-- `vendor/`, `.claude/` (assistant tooling).
-
 ## Open questions
 - Is fidelity to real hardware the top driver? (assumed yes)
 - Is a Raspberry Pi 5 board available to compare against? (assumed no)
