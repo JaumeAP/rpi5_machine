@@ -66,6 +66,8 @@ struct DWAPBSSIState {
     uint32_t dmatdlr;
     uint32_t dmardlr;
     uint32_t rx_sample_dly;
+    uint32_t spi_ctrlr0;
+    uint32_t txd_drive_edge;
     bool enabled;
 
     bool transferring;          /* the selected chip selects are asserted */

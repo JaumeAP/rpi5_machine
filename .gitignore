@@ -2,6 +2,7 @@
 /build/
 /build-minimal/
 /build-fuzz/
+/build-fast/
 
 # Bare-metal guest objects
 /tests/guest/build/
@@ -21,3 +22,7 @@
 __pycache__/
 .ruff_cache/
 *.py[co]
+
+# Fetched by docs/datasheets/fetch.sh, not redistributed
+/docs/datasheets/bcm2711-peripherals.pdf
+/docs/datasheets/raspberry-pi-5-*.pdf

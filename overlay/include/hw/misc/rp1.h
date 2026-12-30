@@ -18,6 +18,7 @@
 #include "hw/misc/rp1_adc.h"
 #include "hw/misc/rp1_clocks.h"
 #include "hw/misc/rp1_pwm.h"
+#include "hw/misc/rp1_regfile.h"
 #include "hw/net/cadence_gem.h"
 #include "hw/pci/pci_device.h"
 #include "hw/sd/rp1_sdio.h"
@@ -67,7 +68,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_SYS_RIO_BASE        0x0e0000
 #define RP1_PADS_BASE           0x0f0000
 #define RP1_ETH_BASE            0x100000
+#define RP1_ETH_CFG_BASE        0x104000
 #define RP1_PCIE_CFG_BASE       0x108000
+#define RP1_DMA_TICK_BASE       0x158000
+#define RP1_TICKS_BASE          0x174000
 #define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_DMA_BASE            0x188000
 #define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
@@ -143,6 +147,9 @@ struct RP1State {
     MemoryRegion sram;              /* BAR2 */
     MemoryRegion sysinfo;
     MemoryRegion pcie_cfg;
+    MemoryRegion ticks_mr;
+    MemoryRegion dma_tick_mr;
+    MemoryRegion eth_cfg_mr;
     MemoryRegion dma;               /* what the bus-mastering blocks see */
     MemoryRegion dma_pcie;
     MemoryRegion dma_sram;
@@ -169,6 +176,10 @@ struct RP1State {
     uint64_t lines;                 /* the interrupt sources' levels */
     uint64_t masked;                /* waiting for IACK */
     uint64_t asserted;              /* what the MSI-X edge detector last saw */
+    uint32_t ticks[RP1_NUM_TICKS_REGS];
+    uint32_t dma_tick[RP1_NUM_DMA_TICK_REGS];
+    uint32_t eth_cfg[RP1_NUM_ETH_CFG_REGS];
+    uint32_t pcie_ext[RP1_NUM_PCIE_EXT_REGS];
 };
 
 #endif /* HW_MISC_RP1_H */

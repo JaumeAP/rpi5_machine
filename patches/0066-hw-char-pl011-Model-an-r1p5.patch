@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 04:07:24 +0000
+Subject: [PATCH] hw/char/pl011: Model an r1p5 when a board asks for it
+
+The RP1 datasheet gives its UARTs as r1p5: PeriphID2 reads 0x34, and
+reserved bits are not stored.
+---
+ hw/char/pl011.c         | 27 +++++++++++++++++++++------
+ include/hw/char/pl011.h |  1 +
+ 2 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/hw/char/pl011.c b/hw/char/pl011.c
+index 5ad9e73..87260cc 100644
+--- a/hw/char/pl011.c
++++ b/hw/char/pl011.c
+@@ -98,6 +98,9 @@ DeviceState *pl011_create(hwaddr addr, qemu_irq irq, Chardev *chr)
+ 
+ static const unsigned char pl011_id_arm[8] =
+   { 0x11, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1 };
++/* r1p5: the revision in PeriphID2 is 3 */
++static const unsigned char pl011_id_arm_r1p5[8] =
++  { 0x11, 0x10, 0x34, 0x00, 0x0d, 0xf0, 0x05, 0xb1 };
+ static const unsigned char pl011_id_luminary[8] =
+   { 0x11, 0x00, 0x18, 0x01, 0x0d, 0xf0, 0x05, 0xb1 };
+ 
+@@ -430,6 +433,12 @@ static inline void pl011_set_break(PL011State *s, int brk_enable)
+     qemu_chr_fe_ioctl(&s->chr, CHR_IOCTL_SERIAL_SET_BREAK, &brk_enable);
+ }
+ 
++/* An r1p5's reserved bits are not stored; other boards keep what they had */
++static uint32_t pl011_mask(const PL011State *s, uint32_t implemented)
++{
++    return s->r1p5 ? implemented : UINT32_MAX;
++}
++
+ static void pl011_write(void *opaque, hwaddr offset,
+                         uint64_t value, unsigned size)
+ {
+@@ -450,7 +459,7 @@ static void pl011_write(void *opaque, hwaddr offset,
+         /* Writes to Flag register are ignored.  */
+         break;
+     case 8: /* UARTILPR */
+-        s->ilpr = value;
++        s->ilpr = value & pl011_mask(s, 0xff);
+         break;
+     case 9: /* UARTIBRD */
+         s->ibrd = value & IBRD_MASK;
+@@ -471,7 +480,7 @@ static void pl011_write(void *opaque, hwaddr offset,
+             pl011_set_break(s, break_enable);
+             pl011_loopback_break(s, break_enable);
+         }
+-        s->lcr = value;
++        s->lcr = value & pl011_mask(s, 0xff);
+         pl011_set_read_trigger(s);
+         break;
+     case 12: /* UARTCR */
+@@ -480,15 +489,15 @@ static void pl011_write(void *opaque, hwaddr offset,
+             /* Re-arm the log warning when the guest toggles UARTEN */
+             s->logged_disabled_uart = false;
+         }
+-        s->cr = value;
++        s->cr = value & pl011_mask(s, 0xff87);
+         pl011_loopback_mdmctrl(s);
+         break;
+     case 13: /* UARTIFS */
+-        s->ifl = value;
++        s->ifl = value & pl011_mask(s, 0x3f);
+         pl011_set_read_trigger(s);
+         break;
+     case 14: /* UARTIMSC */
+-        s->int_enabled = value;
++        s->int_enabled = value & pl011_mask(s, 0x7ff);
+         pl011_update(s);
+         break;
+     case 17: /* UARTICR */
+@@ -496,7 +505,7 @@ static void pl011_write(void *opaque, hwaddr offset,
+         pl011_update(s);
+         break;
+     case 18: /* UARTDMACR */
+-        s->dmacr = value;
++        s->dmacr = value & pl011_mask(s, 0x7);
+         if (value & 3) {
+             qemu_log_mask(LOG_UNIMP, "pl011: DMA not implemented\n");
+         }
+@@ -644,6 +653,7 @@ static const VMStateDescription vmstate_pl011 = {
+ static const Property pl011_properties[] = {
+     DEFINE_PROP_CHR("chardev", PL011State, chr),
+     DEFINE_PROP_BOOL("migrate-clk", PL011State, migrate_clk, true),
++    DEFINE_PROP_BOOL("r1p5", PL011State, r1p5, false),
+ };
+ 
+ static void pl011_init(Object *obj)
+@@ -684,6 +694,11 @@ static int pl011_be_change(void *opaque)
+ 
+ static void pl011_realize(DeviceState *dev, Error **errp)
+ {
++    PL011State *ps = PL011(dev);
++
++    if (ps->r1p5) {
++        ps->id = pl011_id_arm_r1p5;
++    }
+     PL011State *s = PL011(dev);
+ 
+     pl011_set_handlers(s);
+diff --git a/include/hw/char/pl011.h b/include/hw/char/pl011.h
+index 5695787..f444fc5 100644
+--- a/include/hw/char/pl011.h
++++ b/include/hw/char/pl011.h
+@@ -51,6 +51,7 @@ struct PL011State {
+     qemu_irq irq[6];
+     Clock *clk;
+     bool migrate_clk;
++    bool r1p5;
+     bool logged_disabled_uart;
+     const unsigned char *id;
+     /*

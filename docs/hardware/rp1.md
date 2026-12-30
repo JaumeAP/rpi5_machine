@@ -193,6 +193,13 @@ Linux's `rp1-mailbox` and `rp1-firmware` ask it for the PIO, whose client is
 disables their nodes. The analogue audio, the video blocks (CSI, DSI, DPI,
 VEC) and the PIO have none either.
 
+## Registers without a function
+
+`TICKS`, `DMA_TICK`, `ETH_CFG` and the `PCIE_CFG` registers beyond the
+interrupt logic are storage: the datasheet's writable bits and reset values
+(`rp1_regfile.h`, written by `tests/regstress/gen_header.py`), and nothing
+behind them.
+
 ## Ethernet
 
 A Cadence GEM_GXL 1p09 at `0x10_0000`, without the atomic aliases, whose
@@ -209,7 +216,7 @@ address 1. RP1's GPIO 32 resets it, active low.
 
 `eth_cfg` at `0x10_4000` (RGMII status, clock control, the time stamp
 unit's count) is documented in section 7.1. No Linux driver uses it, and it
-has no model.
+has no model beyond its registers' storage.
 
 ## USB
 
