@@ -15,17 +15,21 @@ It compares the model with documents, not with a Raspberry Pi 5.
 | --- | --- | --- | --- |
 | `PADS_BANK0`, `TICKS`, `DMA_TICK`, `PCIE_CFG`, `ETH_CFG` (RP1) | 176 | 0 | |
 | `IO_BANK0` (RP1) | 66 | 28 | `GPIOn_STATUS` shows the pin's level after a reset: depends on the pin |
-| `PWM` (RP1) | 50 | 2 | `INTR` reads `0x14` after a reset: raw status, open |
+| `PWM` (RP1) | 50 | 2 | `INTR` reads `0x14` after a reset: raw status of an empty FIFO, see below |
 | `UART` (RP2040) | 132 | 0 | |
 | `I2C` (RP2040) | 273 | 84 | see below |
 | `SSI` (RP2040) | 196 | 84 | see below |
-| `ADC` (RP2040) | 9 | 2 | open |
+| `ADC` (RP2040) | 9 | 2 | see below |
 
-What is left of I2C and SSI is not changed: the RP2040's value is not the
-RP1's, or nothing says what the RP1's is.
+What is left of PWM, ADC, I2C and SSI is not changed: the model does what
+the datasheet's text says, the RP2040's value is not the RP1's, or nothing
+says what the RP1's is.
 
 | Difference | Why it stays |
 | --- | --- |
+| PWM `INTR` | `FIFO_EMPTY`: the FIFO is empty. `DREQ_ACTIVE`: the FIFO's level, 0, is at most `THRESHOLD`, 0, whatever `DREQ_EN` says (`FIFO_CTRL`). The table shows 0 for both |
+| ADC `FCS` | `EMPTY`: the FIFO is empty; the table shows 0 |
+| ADC `CS` | a write with `START_ONCE` converts, and round robin then moves `AINSEL` on |
 | `IC_COMP_VERSION`, `SSI_VERSION_ID` | the RP1 datasheet's later versions |
 | `IC_RX_TL`, `IC_TX_TL`, `TXFTLR`, `RXFTLR`, `DMATDLR`, `DMARDLR`, `IC_DMA_TDLR`, `IC_DMA_RDLR`, `SER` | follow the RP1's FIFO depth and chip selects |
 | `IC_ENABLE` | `ABORT` is cleared by the hardware |
