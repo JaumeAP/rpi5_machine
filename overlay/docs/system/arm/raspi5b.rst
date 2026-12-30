@@ -196,6 +196,25 @@ an ELF file (entered at its entry point). With ``secure=on`` and no
 boards, and the device tree of an ELF file goes at the base of RAM if it
 fits below the image.
 
+Running on a Mac's own cores with ``-accel hvf``
+------------------------------------------------
+
+On an Apple silicon Mac, ``-accel hvf`` runs the guest's code on the host's
+cores through Hypervisor.framework, many times faster than TCG. The devices,
+the memory map and the device tree stay the Raspberry Pi 5's, but the CPU
+does not:
+
+* the guest starts in EL1, without EL2 or EL3, so ``secure=on`` and ``-bios``
+  are refused and the guest cannot be a hypervisor;
+* ``MIDR_EL1`` and the ID registers are the host's, not a Cortex-A76's,
+  although the device tree still names one;
+* the generic timer counts at the host's frequency, not at 54 MHz, and only
+  the virtual timer raises interrupts;
+* record/replay needs TCG.
+
+Raspberry Pi OS boots this way. Nothing about its speed resembles a Raspberry
+Pi 5's.
+
 BCM2712 steppings
 -----------------
 

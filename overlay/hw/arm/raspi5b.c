@@ -1844,6 +1844,25 @@ static void raspi5b_machine_instance_init(Object *obj)
     s->builtin_dtb = true;
 }
 
+/*
+ * For hvf, whose default of 36 bits ends below the BCM2712's peripherals:
+ * the PCIe2 window, the map's last, ends at 128 GiB
+ */
+static int raspi5b_get_physical_address_range(MachineState *ms,
+                                              int default_ipa_size,
+                                              int max_ipa_size)
+{
+    const int needed = 37;
+
+    if (max_ipa_size < needed) {
+        error_report("raspi5b needs %d bits of physical address, and the "
+                     "host's hypervisor has %d", needed, max_ipa_size);
+        return -1;
+    }
+    /* Both sizes are ones that ID_AA64MMFR0_EL1.PARange can hold */
+    return default_ipa_size >= needed ? default_ipa_size : max_ipa_size;
+}
+
 static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
 {
     static const char *const valid_cpu_types[] = {
@@ -1854,6 +1873,7 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
 
     mc->desc = "Raspberry Pi 5 Model B (BCM2712)";
     mc->init = raspi5b_machine_init;
+    mc->get_physical_address_range = raspi5b_get_physical_address_range;
     mc->default_cpu_type = valid_cpu_types[0];
     mc->valid_cpu_types = valid_cpu_types;
     mc->min_cpus = 1;
@@ -1877,7 +1897,8 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
         "When off (the default), QEMU provides PSCI in place of the "
         "firmware's TF-A BL31, which -bios loads when on. A Linux "
         "Image given with -kernel starts at EL2 either way; EL3 "
-        "needs -bios or an ELF -kernel");
+        "needs -bios or an ELF -kernel. Not available with hvf, which "
+        "starts the guest at EL1");
 
     object_class_property_add_str(oc, "soc-stepping", raspi5b_get_stepping,
                                   raspi5b_set_stepping);

@@ -178,6 +178,9 @@ the armstub where they are; TF-A then provides PSCI and enters the kernel
 at EL2. Full details, including device-tree handling, are in [the machine
 documentation](overlay/docs/system/arm/raspi5b.rst).
 
+On an Apple silicon Mac, `-accel hvf` runs an OS on the Mac's own cores, much
+faster, at EL1 and with the Mac's CPU in place of the Cortex-A76.
+
 ### Booting an SD card image
 
 `scripts/rpi5-boot` boots a Raspberry Pi OS image as a Pi 5 boots its card,

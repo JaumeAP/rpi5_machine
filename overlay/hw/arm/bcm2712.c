@@ -27,6 +27,7 @@
 #include "qobject/qlist.h"
 #include "system/address-spaces.h"
 #include "system/device_tree.h"
+#include "system/hvf.h"
 #include "system/system.h"
 #include <libfdt.h>
 
@@ -276,11 +277,24 @@ static void bcm2712_create_catchall(BCM2712Device dev)
 
 static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
 {
+    /*
+     * Hypervisor.framework runs the host's own cores, without EL3, and with
+     * their counter's frequency in place of 54 MHz. They have no EL2 either:
+     * the framework does not report the moves between EL2 and EL1 that a
+     * GICv2 outside the kernel has to follow, so the guest starts in EL1.
+     */
+    const char *cpu_type = hvf_enabled() ? ARM_CPU_TYPE_NAME("host")
+                                         : ARM_CPU_TYPE_NAME("cortex-a76");
+
+    if (hvf_enabled() && s->has_el3) {
+        error_setg(errp, "the hvf accelerator cannot run a guest at EL3");
+        return false;
+    }
+
     for (unsigned i = 0; i < s->num_cpus; i++) {
         Object *cpu;
 
-        object_initialize_child(OBJECT(s), "cpu[*]", &s->cpu[i],
-                                ARM_CPU_TYPE_NAME("cortex-a76"));
+        object_initialize_child(OBJECT(s), "cpu[*]", &s->cpu[i], cpu_type);
         cpu = OBJECT(&s->cpu[i]);
 
         /*
@@ -298,7 +312,9 @@ static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
          * Without EL3 the guest starts in EL2, as it does when the VideoCore
          * firmware hands over through its resident TF-A BL31.
          */
-        object_property_set_bool(cpu, "has_el3", s->has_el3, &error_abort);
+        if (!hvf_enabled()) {
+            object_property_set_bool(cpu, "has_el3", s->has_el3, &error_abort);
+        }
 
         if (!qdev_realize(DEVICE(cpu), NULL, errp)) {
             return false;
