@@ -283,9 +283,6 @@ static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
      * the framework does not report the moves between EL2 and EL1 that a
      * GICv2 outside the kernel has to follow, so the guest starts in EL1.
      */
-    const char *cpu_type = hvf_enabled() ? ARM_CPU_TYPE_NAME("host")
-                                         : ARM_CPU_TYPE_NAME("cortex-a76");
-
     if (hvf_enabled() && s->has_el3) {
         error_setg(errp, "the hvf accelerator cannot run a guest at EL3");
         return false;
@@ -294,7 +291,8 @@ static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
     for (unsigned i = 0; i < s->num_cpus; i++) {
         Object *cpu;
 
-        object_initialize_child(OBJECT(s), "cpu[*]", &s->cpu[i], cpu_type);
+        object_initialize_child(OBJECT(s), "cpu[*]", &s->cpu[i],
+                                s->cpu_type);
         cpu = OBJECT(&s->cpu[i]);
 
         /*
@@ -310,9 +308,10 @@ static bool bcm2712_realize_cpus(BCM2712State *s, Error **errp)
                                  &error_abort);
         /*
          * Without EL3 the guest starts in EL2, as it does when the VideoCore
-         * firmware hands over through its resident TF-A BL31.
+         * firmware hands over through its resident TF-A BL31. The host's CPU
+         * has neither, nor the property.
          */
-        if (!hvf_enabled()) {
+        if (object_property_find(cpu, "has_el3")) {
             object_property_set_bool(cpu, "has_el3", s->has_el3, &error_abort);
         }
 
@@ -1673,6 +1672,7 @@ void bcm2712_fdt_populate(BCM2712State *s, void *fdt)
 
 static const Property bcm2712_properties[] = {
     DEFINE_PROP_UINT32("num-cpus", BCM2712State, num_cpus, BCM2712_NUM_CPUS),
+    DEFINE_PROP_STRING("cpu-type", BCM2712State, cpu_type),
     DEFINE_PROP_BOOL("has-el3", BCM2712State, has_el3, false),
     DEFINE_PROP_UINT8("stepping", BCM2712State, stepping, BCM2712_C1),
     DEFINE_PROP_LINK("ram", BCM2712State, ram, TYPE_MEMORY_REGION,

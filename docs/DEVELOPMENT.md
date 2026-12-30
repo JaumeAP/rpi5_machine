@@ -60,8 +60,8 @@ its message, author and date (parsed with `git mailinfo`), so an unchanged
 tree reproduces the patch byte for byte. Files named after the patch are
 added to it. When several patches change the same file, make each change
 and refresh its patch in series order: a patch takes every change to its
-files that no later patch holds. The script needs bash 4 and GNU coreutils (`realpath
---relative-to`); on macOS install `coreutils` from Homebrew.
+files that no later patch holds. The script runs with macOS's own
+bash 3.2 and tools as well as with GNU's.
 
 `make status` lists edits in `qemu/` that belong to no patch or overlay file;
 they are not tracked by this repository and will be lost by `make unapply`.
@@ -81,6 +81,10 @@ make apply            # fix any patch that no longer applies, then refresh it
 make build check lint
 git add qemu patches overlay && git commit
 ```
+
+Before the commit, also run `make build` and `tests/smoke/test_hvf.py` on a
+Mac with Apple silicon: CI compiles the hvf code on one, but boots a guest
+with it only if the runner has Hypervisor.framework.
 
 Upstream API churn (header moves such as `hw/boards.h` becoming
 `hw/core/boards.h` in 11.x) shows up as build failures in overlay sources.
@@ -122,6 +126,7 @@ rebases cleanly onto new releases:
 | Register-level device tests | `overlay/tests/qtest/*-test.c` | `make check-qtest` |
 | Bare-metal guests and test suite over UART ([format](../tests/guest/README.md)) | `tests/guest/`, `tests/smoke/test_hello.py`, `test_suite.py` | `make check-smoke` |
 | The `-bios` handoff: firmware started at EL3 with the kernel, initrd and device tree where the Pi's firmware puts them | `tests/smoke/test_bios.py` | `make check-smoke` |
+| The machine on a Mac's own cores (`-accel hvf`): its entry level, CPU type and speed option; skipped on other hosts | `tests/smoke/test_hvf.py` | `make check-smoke` |
 | Kconfig resolves the machine's devices in a QEMU whose only board is `raspi5b` (configure only) | `tests/configs/raspi5b-only.mak` | `make check-minimal` |
 | The device tree the guest gets: each firmware change, the built-in tree against a checked-in dump (`raspi5b-builtin-tree.txt`), and what each boot gets across resets and migration | `tests/smoke/test_dtb.py` | `make check-smoke` |
 | Built-in device tree against the Linux bindings (dt-schema) | `tests/smoke/test_dt_schema.py` | `make check-dt` |

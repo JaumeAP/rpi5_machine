@@ -103,6 +103,17 @@ def diff(old, new):
     return lines
 
 
+def enabled(tree):
+    """The first compatible of every device in @tree that an OS would take
+    as present: enabled, and so is every node above it"""
+    off = [path + "/" for path, props in tree.items()
+           if props.get("status", b"okay\0") not in (b"okay\0", b"ok\0")]
+    return sorted({props["compatible"].split(b"\0")[0].decode()
+                   for path, props in tree.items()
+                   if "compatible" in props
+                   and not (path + "/").startswith(tuple(off))})
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 2:
         print("\n".join(dump(load(sys.argv[1]))))

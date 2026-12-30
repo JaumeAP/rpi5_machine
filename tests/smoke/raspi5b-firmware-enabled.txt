@@ -1,0 +1,52 @@
+# The devices that raspi5b leaves enabled in the firmware's device tree
+# (bcm2712-rpi-5-b.dtb as scripts/firmware pins it), by their first
+# compatible: each has a model, or needs none. One that a new firmware adds
+# goes here once it has, and in raspi5b_unmodelled_compatibles until then.
+arm,armv8-timer
+arm,cortex-a76
+arm,cortex-a76-pmu
+arm,gic-400
+arm,pl011-axi
+arm,psci-1.0
+brcm,bcm2711-avs-monitor
+brcm,bcm2711-rng200
+brcm,bcm2711-thermal
+brcm,bcm2712-mip
+brcm,bcm2712-pcie
+brcm,bcm2712-pm
+brcm,bcm2712-sdhci
+brcm,bcm2712c0-aon-pinctrl
+brcm,bcm2712c0-pinctrl
+brcm,bcm2835-mbox
+brcm,bcm2835-system-timer
+brcm,bcm7216-pcie-sata-rescal
+brcm,bcm7271-l2-intc
+brcm,bcm7271-uart
+brcm,brcmstb-gpio
+brcm,brcmstb-reset
+brcm,l2-intc
+cache
+fixed-clock
+gpio-keys
+gpio-leds
+mmio-sram
+raspberrypi,5-model-b
+raspberrypi,bcm2835-firmware
+raspberrypi,bcm2835-power
+raspberrypi,bootloader-config
+raspberrypi,firmware-clocks
+raspberrypi,firmware-reset
+raspberrypi,gpiomem
+raspberrypi,rp1-adc
+raspberrypi,rp1-clocks
+raspberrypi,rp1-gem
+raspberrypi,rp1-gpio
+raspberrypi,rp1-shmem
+raspberrypi,rpi-rtc
+raspberrypi,vcio
+regulator-fixed
+regulator-gpio
+shared-dma-pool
+simple-bus
+snps,dwc3
+usb-nop-xceiv

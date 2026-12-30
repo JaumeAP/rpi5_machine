@@ -10,12 +10,13 @@ the PTP event registers are not modelled.
 
 Signed-off-by: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
 ---
- hw/net/cadence_gem.c         | 206 +++++++++++++++++++++++++++++++++++
- include/hw/net/cadence_gem.h |   9 ++
- 2 files changed, 215 insertions(+)
+ hw/net/cadence_gem.c         | 129 +++++++++++++++++++++++++++++++++++
+ hw/net/meson.build           |   5 +-
+ include/hw/net/cadence_gem.h |   4 ++
+ 3 files changed, 137 insertions(+), 1 deletion(-)
 
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index d7b46ce..8213f91 100644
+index d7b46ce8..a92f5d6b 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -271,6 +271,8 @@ REG32(RXIPCSERRCNT, 0x1a8) /* IP header Checksum Err Counter */
@@ -38,92 +39,14 @@ index d7b46ce..8213f91 100644
  REG32(TRANSMIT_Q1_PTR, 0x440)
  REG32(TRANSMIT_Q7_PTR, 0x458)
  
-@@ -553,6 +559,114 @@ static inline void rx_desc_set_sar(uint32_t *desc, int sar_idx)
+@@ -553,6 +559,36 @@ static inline void rx_desc_set_sar(uint32_t *desc, int sar_idx)
      desc[1] |= R_DESC_1_RX_SAR_MATCH;
  }
  
-+/* Which frames a descriptor time stamp mode asks for */
-+#define GEM_TSMODE_DISABLED     0
-+#define GEM_TSMODE_PTP_EVENT    1
-+#define GEM_TSMODE_PTP          2
-+#define GEM_TSMODE_ALL          3
-+
 +#define DESC_1_TX_TS_VALID      (1 << 23)
 +#define DESC_0_RX_TS_VALID      (1 << 2)
 +
 +#define GEM_DCFG5_TSU           (1 << 8)
-+
-+/*
-+ * The mode that a frame needs: GEM_TSMODE_PTP_EVENT for a PTP event message,
-+ * GEM_TSMODE_PTP for another PTP message, GEM_TSMODE_ALL for the rest.
-+ */
-+static unsigned gem_ts_class(const uint8_t *buf, size_t len)
-+{
-+    size_t l3 = ETH_HLEN, l4;
-+    uint16_t type, port;
-+    uint8_t proto;
-+
-+    if (len < ETH_HLEN) {
-+        return GEM_TSMODE_ALL;
-+    }
-+    type = lduw_be_p(buf + 12);
-+    if (type == ETH_P_VLAN && len >= l3 + 4) {
-+        type = lduw_be_p(buf + l3 + 2);
-+        l3 += 4;
-+    }
-+    if (type == 0x88f7 && len > l3) {
-+        /* PTP over Ethernet: message types below 8 are events */
-+        return (buf[l3] & 0xf) < 8 ? GEM_TSMODE_PTP_EVENT : GEM_TSMODE_PTP;
-+    }
-+    if (type == ETH_P_IP && len >= l3 + 20) {
-+        proto = buf[l3 + 9];
-+        l4 = l3 + (buf[l3] & 0xf) * 4;
-+    } else if (type == ETH_P_IPV6 && len >= l3 + 40) {
-+        proto = buf[l3 + 6];
-+        l4 = l3 + 40;
-+    } else {
-+        return GEM_TSMODE_ALL;
-+    }
-+    if (proto != IP_PROTO_UDP || len < l4 + 4) {
-+        return GEM_TSMODE_ALL;
-+    }
-+    port = lduw_be_p(buf + l4 + 2);
-+    return port == 319 ? GEM_TSMODE_PTP_EVENT :
-+           port == 320 ? GEM_TSMODE_PTP : GEM_TSMODE_ALL;
-+}
-+
-+/* The time of the time stamp unit now */
-+static void gem_tsu_get(CadenceGEMState *s, uint64_t *sec, uint32_t *nsec)
-+{
-+    int64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->tsu_anchor;
-+    /* The increment that keeps step with the virtual clock */
-+    uint32_t nominal = (NANOSECONDS_PER_SECOND << 24) / s->tsu_clk_hz;
-+    uint64_t ns = s->tsu_nsec + muldiv64(elapsed, s->tsu_incr, nominal);
-+
-+    *sec = s->tsu_sec + ns / NANOSECONDS_PER_SECOND;
-+    *nsec = ns % NANOSECONDS_PER_SECOND;
-+}
-+
-+/* Start counting again from the present time, before changing it or its rate */
-+static void gem_tsu_rebase(CadenceGEMState *s)
-+{
-+    gem_tsu_get(s, &s->tsu_sec, &s->tsu_nsec);
-+    s->tsu_anchor = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-+}
-+
-+static void gem_tsu_adjust(CadenceGEMState *s, uint32_t val)
-+{
-+    int64_t ns = val & MAKE_64BIT_MASK(0, 30);
-+
-+    gem_tsu_rebase(s);
-+    ns = (int64_t)s->tsu_nsec + (val & BIT(31) ? -ns : ns);
-+    while (ns < 0) {
-+        ns += NANOSECONDS_PER_SECOND;
-+        s->tsu_sec--;
-+    }
-+    s->tsu_sec += ns / NANOSECONDS_PER_SECOND;
-+    s->tsu_nsec = ns % NANOSECONDS_PER_SECOND;
-+}
 +
 +/*
 + * Put the present time in the last two words of a descriptor, if @ctrl asks
@@ -143,7 +66,7 @@ index d7b46ce..8213f91 100644
 +        mode == GEM_TSMODE_DISABLED || gem_ts_class(buf, len) > mode) {
 +        return false;
 +    }
-+    gem_tsu_get(s, &sec, &nsec);
++    gem_tsu_get(&s->tsu_clock, &sec, &nsec);
 +    words = gem_get_desc_len(s, rx);
 +    desc[words - 2] = nsec | (uint32_t)(sec & 3) << 30;
 +    desc[words - 1] = (sec >> 2) & 0xf;
@@ -153,21 +76,29 @@ index d7b46ce..8213f91 100644
  /* The broadcast MAC address: 0xFFFFFFFFFFFF */
  static const uint8_t broadcast_addr[] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
  
-@@ -1207,6 +1321,13 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1083,6 +1119,7 @@ static void gem_get_rx_desc(CadenceGEMState *s, int q)
+ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+ {
+     CadenceGEMState *s = qemu_get_nic_opaque(nc);
++    const size_t frame_len = size;  /* without padding or FCS */
+     unsigned   rxbufsize, bytes_to_copy;
+     unsigned   rxbuf_offset;
+     uint8_t   *rxbuf_ptr;
+@@ -1207,6 +1244,13 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
          }
          rx_desc_set_ownership(s->rx_desc[q]);
  
 +        /* The time stamp goes in the descriptor that ends the frame */
 +        if (bytes_to_copy == 0 &&
-+            gem_tsu_stamp(s, s->regs[R_RXBDCTRL], true, buf, size,
-+                          s->rx_desc[q])) {
++            gem_tsu_stamp(s, s->regs[R_RXBDCTRL], true, buf,
++                          frame_len, s->rx_desc[q])) {
 +            s->rx_desc[q][0] |= DESC_0_RX_TS_VALID;
 +        }
 +
          switch (maf) {
          case GEM_RX_PROMISCUOUS_ACCEPT:
              break;
-@@ -1385,6 +1506,10 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1385,6 +1429,10 @@ static void gem_transmit(CadenceGEMState *s)
                                     MEMTXATTRS_UNSPECIFIED, desc_first,
                                     sizeof(desc_first));
                  tx_desc_set_used(desc_first);
@@ -178,21 +109,18 @@ index d7b46ce..8213f91 100644
                  address_space_write(&s->dma_as, desc_addr,
                                      MEMTXATTRS_UNSPECIFIED, desc_first,
                                      sizeof(desc_first));
-@@ -1514,6 +1639,13 @@ static void gem_reset(DeviceState *d)
+@@ -1514,6 +1562,10 @@ static void gem_reset(DeviceState *d)
      }
      s->regs[R_DESCONF2] = 0x2ab10000 | s->jumbo_max_len;
      s->regs[R_DESCONF5] = 0x002f2045;
 +    if (s->tsu) {
 +        s->regs[R_DESCONF5] |= GEM_DCFG5_TSU;
 +    }
-+    s->tsu_sec = 0;
-+    s->tsu_nsec = 0;
-+    s->tsu_anchor = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-+    s->tsu_incr = 0;
++    gem_tsu_reset(&s->tsu_clock);
      s->regs[R_DESCONF6] = R_DESCONF6_DMA_ADDR_64B_MASK;
      s->regs[R_INT_Q1_MASK] = 0x00000CE6;
      s->regs[R_JUMBO_MAX_LEN] = s->jumbo_max_len;
-@@ -1662,6 +1794,19 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
+@@ -1662,6 +1714,19 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
          DB_PRINT("lowering irqs on ISR read\n");
          /* The interrupts get updated at the end of the function. */
          break;
@@ -203,7 +131,7 @@ index d7b46ce..8213f91 100644
 +            uint64_t sec;
 +            uint32_t nsec;
 +
-+            gem_tsu_get(s, &sec, &nsec);
++            gem_tsu_get(&s->tsu_clock, &sec, &nsec);
 +            retval = offset == R_1588NS ? nsec :
 +                     offset == R_1588S ? (uint32_t)sec :
 +                     extract64(sec, 32, 16);
@@ -212,7 +140,7 @@ index d7b46ce..8213f91 100644
      }
  
      /* Squash read to clear bits */
-@@ -1779,6 +1924,35 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1779,6 +1844,37 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
      case R_SPADDR4HI:
          s->sar_active[(offset - R_SPADDR1HI) / 2] = true;
          break;
@@ -220,19 +148,21 @@ index d7b46ce..8213f91 100644
 +    case R_1588S:
 +    case R_1588NS:
 +        if (s->tsu) {
-+            gem_tsu_rebase(s);
++            gem_tsu_rebase(&s->tsu_clock);
 +            if (offset == R_1588SH) {
-+                s->tsu_sec = deposit64(s->tsu_sec, 32, 16, s->regs[offset]);
++                s->tsu_clock.sec = deposit64(s->tsu_clock.sec, 32, 16,
++                                             s->regs[offset]);
 +            } else if (offset == R_1588S) {
-+                s->tsu_sec = deposit64(s->tsu_sec, 0, 32, s->regs[offset]);
++                s->tsu_clock.sec = deposit64(s->tsu_clock.sec, 0, 32,
++                                             s->regs[offset]);
 +            } else {
-+                s->tsu_nsec = s->regs[offset] % NANOSECONDS_PER_SECOND;
++                s->tsu_clock.nsec = s->regs[offset] % NANOSECONDS_PER_SECOND;
 +            }
 +        }
 +        break;
 +    case R_1588ADJ:
 +        if (s->tsu) {
-+            gem_tsu_adjust(s, s->regs[offset]);
++            gem_tsu_adjust(&s->tsu_clock, s->regs[offset]);
 +        }
 +        break;
 +    case R_1588INC:
@@ -240,19 +170,19 @@ index d7b46ce..8213f91 100644
 +            uint32_t sub_ns = s->regs[R_1588INCSUBNS];
 +
 +            /* Writing this register also takes in the sub-ns one */
-+            gem_tsu_rebase(s);
-+            s->tsu_incr = (s->regs[offset] & 0xff) << 24 |
-+                          (sub_ns & 0xffff) << 8 | sub_ns >> 24;
++            gem_tsu_rebase(&s->tsu_clock);
++            s->tsu_clock.incr = (s->regs[offset] & 0xff) << 24 |
++                                (sub_ns & 0xffff) << 8 | sub_ns >> 24;
 +        }
 +        break;
      case R_PHYMNTNC:
          if (access_mask & (R_PHYMNTNC_OP_MASK | R_PHYMNTNC_ST_MASK)) {
              gem_handle_phy_access(s);
-@@ -1839,6 +2013,11 @@ static void gem_realize(DeviceState *dev, Error **errp)
+@@ -1839,6 +1935,11 @@ static void gem_realize(DeviceState *dev, Error **errp)
          sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[i]);
      }
  
-+    if (s->tsu && !s->tsu_clk_hz) {
++    if (s->tsu && !s->tsu_clock.clk_hz) {
 +        error_setg(errp, "tsu-clock-frequency must not be zero");
 +        return;
 +    }
@@ -260,7 +190,7 @@ index d7b46ce..8213f91 100644
      gem_init_register_masks(s);
      qemu_macaddr_default_if_unset(&s->conf.macaddr);
  
-@@ -1866,6 +2045,27 @@ static void gem_init(Object *obj)
+@@ -1866,6 +1967,27 @@ static void gem_init(Object *obj)
      sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
  }
  
@@ -277,10 +207,10 @@ index d7b46ce..8213f91 100644
 +    .minimum_version_id = 1,
 +    .needed = gem_tsu_needed,
 +    .fields = (const VMStateField[]) {
-+        VMSTATE_UINT64(tsu_sec, CadenceGEMState),
-+        VMSTATE_UINT32(tsu_nsec, CadenceGEMState),
-+        VMSTATE_INT64(tsu_anchor, CadenceGEMState),
-+        VMSTATE_UINT32(tsu_incr, CadenceGEMState),
++        VMSTATE_UINT64(tsu_clock.sec, CadenceGEMState),
++        VMSTATE_UINT32(tsu_clock.nsec, CadenceGEMState),
++        VMSTATE_INT64(tsu_clock.anchor, CadenceGEMState),
++        VMSTATE_UINT32(tsu_clock.incr, CadenceGEMState),
 +        VMSTATE_END_OF_LIST()
 +    }
 +};
@@ -288,7 +218,7 @@ index d7b46ce..8213f91 100644
  static const VMStateDescription vmstate_cadence_gem = {
      .name = "cadence_gem",
      .version_id = 5,
-@@ -1882,6 +2082,10 @@ static const VMStateDescription vmstate_cadence_gem = {
+@@ -1882,6 +2004,10 @@ static const VMStateDescription vmstate_cadence_gem = {
          VMSTATE_UINT32_2DARRAY_V(rx_desc, CadenceGEMState,
                                   MAX_PRIORITY_QUEUES, DESC_MAX_NUM_WORDS, 5),
          VMSTATE_END_OF_LIST(),
@@ -299,39 +229,58 @@ index d7b46ce..8213f91 100644
      }
  };
  
-@@ -1901,6 +2105,8 @@ static const Property gem_properties[] = {
+@@ -1901,6 +2027,9 @@ static const Property gem_properties[] = {
                         jumbo_max_len, 10240),
      DEFINE_PROP_BOOL("pcs-enabled", CadenceGEMState,
                         pcs_enabled, false),
 +    DEFINE_PROP_BOOL("tsu", CadenceGEMState, tsu, false),
-+    DEFINE_PROP_UINT32("tsu-clock-frequency", CadenceGEMState, tsu_clk_hz, 0),
++    DEFINE_PROP_UINT32("tsu-clock-frequency", CadenceGEMState,
++                       tsu_clock.clk_hz, 0),
      DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
      DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
                       TYPE_CADENCE_GEM, CadenceGEMState *),
+diff --git a/hw/net/meson.build b/hw/net/meson.build
+index ef85b85a..0cee5c3b 100644
+--- a/hw/net/meson.build
++++ b/hw/net/meson.build
+@@ -28,7 +28,10 @@ system_ss.add(when: 'CONFIG_ALLWINNER_SUN8I_EMAC', if_true: files('allwinner-sun
+ system_ss.add(when: 'CONFIG_IMX_FEC', if_true: files('imx_fec.c'))
+ system_ss.add(when: 'CONFIG_MSF2', if_true: files('msf2-emac.c'))
+ 
+-system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_gem.c'))
++system_ss.add(when: 'CONFIG_CADENCE', if_true: files(
++  'cadence_gem.c',
++  'cadence_gem_tsu.c'
++))
+ system_ss.add(when: 'CONFIG_STELLARIS_ENET', if_true: files('stellaris_enet.c'))
+ system_ss.add(when: 'CONFIG_LANCE', if_true: files('lance.c'))
+ system_ss.add(when: 'CONFIG_LASI_82596', if_true: files('lasi_i82596.c'))
 diff --git a/include/hw/net/cadence_gem.h b/include/hw/net/cadence_gem.h
-index 585d17c..1fbc9ef 100644
+index 585d17c4..ab27e3e6 100644
 --- a/include/hw/net/cadence_gem.h
 +++ b/include/hw/net/cadence_gem.h
-@@ -63,6 +63,8 @@ struct CadenceGEMState {
+@@ -29,6 +29,7 @@
+ #define TYPE_CADENCE_GEM "cadence_gem"
+ OBJECT_DECLARE_SIMPLE_TYPE(CadenceGEMState, CADENCE_GEM)
+ 
++#include "hw/net/cadence_gem_tsu.h"
+ #include "net/net.h"
+ #include "hw/core/sysbus.h"
+ 
+@@ -63,6 +64,7 @@ struct CadenceGEMState {
      uint32_t revision;
      uint16_t jumbo_max_len;
      bool pcs_enabled;
 +    bool tsu;
-+    uint32_t tsu_clk_hz;
  
      /* GEM registers backing store */
      uint32_t regs[CADENCE_GEM_MAXREG];
-@@ -98,6 +100,13 @@ struct CadenceGEMState {
+@@ -98,6 +100,8 @@ struct CadenceGEMState {
      uint32_t rx_desc[MAX_PRIORITY_QUEUES][DESC_MAX_NUM_WORDS];
  
      bool sar_active[4];
 +
-+    /* IEEE 1588 time stamp unit: the time at virtual clock tsu_anchor */
-+    uint64_t tsu_sec;
-+    uint32_t tsu_nsec;
-+    int64_t tsu_anchor;
-+    /* Time added per TSU clock tick, in nanoseconds with 24 fraction bits */
-+    uint32_t tsu_incr;
++    CadenceGEMTSU tsu_clock;        /* the IEEE 1588 time stamp unit's */
  };
  
  #endif

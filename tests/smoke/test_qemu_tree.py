@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""scripts/qemu-tree across a move of qemu/, on a toy repository."""
+"""scripts/qemu-tree, on a toy repository."""
 
 import os
 import shutil
@@ -22,7 +22,7 @@ def lines(*changed):
                    ('one', 'two', 'three'))
 
 
-class HeadMoveTest(unittest.TestCase):
+class QemuTreeTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -62,8 +62,9 @@ class HeadMoveTest(unittest.TestCase):
         self.git('checkout', '--', 'f')
 
     def tree(self, command):
-        subprocess.run([os.path.join(self.root, 'scripts', 'qemu-tree'),
-                        command], env=ENV, check=True, capture_output=True)
+        return subprocess.run(
+            [os.path.join(self.root, 'scripts', 'qemu-tree'), command],
+            env=ENV, check=True, capture_output=True, text=True).stdout
 
     def move(self):
         """Move HEAD without touching f, as a pin bump elsewhere does."""
@@ -111,6 +112,30 @@ class HeadMoveTest(unittest.TestCase):
         os.remove(os.path.join(self.root, 'patches', '0001-f.patch'))
         self.tree('unapply')
         self.assertEqual(self.read(), lines('one', 'old', 'three'))
+
+    def test_status_leaves_a_moved_tree_alone(self):
+        saved, _ = self.apply_old()
+        os.remove(saved)
+        self.assertIn('0001-f.patch (still applied)', self.tree('status'))
+        self.assertEqual(self.read(), lines('one', 'old', 'three'))
+        self.assertIn('qemu/ moved', self.tree('status'))
+        self.tree('unapply')
+        self.assertEqual(self.read(), lines())
+
+    def test_overlay_is_linked(self):
+        os.makedirs(os.path.join(self.root, 'overlay', 'hw', 'arm'))
+        names = ('top.c', 'hw/arm/nested.c')
+        for name in names:
+            self.write(f'overlay/{name}', name)
+        self.tree('apply')
+        for name in names:
+            link = os.path.join(self.qemu, name)
+            self.assertTrue(os.path.islink(link))
+            with open(link) as f:
+                self.assertEqual(f.read(), name)
+        self.tree('unapply')
+        for name in names:
+            self.assertFalse(os.path.lexists(os.path.join(self.qemu, name)))
 
 
 if __name__ == '__main__':

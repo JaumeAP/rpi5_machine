@@ -17,7 +17,7 @@ outputs with them.
  2 files changed, 138 insertions(+)
 
 diff --git a/hw/misc/bcm2835_property.c b/hw/misc/bcm2835_property.c
-index a1bbb18..3330610 100644
+index a1bbb18e..3330610c 100644
 --- a/hw/misc/bcm2835_property.c
 +++ b/hw/misc/bcm2835_property.c
 @@ -27,6 +27,9 @@
@@ -199,7 +199,7 @@ index a1bbb18..3330610 100644
      dc->realize = bcm2835_property_realize;
      dc->vmsd = &vmstate_bcm2835_property;
 diff --git a/include/hw/misc/bcm2835_property.h b/include/hw/misc/bcm2835_property.h
-index 7572d85..9f16286 100644
+index 7572d85b..9f16286f 100644
 --- a/include/hw/misc/bcm2835_property.h
 +++ b/include/hw/misc/bcm2835_property.h
 @@ -14,6 +14,16 @@

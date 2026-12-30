@@ -162,33 +162,30 @@ static const struct {
     { "rp1.usbhost1",          0x300000, 1 * MiB },
 };
 
+const RP1SPIInfo rp1_spi_info[RP1_NUM_SPI] = {
+    [0] = { 0x050000, RP1_INT_SPI0, 4 },
+    [1] = { 0x054000, RP1_INT_SPI1, 3 },
+    [2] = { 0x058000, RP1_INT_SPI2, 2 },
+    [3] = { 0x05c000, RP1_INT_SPI3, 2 },
+    [5] = { 0x064000, RP1_INT_SPI5, 2 },
+    [6] = { 0x068000, RP1_INT_SPI6, 3 },
+    [8] = { 0x04c000, RP1_INT_SPI8, 2 },
+};
+
 /*
- * The SPI controllers, with the header's pin for each chip select and the
- * pin's function (datasheet, tables in sections 3.1 and 3.6.1). Those of SPI6
- * and SPI8 are on banks 1 and 2, whose functions are not documented. The
- * slaves have no chip selects here.
+ * The header's pin for each chip select of an SPI controller and the pin's
+ * function (datasheet, tables in sections 3.1 and 3.6.1). Those of SPI6 and
+ * SPI8 are on banks 1 and 2, whose functions are not documented.
  */
 static const struct {
-    uint32_t base;
-    unsigned irq;
-    unsigned num_cs;
-    struct {
-        uint8_t pin;
-        uint8_t func;
-    } cs[RP1_SPI_MAX_CS];
-} rp1_spi[RP1_NUM_SPI] = {
-    [0] = { RP1_SPI0_BASE, RP1_INT_SPI0, RP1_SPI0_NUM_CS,
-            { { 8, 0 }, { 7, 0 }, { 3, 0 }, { 2, 0 } } },
-    [1] = { RP1_SPI1_BASE, RP1_INT_SPI1, RP1_SPI1_NUM_CS,
-            { { 18, 0 }, { 17, 0 }, { 16, 0 } } },
-    [2] = { RP1_SPI2_BASE, RP1_INT_SPI2, RP1_SPI2_NUM_CS,
-            { { 0, 8 }, { 24, 8 } } },
-    [3] = { RP1_SPI3_BASE, RP1_INT_SPI3, RP1_SPI3_NUM_CS,
-            { { 4, 8 }, { 25, 8 } } },
-    [5] = { RP1_SPI5_BASE, RP1_INT_SPI5, RP1_SPI5_NUM_CS,
-            { { 12, 8 }, { 26, 8 } } },
-    [6] = { RP1_SPI6_BASE, RP1_INT_SPI6, RP1_SPI6_NUM_CS },
-    [8] = { RP1_SPI8_BASE, RP1_INT_SPI8, RP1_SPI8_NUM_CS },
+    uint8_t pin;
+    uint8_t func;
+} rp1_spi_cs[RP1_NUM_SPI][RP1_SPI_MAX_CS] = {
+    [0] = { { 8, 0 }, { 7, 0 }, { 3, 0 }, { 2, 0 } },
+    [1] = { { 18, 0 }, { 17, 0 }, { 16, 0 } },
+    [2] = { { 0, 8 }, { 24, 8 } },
+    [3] = { { 4, 8 }, { 25, 8 } },
+    [5] = { { 12, 8 }, { 26, 8 } },
 };
 
 /* Whether the controller's chip selects are at pins of the header */
@@ -411,8 +408,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
             return false;
         }
         rp1_map(s, sbd, 0, RP1_UART_BASE(i));
-        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev,
-            i == 0 ? RP1_INT_UART0 : RP1_INT_UART1 + i - 1));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_UART(i)));
     }
 
     for (int i = 0; i < RP1_NUM_I2C; i++) {
@@ -434,32 +430,32 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
     for (int i = 0; i < RP1_NUM_SPI; i++) {
         g_autofree char *name = g_strdup_printf("rp1-spi%d", i);
 
-        if (!rp1_spi[i].num_cs) {
+        if (!rp1_spi_info[i].num_cs) {
             continue;
         }
         sbd = SYS_BUS_DEVICE(&s->spi[i]);
         qdev_prop_set_string(DEVICE(sbd), "bus-name", name);
         qdev_prop_set_uint16(DEVICE(sbd), "fifo-depth", RP1_SPI_FIFO_DEPTH);
-        qdev_prop_set_uint8(DEVICE(sbd), "num-cs", rp1_spi[i].num_cs);
+        qdev_prop_set_uint8(DEVICE(sbd), "num-cs", rp1_spi_info[i].num_cs);
         qdev_prop_set_uint32(DEVICE(sbd), "component-version",
                              RP1_SPI_VERSION);
         if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
             return false;
         }
-        rp1_map(s, sbd, 0, rp1_spi[i].base);
-        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, rp1_spi[i].irq));
+        rp1_map(s, sbd, 0, rp1_spi_info[i].base);
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, rp1_spi_info[i].irq));
 
-        for (int cs = 0; cs < rp1_spi[i].num_cs; cs++) {
+        for (int cs = 0; cs < rp1_spi_info[i].num_cs; cs++) {
             qemu_irq select = qdev_get_gpio_in_named(dev, "spi-cs",
                                                      i * RP1_SPI_MAX_CS + cs);
 
             if (rp1_spi_on_header(i)) {
-                unsigned pin = rp1_spi[i].cs[cs].pin;
+                unsigned pin = rp1_spi_cs[i][cs].pin;
 
                 /* Linux drives these pins itself, as GPIOs */
                 qdev_connect_gpio_out(DEVICE(&s->gpio), pin, select);
                 select = qdev_get_gpio_in_named(DEVICE(&s->gpio), "func-out",
-                    RP1_GPIO_FUNC_OUT(pin, rp1_spi[i].cs[cs].func));
+                    RP1_GPIO_FUNC_OUT(pin, rp1_spi_cs[i][cs].func));
             }
             qdev_connect_gpio_out_named(DEVICE(sbd), "cs", cs, select);
         }
@@ -683,7 +679,7 @@ static void rp1_init(Object *obj)
                                 TYPE_DESIGNWARE_I2C);
     }
     for (int i = 0; i < RP1_NUM_SPI; i++) {
-        if (rp1_spi[i].num_cs) {
+        if (rp1_spi_info[i].num_cs) {
             g_autofree char *name = g_strdup_printf("spi%d", i);
 
             object_initialize_child(obj, name, &s->spi[i], TYPE_DW_APB_SSI);
@@ -723,9 +719,9 @@ static void rp1_reset_exit(Object *obj, ResetType type)
     RP1State *s = RP1(obj);
 
     for (int i = 0; i < RP1_NUM_SPI; i++) {
-        for (int cs = 0; cs < rp1_spi[i].num_cs; cs++) {
+        for (int cs = 0; cs < rp1_spi_info[i].num_cs; cs++) {
             bool level = !rp1_spi_on_header(i) ||
-                         extract64(s->gpio.level, rp1_spi[i].cs[cs].pin, 1);
+                         extract64(s->gpio.level, rp1_spi_cs[i][cs].pin, 1);
 
             rp1_set_spi_cs(s, i * RP1_SPI_MAX_CS + cs, level);
         }

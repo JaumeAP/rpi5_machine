@@ -20,7 +20,7 @@ card anything, for boards to wire these lines to the card's own inputs.
  3 files changed, 25 insertions(+), 8 deletions(-)
 
 diff --git a/hw/sd/sdhci-internal.h b/hw/sd/sdhci-internal.h
-index 9bc6f302b6..f4e01a59e6 100644
+index 9bc6f302..f4e01a59 100644
 --- a/hw/sd/sdhci-internal.h
 +++ b/hw/sd/sdhci-internal.h
 @@ -311,6 +311,7 @@ extern const VMStateDescription sdhci_vmstate;
@@ -32,7 +32,7 @@ index 9bc6f302b6..f4e01a59e6 100644
      /* Capabilities registers provide information on supported
       * features of this specific host controller implementation */ \
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 1aa614a7d4..07f9ae3b7a 100644
+index 1aa614a7..07f9ae3b 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -304,6 +304,25 @@ static void sdhci_set_readonly(DeviceState *dev, bool level)
@@ -94,7 +94,7 @@ index 1aa614a7d4..07f9ae3b7a 100644
      }
  
 diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
-index 0a807d3493..253f8314ca 100644
+index 0a807d34..253f8314 100644
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
 @@ -99,6 +99,8 @@ struct SDHCIState {

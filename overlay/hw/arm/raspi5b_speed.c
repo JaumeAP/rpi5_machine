@@ -33,14 +33,18 @@
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "hw/core/cpu.h"
+#include "trace.h"
 #include <mach/mach.h>
 #include <pthread/qos.h>
 
 /*
- * The load's speed on a Pi 5 core at 2.4 GHz, in MB/s. Not measured on one:
- * derived on an Apple M5 Max from the published 7-Zip 16.02 result of a Pi 5
- * (3305 MIPS with one thread), the guest's own there without a limit (8914,
- * the median of three) and the load's speed there (30.1 MB/s).
+ * The load's speed on a Pi 5 core at 2.4 GHz, in MB/s. Unverified (PLAN.md
+ * P40): derived on an Apple M5 Max from a published 7-Zip 16.02 result of a
+ * Pi 5 (3305 MIPS with one thread), the guest's own there without a limit
+ * (8914, the median of three) and the load's speed there (30.1 MB/s). It
+ * holds for this very load, speed_fill() and speed_load() at -O1 or above:
+ * after a change to them, take the last two again on one Mac, the guest's
+ * with cpu-speed=host and the load's from the start-up message.
  */
 #define SPEED_PI5           (30.1 * 3305 / 8914)
 
@@ -51,11 +55,16 @@
 #define SPEED_TICK_NS       SCALE_MS
 /* What a vCPU that waited too long, or did nothing, may catch up */
 #define SPEED_CREDIT_NS     (2 * SCALE_MS)
+/* The most it can be ahead, so that no bad reading stops it for long */
+#define SPEED_AHEAD_MAX_NS  (50 * SCALE_MS)
 /* The longest wait, so that a vCPU always answers QEMU soon */
 #define SPEED_WAIT_MAX_NS   (5 * SCALE_MS)
 
+typedef struct SpeedLimiter SpeedLimiter;
+
 typedef struct SpeedCPU {
     CPUState *cpu;
+    const SpeedLimiter *limiter;
     int64_t last_ns;    /* when the vCPU was last looked at */
     int64_t cpu_ns;     /* the CPU time it had used then */
     int64_t ahead_ns;   /* how far ahead of a Pi 5 it was then */
@@ -65,10 +74,13 @@ typedef struct SpeedCPU {
     bool waiting;       /* a wait is queued or under way */
 } SpeedCPU;
 
-/* How many times as fast as a Pi 5's core the core the load ran on is */
-static double speed_ratio;
-/* What speed_wait() returns on that core */
-static double speed_wait_reference;
+struct SpeedLimiter {
+    /* How many times as fast as a Pi 5's core the core the load ran on is */
+    double ratio;
+    double wait_reference;  /* what speed_wait() returns on that core */
+    unsigned num_cpus;
+    SpeedCPU cpus[];
+};
 
 /* Text-like data: words of a small vocabulary, in no order */
 static void speed_fill(uint8_t *data, size_t size)
@@ -146,14 +158,18 @@ static double speed_wait(int64_t ns)
     return (double)steps / (now - start);
 }
 
-/* The load's speed on this host, in MB/s: the best run, on a fast core */
-static double speed_measure(void)
+/*
+ * The load's speed on this host, in MB/s, and in *@wait_reference that of
+ * speed_wait(): the best of several runs, on a fast core
+ */
+static double speed_measure(double *wait_reference)
 {
     g_autofree uint8_t *data = g_malloc(SPEED_LOAD_SIZE);
     g_autofree uint32_t *prev = g_new0(uint32_t, SPEED_LOAD_SIZE);
     g_autofree uint32_t *head = g_new(uint32_t, 1 << SPEED_HASH_BITS);
     int64_t best = INT64_MAX;
 
+    *wait_reference = 0;
     speed_fill(data, SPEED_LOAD_SIZE);
     for (int i = 0; i < SPEED_LOAD_RUNS; i++) {
         int64_t start = get_clock();
@@ -162,14 +178,13 @@ static double speed_measure(void)
         /* The result is used, as far as the compiler knows */
         asm volatile("" : : "r"(result));
         best = MIN(best, get_clock() - start);
-        speed_wait_reference = MAX(speed_wait_reference,
-                                   speed_wait(SCALE_MS));
+        *wait_reference = MAX(*wait_reference, speed_wait(SCALE_MS));
     }
     return SPEED_LOAD_SIZE * 1000.0 / best;
 }
 
 /* The CPU time a vCPU's thread has used, the guest's code included */
-static int64_t speed_cpu_ns(CPUState *cpu)
+static bool speed_cpu_ns(CPUState *cpu, int64_t *ns)
 {
     thread_basic_info_data_t info;
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
@@ -177,12 +192,15 @@ static int64_t speed_cpu_ns(CPUState *cpu)
     if (thread_info(pthread_mach_thread_np(cpu->thread->thread),
                     THREAD_BASIC_INFO, (thread_info_t)&info,
                     &count) != KERN_SUCCESS) {
-        return 0;
+        warn_report_once("raspi5b: cannot read a core's CPU time; it may run "
+                         "faster than a Raspberry Pi 5's");
+        return false;
     }
-    return (info.user_time.seconds + info.system_time.seconds) *
-           NANOSECONDS_PER_SECOND +
-           (info.user_time.microseconds + info.system_time.microseconds) *
-           SCALE_US;
+    *ns = (info.user_time.seconds + info.system_time.seconds) *
+          NANOSECONDS_PER_SECOND +
+          (info.user_time.microseconds + info.system_time.microseconds) *
+          SCALE_US;
+    return true;
 }
 
 /* On the vCPU's thread: wait until it is no longer ahead */
@@ -192,16 +210,21 @@ static void speed_wait_on_cpu(CPUState *cpu, run_on_cpu_data data)
 
     s->waited_ns = 0;
     if (!cpu->stop) {
-        int64_t before = speed_cpu_ns(cpu);
+        int64_t before, after;
+        bool timed = speed_cpu_ns(cpu, &before);
         double core;
 
         bql_unlock();
         core = speed_wait(MIN(s->ahead_ns, SPEED_WAIT_MAX_NS)) /
-               speed_wait_reference;
+               s->limiter->wait_reference;
         /* Evened out: the host may interrupt a single wait */
         s->core += (core - s->core) / 8;
         bql_lock();
-        s->waited_ns = speed_cpu_ns(cpu) - before;
+        if (timed && speed_cpu_ns(cpu, &after)) {
+            s->waited_ns = after - before;
+        }
+        trace_raspi5b_speed_wait(cpu->cpu_index, s->ahead_ns, s->waited_ns,
+                                 100 * s->core);
     }
     qatomic_store_release(&s->waiting, false);
 }
@@ -219,13 +242,15 @@ static void speed_look(SpeedCPU *s)
         return;
     }
     now = get_clock();
-    cpu_ns = speed_cpu_ns(s->cpu);
+    if (!speed_cpu_ns(s->cpu, &cpu_ns)) {
+        return;
+    }
     ahead = s->ahead_ns - (now - s->last_ns) +
-            (cpu_ns - s->cpu_ns - s->waited_ns) * s->core * speed_ratio;
+            (cpu_ns - s->cpu_ns - s->waited_ns) * s->core * s->limiter->ratio;
     s->last_ns = now;
     s->cpu_ns = cpu_ns;
     s->waited_ns = 0;
-    s->ahead_ns = MAX(ahead, -SPEED_CREDIT_NS);
+    s->ahead_ns = MIN(MAX(ahead, -SPEED_CREDIT_NS), SPEED_AHEAD_MAX_NS);
     if (ahead > 0) {
         s->waiting = true;
         async_run_on_cpu(s->cpu, speed_wait_on_cpu, RUN_ON_CPU_HOST_PTR(s));
@@ -234,54 +259,75 @@ static void speed_look(SpeedCPU *s)
 
 static void *speed_thread(void *opaque)
 {
-    g_autoptr(GArray) cpus = opaque;
+    SpeedLimiter *limiter = opaque;
 
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     for (;;) {
         g_usleep(SPEED_TICK_NS / SCALE_US);
-        for (guint i = 0; i < cpus->len; i++) {
-            speed_look(&g_array_index(cpus, SpeedCPU, i));
+        for (unsigned i = 0; i < limiter->num_cpus; i++) {
+            speed_look(&limiter->cpus[i]);
         }
     }
     return NULL;
 }
 
-void raspi5b_speed_start(void)
+double raspi5b_speed_start(double ratio)
 {
-    double speed = speed_measure();
-    GArray *cpus;
+    double speed, wait_reference;
+    SpeedLimiter *limiter;
+    unsigned num_cpus = 0;
     QemuThread thread;
     CPUState *cpu;
 
-    speed_ratio = speed / SPEED_PI5;
-    if (speed_ratio <= 1) {
-        warn_report("raspi5b: this host's cores have %.0f%% of a Raspberry "
-                    "Pi 5's speed", 100 * speed_ratio);
-        return;
+    /* Also when the ratio is given: for the speed of the waits */
+    speed = speed_measure(&wait_reference);
+    if (ratio) {
+        info_report("raspi5b: holding the cores to 1/%.2f of this host's "
+                    "speed, as cpu-speed-ratio says", ratio);
+    } else {
+#ifndef __OPTIMIZE__
+        warn_report("raspi5b: this QEMU was built without optimization, which "
+                    "slows the load that times the host: the guest's cores "
+                    "will run faster than a Raspberry Pi 5's");
+#endif
+        ratio = speed / SPEED_PI5;
+        if (ratio <= 1) {
+            warn_report("raspi5b: this host's cores have %.0f%% of a "
+                        "Raspberry Pi 5's speed", 100 * ratio);
+            return 0;
+        }
+        info_report("raspi5b: this host's cores are %.2f times as fast as a "
+                    "Raspberry Pi 5's (load: %.1f MB/s); holding them to its "
+                    "speed, unless cpu-speed=host", ratio, speed);
     }
-    info_report("raspi5b: this host's cores are %.2f times as fast as a "
-                "Raspberry Pi 5's (load: %.1f MB/s); holding them to its "
-                "speed, unless cpu-speed=host", speed_ratio, speed);
-    cpus = g_array_new(false, true, sizeof(SpeedCPU));
-    CPU_FOREACH(cpu) {
-        SpeedCPU s = {
-            .cpu = cpu,
-            .last_ns = get_clock(),
-            .cpu_ns = speed_cpu_ns(cpu),
-            .core = 1,
-        };
 
-        async_run_on_cpu(cpu, speed_prefer_fast_core, RUN_ON_CPU_NULL);
-        g_array_append_val(cpus, s);
+    CPU_FOREACH(cpu) {
+        num_cpus++;
     }
-    qemu_thread_create(&thread, "raspi5b-speed", speed_thread, cpus,
+    /* For as long as QEMU runs */
+    limiter = g_malloc0(sizeof(*limiter) + num_cpus * sizeof(SpeedCPU));
+    limiter->ratio = ratio;
+    limiter->wait_reference = wait_reference;
+    CPU_FOREACH(cpu) {
+        SpeedCPU *s = &limiter->cpus[limiter->num_cpus++];
+
+        s->cpu = cpu;
+        s->limiter = limiter;
+        s->last_ns = get_clock();
+        s->core = 1;
+        speed_cpu_ns(cpu, &s->cpu_ns);
+        async_run_on_cpu(cpu, speed_prefer_fast_core, RUN_ON_CPU_NULL);
+    }
+    qemu_thread_create(&thread, "raspi5b-speed", speed_thread, limiter,
                        QEMU_THREAD_DETACHED);
+    return ratio;
 }
 
 #else
 
-void raspi5b_speed_start(void)
+double raspi5b_speed_start(double ratio)
 {
+    return 0;
 }
 
 #endif /* CONFIG_DARWIN */

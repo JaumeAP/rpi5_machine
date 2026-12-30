@@ -14,7 +14,7 @@ buses that the command line can tell apart: let it name them.
  2 files changed, 47 insertions(+), 21 deletions(-)
 
 diff --git a/hw/i2c/designware_i2c.c b/hw/i2c/designware_i2c.c
-index 34e2a2c..1e77489 100644
+index 34e2a2c3..1e774897 100644
 --- a/hw/i2c/designware_i2c.c
 +++ b/hw/i2c/designware_i2c.c
 @@ -8,10 +8,12 @@
@@ -149,7 +149,7 @@ index 34e2a2c..1e77489 100644
      rc->phases.hold = designware_i2c_hold_reset;
  
 diff --git a/include/hw/i2c/designware_i2c.h b/include/hw/i2c/designware_i2c.h
-index 4d5ff5d..db2fb5d 100644
+index 4d5ff5d9..db2fb5d4 100644
 --- a/include/hw/i2c/designware_i2c.h
 +++ b/include/hw/i2c/designware_i2c.h
 @@ -17,9 +17,6 @@

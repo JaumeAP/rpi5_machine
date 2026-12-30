@@ -126,6 +126,8 @@ RP1_CLOCKS = {
 
 # What the machine changes in the firmware's tree, checked in
 FIXUPS = Path(__file__).with_name("raspi5b-firmware-fixups.txt")
+# The devices it leaves enabled there
+ENABLED = Path(__file__).with_name("raspi5b-firmware-enabled.txt")
 
 
 def command_line(dtb):
@@ -338,6 +340,11 @@ class BootTest(unittest.TestCase):
                     if not line.startswith("#")]
         self.assertEqual(fdt.diff(fdt.load(FIRMWARE_DTB), fdt.load(out)),
                          expected)
+        # A device that newer firmware adds needs a model, or a place in
+        # raspi5b_unmodelled_compatibles
+        expected = [line for line in ENABLED.read_text().splitlines()
+                    if not line.startswith("#")]
+        self.assertEqual(fdt.enabled(fdt.load(out)), expected)
 
     def test_linux(self):
         """The firmware's own chain: TF-A enters the kernel at EL2"""

@@ -9,10 +9,12 @@
 #define HW_ARM_RASPI5B_SPEED_H
 
 /*
- * Time this host's core on a fixed load, and from then on let every vCPU run
- * only the share of the time in which it does a Pi 5 core's work. The vCPUs
- * must exist. For the hvf accelerator: nothing is done on other hosts.
+ * From now on, let every vCPU run only the share of the time in which it does
+ * a Pi 5 core's work, on a host whose cores are @ratio times as fast; 0 has
+ * this host's timed on a fixed load. Returns the ratio, or 0 if nothing is
+ * held: the host is no faster, or not a Mac. The vCPUs must exist. For the hvf
+ * accelerator.
  */
-void raspi5b_speed_start(void);
+double raspi5b_speed_start(double ratio);
 
 #endif /* HW_ARM_RASPI5B_SPEED_H */

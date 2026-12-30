@@ -18,6 +18,9 @@
 # pull changes a patch, 'apply' reverts the recorded revision before
 # applying the new one, and local edits to patched files are left alone
 # while their patch is unchanged.
+#
+# Runs with macOS's bash 3.2 and tools: no mapfile, no 'realpath -m', and
+# under 'set -u' an array that may be empty is ${a[@]+"${a[@]}"}.
 
 set -euo pipefail
 
@@ -208,16 +211,34 @@ revert_stale_records() {
     done
 }
 
+# check_tree: find the records, and warn if qemu/ is not at the pin. Changes
+# nothing in the tree, so that 'status' can always report.
 check_tree() {
     [ -e "$QEMU/.git" ] ||
         die "qemu/ is not checked out; run 'git submodule update --init qemu'"
-    local state
-    state="$(qgit rev-parse --absolute-git-dir)/qemu-tree"
-    APPLIED="$state/applied"
+    STATE="$(qgit rev-parse --absolute-git-dir)/qemu-tree"
+    APPLIED="$STATE/applied"
     mkdir -p "$APPLIED"
 
     local pinned head
     pinned=$(git -C "$ROOT" ls-tree HEAD qemu | awk '{ print $3 }')
+    head=$(qgit rev-parse HEAD)
+    if [ -n "$pinned" ] && [ "$pinned" != "$head" ]; then
+        printf 'qemu-tree: warning: qemu/ is at %s, pinned commit is %s\n' \
+            "${head:0:12}" "${pinned:0:12}" >&2
+    fi
+}
+
+# head_moved: qemu/ is not at the commit that the records describe
+head_moved() {
+    [ -f "$STATE/head" ] &&
+        [ "$(cat "$STATE/head")" != "$(qgit rev-parse HEAD)" ]
+}
+
+# follow_head: check_tree, and bring the records to the commit qemu/ is at
+follow_head() {
+    check_tree
+    local head
     head=$(qgit rev-parse HEAD)
 
     # Records describe the tree of one QEMU commit. Once qemu/ moves (a
@@ -225,21 +246,17 @@ check_tree() {
     # have changed or gone, then forget the records: each patch is then
     # re-derived from the tree, and one that no longer applies is an error,
     # not an edit.
-    if [ -f "$state/head" ] && [ "$(cat "$state/head")" != "$head" ]; then
+    if head_moved; then
         printf 'qemu-tree: qemu/ moved to %s; re-checking every patch\n' \
             "${head:0:12}" >&2
         revert_stale_records revert_carried
         rm -f "$APPLIED"/*.patch
     fi
-    echo "$head" >"$state/head"
-    if [ -n "$pinned" ] && [ "$pinned" != "$head" ]; then
-        printf 'qemu-tree: warning: qemu/ is at %s, pinned commit is %s\n' \
-            "${head:0:12}" "${pinned:0:12}" >&2
-    fi
+    echo "$head" >"$STATE/head"
 }
 
 cmd_apply() {
-    check_tree
+    follow_head
 
     # Quiet unless something changes: the Makefile runs this before builds
     revert_stale_records
@@ -289,7 +306,7 @@ overlay_links() {
 }
 
 cmd_unapply() {
-    check_tree
+    follow_head
 
     local rel p
     while IFS= read -r rel; do
@@ -312,6 +329,9 @@ cmd_unapply() {
 
 cmd_status() {
     check_tree
+    if head_moved; then
+        echo "qemu/ moved since the last 'apply', which will re-check every patch"
+    fi
 
     local p rel managed file
     managed=$(mktemp)
@@ -360,7 +380,7 @@ cmd_status() {
 
 cmd_new() {
     [ $# -ge 2 ] || die "usage: new <slug> <file>..."
-    check_tree
+    follow_head
 
     local slug=$1 last num out
     shift
@@ -390,7 +410,7 @@ cmd_refresh() {
     shift
     [ -f "$p" ] || p="$PATCHES/$p"
     [ -f "$p" ] || die "no such patch: $p"
-    check_tree
+    follow_head
 
     # git mailinfo splits the mail into headers (stdout), body and diff,
     # unfolding wrapped Subject lines and stripping the [PATCH] prefix.
@@ -443,8 +463,9 @@ write_patch() {
              GIT_COMMITTER_NAME=qemu-tree \
              GIT_COMMITTER_EMAIL=qemu-tree@localhost \
              qgit commit-tree "$tree" -p "$parent" -F "$msg")
-    qgit format-patch -q -1 --no-signature --zero-commit -N --stdout \
-        "$commit" >"$out"
+    # Hashes of 8 digits, whatever the clone's size would give
+    qgit format-patch -q -1 --no-signature --zero-commit --abbrev=8 -N \
+        --stdout "$commit" >"$out"
 }
 
 [ $# -ge 1 ] || { usage; exit 1; }

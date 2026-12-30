@@ -82,6 +82,7 @@ rpi-utils/     the Raspberry Pi utilities, pinned as a git submodule, for
 overlay/       new files, laid out exactly as in the QEMU tree
   hw/arm/bcm2712.c              BCM2712 SoC
   hw/arm/raspi5b.c              Raspberry Pi 5 Model B board
+  hw/arm/raspi5b_fdt.c          its device tree
   hw/arm/raspi5b_speed.c        holds a Mac's cores to a Pi 5's speed (hvf)
   include/hw/arm/bcm2712.h
   tests/functional/aarch64/test_raspi5b.py
@@ -95,16 +96,21 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/gpio/brcmstb_gpio.c        Broadcom GPIO controller
   hw/gpio/brcmstb_pinctrl.c     Broadcom pin controller
   hw/i2c/brcmstb_i2c.c          Broadcom BSC I2C controller
+  hw/intc/bcm2712_mip.c         MSIs to SPIs (MIP)
+  hw/misc/brcmstb_reset.c       Broadcom reset controllers
+  hw/pci-host/brcmstb_pcie.c    Broadcom PCIe root complex
   hw/sd/bcm2711_emmc2.c         BCM2711 SD host controller (raspi4b)
   hw/sd/bcm2712_sdhci.c         BCM2712 SD host controller
   hw/misc/bcm2712_property.c    Raspberry Pi 5 firmware property interface
   hw/misc/rp1.c                 RP1 south bridge
+  hw/misc/rp1_fdt.c             RP1's nodes in the built-in device tree
   hw/misc/rp1_clocks.c          RP1 clocks
   hw/misc/rp1_adc.c             RP1 ADC and temperature sensor
   hw/misc/rp1_pwm.c             RP1 PWM
   hw/sd/rp1_sdio.c              RP1 SD host and its clock generator
   hw/gpio/rp1_gpio.c            RP1 GPIO
   hw/ssi/dw_apb_ssi.c           DesignWare SPI controller (RP1)
+  hw/net/cadence_gem_tsu.c      Cadence GEM time stamp clock (RP1)
 patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware
@@ -137,6 +143,16 @@ $ sudo apt install build-essential python3-venv ninja-build \
       libglib2.0-dev libpixman-1-dev libfdt-dev clang lld device-tree-compiler \
       mtools libslirp-dev
 ```
+
+On a Mac, with Homebrew:
+
+```
+$ brew install ninja pkgconf glib pixman dtc libslirp lld mtools
+$ export CPATH="$(brew --prefix)/include" LIBRARY_PATH="$(brew --prefix)/lib"
+```
+
+`make build DTMERGE=` does without libfdt and leaves out `dtmerge`, which
+only `scripts/rpi5-boot` needs.
 
 | Command | Effect |
 | --- | --- |
@@ -187,7 +203,7 @@ guest's instructions.
 | Host | Emulated (TCG, the default) | Virtualized |
 | --- | --- | --- |
 | Linux, x86 or Arm, a cloud machine or container included | yes; what CI runs | no: KVM is not supported |
-| Apple silicon Mac | yes | yes, with `-accel hvf` |
+| Apple silicon Mac | yes | yes, with `-accel hvf`, if its hypervisor offers 40-bit addresses |
 | Intel Mac | not tried | no: its cores do not run Arm code |
 
 **Emulated**, QEMU translates every instruction. It is slower, but it is the
@@ -206,14 +222,20 @@ $ scripts/rpi5-boot raspios-lite.img -- -m 4G -accel hvf
 
 The first command times the Mac at start-up and holds its cores to about a
 Pi 5's speed; the second lets them run at full speed; the third boots an SD
-card image (see below) at a Pi 5's speed. In all of them the guest
-starts at EL1, without EL2 or EL3, and sees the Mac's CPU in place of the
-Cortex-A76. The speed is matched to one published 7-Zip result with one
-thread: on an Apple M5 Max, four runs averaged within 1% of it (each within
-5%), but four threads together ran about 23% faster than the published
-figure, floating point about 24% faster, and copying memory about 11 times
-faster. Do not use it to predict
-how long a program takes on a Pi 5.
+card image (see below) at a Pi 5's speed. In all of them the guest starts at
+EL1, without EL2 or EL3, and sees the Mac's CPU in place of the Cortex-A76.
+
+The speed is close for integer code on one core only: several cores, floating
+point and memory run faster than on a Pi 5 (the figures are in
+[docs/PLAN.md](docs/PLAN.md), row P40). Do not use it to predict how long a
+program takes on a Pi 5. [The machine
+documentation](overlay/docs/system/arm/raspi5b.rst) has the other limits,
+among them that bare-metal code may need changes to run this way.
+
+The Mac's hypervisor must offer addresses of 40 bits, which depends on the
+Mac and on its macOS: this was tried on an M5 Max with macOS 27, and a base
+M1 is reported to offer 36. The machine says so and stops if they are too
+few.
 
 **KVM**, Linux's counterpart of hvf, would need an Arm host that offers
 `/dev/kvm`: an x86 server cannot run Arm code with it, and cloud virtual
@@ -270,6 +292,8 @@ matter here: it reads what is on the card).
 * [docs/PLAN.md](docs/PLAN.md): the implementation workstreams, and the
   provisional values and deferred work (its section 10)
 * [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): workflow, conventions, tests
+* [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md): how
+  the repository is built, its components and main flows
 * [docs/hardware/bcm2712.md](docs/hardware/bcm2712.md): memory map, interrupts, boot flow
 
 ## License

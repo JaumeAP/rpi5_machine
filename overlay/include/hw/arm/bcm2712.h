@@ -257,6 +257,7 @@ struct BCM2712State {
 
     /*< public >*/
     uint32_t num_cpus;
+    char *cpu_type;                 /* the QOM type, set by the board */
     bool has_el3;
     uint8_t stepping;           /* BCM2712Stepping */
     MemoryRegion *ram;

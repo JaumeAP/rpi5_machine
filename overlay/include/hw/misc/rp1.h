@@ -66,20 +66,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_PCIE_CFG_BASE       0x108000
 #define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
-#define RP1_SPI0_BASE           0x050000
-#define RP1_SPI0_NUM_CS         4
-#define RP1_SPI1_BASE           0x054000
-#define RP1_SPI1_NUM_CS         3
-#define RP1_SPI2_BASE           0x058000
-#define RP1_SPI2_NUM_CS         2
-#define RP1_SPI3_BASE           0x05c000
-#define RP1_SPI3_NUM_CS         2
-#define RP1_SPI5_BASE           0x064000
-#define RP1_SPI5_NUM_CS         2
-#define RP1_SPI6_BASE           0x068000
-#define RP1_SPI6_NUM_CS         3
-#define RP1_SPI8_BASE           0x04c000
-#define RP1_SPI8_NUM_CS         2
 
 /* include/dt-bindings/mfd/rp1.h */
 enum {
@@ -102,6 +88,16 @@ enum {
     RP1_INT_SPI6 = 54,
     RP1_INT_SPI8 = 56,
 };
+#define RP1_INT_UART(n)         ((n) ? RP1_INT_UART1 + (n) - 1 : RP1_INT_UART0)
+
+/* The SPI controllers; the slaves, without a model, have no chip selects */
+typedef struct RP1SPIInfo {
+    uint32_t base;
+    uint8_t irq;
+    uint8_t num_cs;
+} RP1SPIInfo;
+
+extern const RP1SPIInfo rp1_spi_info[RP1_NUM_SPI];
 
 /*
  * The PCI function of the RP1 and, behind its BARs, the chip's peripherals.

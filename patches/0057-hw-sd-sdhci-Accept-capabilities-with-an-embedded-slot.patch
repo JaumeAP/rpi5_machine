@@ -12,7 +12,7 @@ is one, and serves the Raspberry Pi 4's card slot.
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 07f9ae3..3c1560a 100644
+index 07f9ae3b..3c1560a6 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -98,7 +98,8 @@ static void sdhci_check_capareg(SDHCIState *s, Error **errp)

@@ -16,7 +16,7 @@ after each block.
  1 file changed, 13 insertions(+), 7 deletions(-)
 
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 358cc1e86f..1aa614a7d4 100644
+index 358cc1e8..1aa614a7 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -462,20 +462,26 @@ static void sdhci_read_block_from_card(SDHCIState *s)

@@ -16,6 +16,9 @@ EDK2) and Linux. Its first stated user is the seLe4n microkernel
 (`README.md`). It is an out-of-tree fork of a pinned QEMU release, not
 prepared for upstream (`docs/PLAN.md`, introduction).
 
+The guest's code is emulated (TCG, the reference) or, on an Apple silicon
+Mac, runs on the host's cores (`-accel hvf`).
+
 The same repository also changes QEMU's `raspi4b` (SD card on EMMC2,
 `patches/0059-*`, `overlay/hw/sd/bcm2711_emmc2.c`).
 
@@ -84,7 +87,7 @@ flowchart TB
     rp1 -- DMA and MSI-X through PCIe2 inbound windows --> soc
 ```
 
-**Board** (`overlay/hw/arm/raspi5b.c`). Creates the SoC and RP1 as siblings
+**Board** (`overlay/hw/arm/raspi5b.c`; its device tree in `raspi5b_fdt.c`). Creates the SoC and RP1 as siblings
 under the machine (`raspi5b_machine_init`). Owns RAM, boot loading, the
 machine options, the board revision and the device-tree changes. It reaches
 into SoC state directly: it writes the MAC address into
@@ -99,6 +102,11 @@ framebuffer, OTP and two UARTs. `bcm2712_memmap` is the one table of
 addresses, used both for mapping and for the built-in device tree. Stepping
 differences (C1, D0) are in `bcm2712_steppings`. Every unmodelled block gets
 an `unimplemented-device` placeholder, with two catch-all windows below.
+
+**Speed limiter** (`overlay/hw/arm/raspi5b_speed.c`). Only with hvf and
+`cpu-speed=pi5`: `raspi5b_speed_start` times a load on the host, then a thread
+looks at each vCPU every millisecond and queues a busy wait on one that is
+ahead of a Pi 5. Its state is not migrated. On other hosts it is empty.
 
 **RP1** (`overlay/hw/misc/rp1.c`). A PCIe endpoint: BAR0 MSI-X, BAR1
 peripheral window, BAR2 SRAM. It has its own `rp1` bus with clocks, GPIO,
@@ -155,11 +163,11 @@ and prose in `docs/hardware/bcm2712.md`. The code is what runs.
 
 | Entry point | Where |
 | --- | --- |
-| `-M raspi5b,...` options: `secure`, `soc-stepping`, `builtin-dtb`, `pcie2-preinit`, `dtb-address`, `dtb-end`, `kernel-address`, `serial`, `boot-partition`, `reset-status`, `reboot-flags`, `boot-count` | `raspi5b_machine_class_init` |
+| `-M raspi5b,...` options: `secure`, `soc-stepping`, `builtin-dtb`, `pcie2-preinit`, `dtb-address`, `dtb-end`, `kernel-address`, `serial`, `cpu-speed`, `cpu-speed-ratio`, `boot-partition`, `reset-status`, `reboot-flags`, `boot-count` | `raspi5b_machine_class_init` |
 | Device types instantiated by the machine | `DEFINE_TYPES` in each model |
 | `scripts/rpi5-boot`, `scripts/qemu-tree`, `scripts/firmware` | `scripts/` |
 | `make` targets | `Makefile` (`make help`) |
-| CI jobs `build-and-test`, `fuzz` | `.github/workflows/ci.yml` |
+| CI jobs `build-and-test`, `macos`, `fuzz` | `.github/workflows/ci.yml` |
 
 ## 6. Key flows
 
@@ -198,7 +206,9 @@ sequenceDiagram
    through `raspi5b_modify_dtb`: identity, command line, `/chosen`, memory,
    absent CPUs, and `status = "disabled"` on the compatibles in
    `raspi5b_unmodelled_compatibles`.
-4. On each reset `raspi5b_bootloader` increments the boot count, takes the
+4. With hvf the CPU type is `host` and core 0 enters at EL1; `secure=on`, and
+   so `-bios`, is refused.
+5. On each reset `raspi5b_bootloader` increments the boot count, takes the
    reboot flags and patches the tree in memory. It returns without patching
    if there is no tree.
 
@@ -272,6 +282,7 @@ PCIe1, the external connector, uses the same path through MIP1, with vectors
 | Built-in tree against Linux bindings | `tests/smoke/test_dt_schema.py` | `make check-dt` | yes |
 | Real firmware and Linux | `tests/smoke/test_firmware.py` | `make check-firmware` | yes |
 | QEMU functional runner | `overlay/tests/functional/` | `make check-functional` | yes |
+| The hvf accelerator, on a Mac | `tests/smoke/test_hvf.py` | `make check-smoke` | built; run if the runner has hvf |
 | Fuzzing, 11 targets, ASan and UBSan | `tests/fuzz/seeds.py`, `patches/0046-*` | `make fuzz` | yes, short run |
 
 CI (`.github/workflows/ci.yml`) runs on pull requests, pushes to `main` and
@@ -293,32 +304,8 @@ models' trace points, `-s -S` for gdb (`docs/DEVELOPMENT.md`).
   glue, a qtest. A new SoC block also needs a `bcm2712_memmap` entry, wiring
   in `bcm2712.c` and a device-tree node.
 
-## 9. Change history
-
-108 commits in the last 12 months (script `git_evidence.py`).
-
-* `raspi5b.c` (48 commits, 1977 lines) and `bcm2712.c` (30, 1686) change most.
-* `bcm2712.c` and `bcm2712.h` changed together in 25 commits; `raspi5b.c`
-  with `bcm2712.h` in 22; `raspi5b.c` with `rp1.h` in 6.
-* The median commit touches 2 modules; 37 % touch three or more.
-
-## 10. Unknowns and inconsistencies
-
-Unknowns:
+## 9. Unknowns
 
 * Upstream QEMU sources were not present, so the reused models and whether the
   series applies were not checked. No build or test was run.
 * Behaviour on real hardware for every row of `docs/PLAN.md` section 10.
-
-Inconsistencies between documents or comments and the code:
-
-* The "Repository layout" list in `README.md` omits `brcmstb_pcie.c`,
-  `bcm2712_mip.c`, `brcmstb_reset.c` and `rp1_fdt.c`.
-* The comment at `overlay/hw/arm/raspi5b.c:582` says QEMU's cards do not offer
-  1.8 V signalling. `patches/0055-*` adds it, behind the `uhs-i` property.
-* The comment at `raspi5b.c:1134` describes `raspi5b_load_kernel`, but sits
-  above `raspi5b_is_elf`.
-* `docs/PLAN.md` row P23 says `raspi5b-test.c` has 129 tests; it has 133
-  registrations.
-* `ruff.toml:4` names `rpi5-boot` and `tests/smoke`; `make lint` also checks
-  `tests/fuzz`.

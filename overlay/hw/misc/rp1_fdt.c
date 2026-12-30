@@ -120,8 +120,10 @@ static void rp1_fdt_gpio(void *fdt, const char *pcie)
     qemu_fdt_setprop_cell(fdt, path, "#gpio-cells", 2);
     qemu_fdt_setprop(fdt, path, "interrupt-controller", NULL, 0);
     qemu_fdt_setprop_cell(fdt, path, "#interrupt-cells", 2);
-    qemu_fdt_setprop_cells(fdt, path, "interrupts", 0, IRQ_TYPE_LEVEL_HIGH,
-                           1, IRQ_TYPE_LEVEL_HIGH, 2, IRQ_TYPE_LEVEL_HIGH);
+    qemu_fdt_setprop_cells(fdt, path, "interrupts",
+                           RP1_INT_IO_BANK0, IRQ_TYPE_LEVEL_HIGH,
+                           RP1_INT_IO_BANK0 + 1, IRQ_TYPE_LEVEL_HIGH,
+                           RP1_INT_IO_BANK0 + 2, IRQ_TYPE_LEVEL_HIGH);
     qemu_fdt_setprop_cell(fdt, path, "phandle", qemu_fdt_alloc_phandle(fdt));
 }
 
@@ -177,7 +179,7 @@ static void rp1_fdt_uart(void *fdt, const char *pcie, uint32_t clocks, int n)
                                          RP1_UART_BASE(n), 0x1000);
 
     qemu_fdt_setprop(fdt, path, "compatible", compatible, sizeof(compatible));
-    qemu_fdt_setprop_cells(fdt, path, "interrupts", n ? RP1_INT_UART1 + n - 1 : RP1_INT_UART0,
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", RP1_INT_UART(n),
                            IRQ_TYPE_LEVEL_HIGH);
     qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_UART,
                            clocks, RP1_CLK_SYS);
@@ -243,19 +245,8 @@ static void rp1_fdt_bridges(void *fdt, const char *pcie)
 
 void rp1_fdt_populate(void *fdt, const char *pcie)
 {
-    static const struct {
-        uint32_t offset;
-        uint8_t irq;
-        uint8_t num_cs;
-    } spi[] = {
-        { RP1_SPI8_BASE, RP1_INT_SPI8, RP1_SPI8_NUM_CS },
-        { RP1_SPI0_BASE, RP1_INT_SPI0, RP1_SPI0_NUM_CS },
-        { RP1_SPI1_BASE, RP1_INT_SPI1, RP1_SPI1_NUM_CS },
-        { RP1_SPI2_BASE, RP1_INT_SPI2, RP1_SPI2_NUM_CS },
-        { RP1_SPI3_BASE, RP1_INT_SPI3, RP1_SPI3_NUM_CS },
-        { RP1_SPI5_BASE, RP1_INT_SPI5, RP1_SPI5_NUM_CS },
-        { RP1_SPI6_BASE, RP1_INT_SPI6, RP1_SPI6_NUM_CS },
-    };
+    /* In the order of their addresses; SPI4 and SPI7 have no model */
+    static const uint8_t spi[] = { 8, 0, 1, 2, 3, 5, 6 };
     const char *xosc_path = "/clock-50000000";
     uint32_t xosc = qemu_fdt_alloc_phandle(fdt);
     uint32_t clocks = qemu_fdt_alloc_phandle(fdt);
@@ -279,8 +270,9 @@ void rp1_fdt_populate(void *fdt, const char *pcie)
         rp1_fdt_i2c(fdt, pcie, clocks, i);
     }
     for (int i = ARRAY_SIZE(spi) - 1; i >= 0; i--) {
-        rp1_fdt_spi(fdt, pcie, clocks, spi[i].offset, spi[i].irq,
-                    spi[i].num_cs);
+        const RP1SPIInfo *info = &rp1_spi_info[spi[i]];
+
+        rp1_fdt_spi(fdt, pcie, clocks, info->base, info->irq, info->num_cs);
     }
     for (int i = RP1_NUM_UARTS - 1; i >= 0; i--) {
         rp1_fdt_uart(fdt, pcie, clocks, i);

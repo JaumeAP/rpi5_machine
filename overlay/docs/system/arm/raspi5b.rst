@@ -204,12 +204,18 @@ cores through Hypervisor.framework, many times faster than TCG. The devices,
 the memory map and the device tree stay the Raspberry Pi 5's, but the CPU
 does not:
 
+* the host's hypervisor must offer addresses of 40 bits, which depends on the
+  Mac and its macOS; the machine refuses to start if they are too few;
 * the guest starts in EL1, without EL2 or EL3, so ``secure=on`` and ``-bios``
   are refused and the guest cannot be a hypervisor;
 * ``MIDR_EL1`` and the ID registers are the host's, not a Cortex-A76's,
   although the device tree still names one;
 * the generic timer counts at the host's frequency, not at 54 MHz, and only
   the virtual timer raises interrupts;
+* an access to a device by an instruction that the processor does not describe
+  to the hypervisor, such as one that also updates its address register, stops
+  QEMU. Linux avoids them; bare-metal code may not;
+* ``-cpu`` takes only ``host``;
 * record/replay needs TCG.
 
 Raspberry Pi OS boots this way.
@@ -218,10 +224,13 @@ At start-up the machine times a fixed load on the host, prints how many times
 as fast as a Raspberry Pi 5's its cores are, and holds the guest's cores to
 about a Pi 5's speed from then on, following the host's clock as it changes.
 ``-machine cpu-speed=host`` turns this off and lets the guest run at full
-speed. The reference is one published 7-Zip result with one thread, not a
+speed, and ``-machine cpu-speed-ratio=N`` says how many times as fast the
+host's cores are instead of timing them; a running machine reads there the
+ratio in use. ``-trace raspi5b_speed_wait`` shows each wait. The reference is
+one published 7-Zip result with one thread, not a
 measurement on a board, so it is the speed of general integer code that is
-close; floating point, memory bandwidth and the devices keep other speeds
-than a Pi 5's, and code is stopped for milliseconds at a time. While the
+close; several cores together, floating point, memory bandwidth and the
+devices are faster than a Pi 5's or have speeds of their own, and code is stopped for milliseconds at a time. While the
 guest computes, the host's cores are busy all the time.
 
 BCM2712 steppings

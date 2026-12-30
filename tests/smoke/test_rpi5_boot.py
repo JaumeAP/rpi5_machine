@@ -15,6 +15,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -967,6 +968,34 @@ class ConfigTest(unittest.TestCase):
             conf.values,
             {"a": "pi5", "d": "pi5", "f": "serial", "h": "partition-1",
              "j": "no-request", "k": "count", "q": "all"})
+
+    def test_serial_filter(self):
+        """The serial number is the machine's, or that of a serial= among
+        QEMU's options"""
+        for options, serial in (
+                ([], rb.MACHINE_SERIAL),
+                (["-m", "serial=1"], rb.MACHINE_SERIAL),
+                (["-M", "raspi5b,serial=0x1122334455"], 0x1122334455),
+                (["-machine", "serial=7", "-M", "serial=8"], 8),
+                (["-M", "serial=x"], rb.MACHINE_SERIAL)):
+            with self.subTest(options=options):
+                self.assertEqual(rb.machine_serial(options), serial)
+        fs = FakeFs({"config.txt": "[0x22334455]\na=mine\n"})
+        conf = rb.Config(fs, "config.txt",
+                         rb.BootVars(1, serial=0x1122334455), False)
+        self.assertEqual(conf.values, {"a": "mine"})
+
+    def test_same_constants_as_the_machine(self):
+        """What rpi5-boot and the machine both have to know"""
+        board = (ROOT / "overlay/hw/arm/raspi5b.c").read_text()
+        for name, value in (("RASPI5B_DEFAULT_SERIAL", rb.MACHINE_SERIAL),
+                            ("REV_TYPE_5B", rb.BOARD_TYPE),
+                            ("RASPI5B_RSTS_PARTITION_BITS",
+                             rb.RSTS_PARTITION_BITS)):
+            with self.subTest(name=name):
+                define = re.search(rf"#define {name}\s+(\w+)", board)
+                self.assertEqual(int(define[1].removesuffix("ULL"), 0),
+                                 value)
 
     def test_boot_filters(self):
         """The reset that starts the boot sets what [tryboot], boot_count

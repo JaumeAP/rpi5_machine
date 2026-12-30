@@ -107,6 +107,32 @@ jobs:
       - name: Compiler cache statistics
         run: ccache --show-stats
 
+  # The code only a Mac compiles: the speed limiter for the hvf accelerator.
+  # Its tests skip themselves on a runner without Hypervisor.framework.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: brew install ninja pkgconf glib pixman dtc libslirp
+
+      # Homebrew's libfdt is not where the compiler looks by itself
+      - name: Build
+        run: |
+          export CPATH="$(brew --prefix)/include"
+          export LIBRARY_PATH="$(brew --prefix)/lib"
+          make build
+
+      - name: Test
+        run: |
+          cd tests/smoke
+          python3 -m unittest -v test_hvf test_qemu_tree
+
   # A short run of the fuzzer, for what a change breaks; longer ones are by
   # hand (make fuzz FUZZ_TIME=...)
   fuzz:

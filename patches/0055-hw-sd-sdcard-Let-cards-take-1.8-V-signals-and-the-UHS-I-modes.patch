@@ -34,7 +34,7 @@ The card does not look at the clock: any rate works in any mode.
  2 files changed, 186 insertions(+), 4 deletions(-)
 
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
-index f80c036422..4f4c4c8ba1 100644
+index f80c0364..4f4c4c8b 100644
 --- a/hw/sd/sd.c
 +++ b/hw/sd/sd.c
 @@ -162,6 +162,7 @@ struct SDState {
@@ -350,7 +350,7 @@ index f80c036422..4f4c4c8ba1 100644
      set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
  
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index c90e4eb113..b618fe8422 100644
+index c90e4eb1..b618fe84 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
 @@ -58,6 +58,7 @@ sdcard_erase_blocks(uint64_t addr, uint64_t len) "addr 0x%" PRIx64 " size 0x%" P

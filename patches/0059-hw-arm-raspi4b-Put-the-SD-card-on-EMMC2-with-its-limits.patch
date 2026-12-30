@@ -27,7 +27,7 @@ then uses ADMA2 and brings a card with uhs-i to SDR50.
  10 files changed, 77 insertions(+), 14 deletions(-)
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 0b52295..b616844 100644
+index 0b522954..b616844b 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
 @@ -1049,6 +1049,7 @@ F: docs/system/arm/raspi.rst
@@ -39,7 +39,7 @@ index 0b52295..b616844 100644
  
  Real View
 diff --git a/docs/system/arm/raspi.rst b/docs/system/arm/raspi.rst
-index a8fc37e..5e58a2a 100644
+index a8fc37e9..5e58a2ae 100644
 --- a/docs/system/arm/raspi.rst
 +++ b/docs/system/arm/raspi.rst
 @@ -36,6 +36,8 @@ Implemented devices
@@ -67,7 +67,7 @@ index a8fc37e..5e58a2a 100644
 +to 1.8 V (line 4), through the mailbox. ``-global sd-card.uhs-i=on`` gives a
 +card above 2 GiB the UHS-I modes, of which the host has SDR50.
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 4cc8d83..9662d7b 100644
+index 4cc8d83a..9662d7bc 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -349,6 +349,7 @@ config RASPI
@@ -79,7 +79,7 @@ index 4cc8d83..9662d7b 100644
      select BCM2835_CPRMAN
      select BCM2835_DMA
 diff --git a/hw/arm/bcm2838_peripherals.c b/hw/arm/bcm2838_peripherals.c
-index e512a8a..4c1fece 100644
+index e512a8ac..4c1feceb 100644
 --- a/hw/arm/bcm2838_peripherals.c
 +++ b/hw/arm/bcm2838_peripherals.c
 @@ -23,9 +23,6 @@
@@ -140,7 +140,7 @@ index e512a8a..4c1fece 100644
      /* BCM2838 RPiVid ASB must be mapped to prevent kernel crash */
      create_unimp(s_base, &s->asb, "bcm2838-asb", BRDG_OFFSET, 0x24);
 diff --git a/hw/arm/raspi4b.c b/hw/arm/raspi4b.c
-index 600dfe6..f62f587 100644
+index 600dfe68..f62f587c 100644
 --- a/hw/arm/raspi4b.c
 +++ b/hw/arm/raspi4b.c
 @@ -57,10 +57,29 @@ static void raspi_add_memory_node(void *fdt, hwaddr mem_base, hwaddr mem_len)
@@ -209,7 +209,7 @@ index 600dfe6..f62f587 100644
  
  static void raspi4b_machine_class_init(ObjectClass *oc, const void *data)
 diff --git a/hw/sd/Kconfig b/hw/sd/Kconfig
-index 017e513..9649b70 100644
+index 017e513d..9649b701 100644
 --- a/hw/sd/Kconfig
 +++ b/hw/sd/Kconfig
 @@ -32,6 +32,10 @@ config BCM2835_SDHOST
@@ -224,7 +224,7 @@ index 017e513..9649b70 100644
      bool
      select SDHCI
 diff --git a/hw/sd/meson.build b/hw/sd/meson.build
-index 388011c..b1e1f70 100644
+index 388011c9..b1e1f70b 100644
 --- a/hw/sd/meson.build
 +++ b/hw/sd/meson.build
 @@ -6,6 +6,7 @@ system_ss.add(when: 'CONFIG_SSI_SD', if_true: files('ssi-sd.c'))
@@ -236,7 +236,7 @@ index 388011c..b1e1f70 100644
  system_ss.add(when: 'CONFIG_ASPEED_SOC', if_true: files('aspeed_sdhci.c'))
  system_ss.add(when: 'CONFIG_ALLWINNER_H3', if_true: files('allwinner-sdhost.c'))
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index b618fe8..3090ba4 100644
+index b618fe84..3090ba4a 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
 @@ -74,6 +74,9 @@ pl181_fifo_pop(uint32_t data) "FIFO pop 0x%08" PRIx32
@@ -250,7 +250,7 @@ index b618fe8..3090ba4 100644
  bcm2712_sdhci_cfg_read(const char *id, uint64_t offset, uint32_t value) "%s: offset 0x%03" PRIx64 " value 0x%08" PRIx32
  bcm2712_sdhci_cfg_write(const char *id, uint64_t offset, uint64_t value) "%s: offset 0x%03" PRIx64 " value 0x%08" PRIx64
 diff --git a/include/hw/arm/bcm2838_peripherals.h b/include/hw/arm/bcm2838_peripherals.h
-index bb18842..44ac260 100644
+index bb188422..44ac2607 100644
 --- a/include/hw/arm/bcm2838_peripherals.h
 +++ b/include/hw/arm/bcm2838_peripherals.h
 @@ -14,7 +14,7 @@
@@ -272,7 +272,7 @@ index bb18842..44ac260 100644
      BCM2838PcieHostState pcie_host;
      BCM2838GenetState genet;
 diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
-index 314df37..8319344 100644
+index 314df372..83193448 100644
 --- a/tests/qtest/meson.build
 +++ b/tests/qtest/meson.build
 @@ -290,7 +290,7 @@ qtests_aarch64 = \

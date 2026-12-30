@@ -573,8 +573,10 @@ class BootVars:
     partition it boots, the partition the OS asked for, and the tryboot
     flag and boot count the reset left"""
 
-    def __init__(self, boot_partition, partition=0, reset=None):
+    def __init__(self, boot_partition, partition=0, reset=None,
+                 serial=MACHINE_SERIAL):
         reset = reset or Reset()
+        self.serial = serial
         self.tryboot = reset.tryboot
         self.values = {"boot_partition": boot_partition,
                        "partition": partition, "boot_arg1": 0,
@@ -603,7 +605,7 @@ class BootVars:
         if text.startswith("edid="):
             return "edid", False                # not on a Pi 5
         if re.fullmatch(r"0x[0-9a-fA-F]+", text):
-            return "serial", int(text, 16) == MACHINE_SERIAL & 0xffffffff
+            return "serial", int(text, 16) == self.serial & 0xffffffff
         if re.fullmatch(r"gpio\d+=\d+", text):
             # No GPIO is sampled: the pins are not modelled
             return "gpio", False
@@ -1132,6 +1134,22 @@ REBOOT_REASONS = ("guest-reset", "host-qmp-system-reset")
 RESET_PROPERTIES = ("reset-status", "reboot-flags", "boot-count")
 
 
+def machine_serial(qemu_args):
+    """The board's serial number, which a serial= among QEMU's own options
+    may set; one that is no number is left for QEMU to refuse"""
+    serial = MACHINE_SERIAL
+    for option, value in zip(qemu_args, qemu_args[1:]):
+        if option.lstrip("-") not in ("M", "machine"):
+            continue
+        for item in value.split(","):
+            if item.startswith("serial="):
+                try:
+                    serial = int(item[len("serial="):], 0)
+                except ValueError:
+                    pass
+    return serial
+
+
 def prepare(image, args, reset):
     """Read the card as the bootloader does for the boot @reset starts,
     which asks for a partition itself or else for the one --partition
@@ -1148,7 +1166,8 @@ def prepare(image, args, reset):
         log(f"partition {part.number} has no {name} for the tryboot: the "
             "firmware's defaults apply")
         name = None
-    config = Config(fs, name, BootVars(part.number, requested or 0, reset),
+    config = Config(fs, name, BootVars(part.number, requested or 0, reset,
+                                       machine_serial(args.qemu_args)),
                     args.verbose)
     verbose = args.verbose or bool(config.number("uart_2ndstage", 0)) or \
         bool(config.number("dtdebug", 0))

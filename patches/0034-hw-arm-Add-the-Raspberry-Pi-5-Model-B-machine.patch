@@ -58,12 +58,13 @@ firmware puts RP1's peripherals there.
 The stock Raspberry Pi OS kernel mounts its root file system from an SD
 card on either device tree, or from an NVMe drive on PCIe1.
 ---
- hw/arm/Kconfig     | 9 +++++++++
- hw/arm/meson.build | 4 ++++
- 2 files changed, 13 insertions(+)
+ hw/arm/Kconfig      | 9 +++++++++
+ hw/arm/meson.build  | 5 +++++
+ hw/arm/trace-events | 3 +++
+ 3 files changed, 17 insertions(+)
 
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 299b935..b3ea696 100644
+index 299b935d..b3ea696a 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -371,6 +371,15 @@ config RASPI
@@ -83,17 +84,29 @@ index 299b935..b3ea696 100644
      bool
      select ARM_GIC
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 413e115..5bc773d 100644
+index 413e115b..be3c1626 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -32,6 +32,10 @@ arm_common_ss.add(when: 'CONFIG_RASPI', if_true: files(
+@@ -32,6 +32,11 @@ arm_common_ss.add(when: 'CONFIG_RASPI', if_true: files(
    'raspi4b.c'
  ))
  arm_common_ss.add(when: 'CONFIG_BCM2712', if_true: files('bcm2712.c'))
 +arm_common_ss.add(when: 'CONFIG_RASPI5', if_true: files(
 +  'raspi5b.c',
++  'raspi5b_fdt.c',
 +  'raspi5b_speed.c'
 +))
  arm_common_ss.add(when: 'CONFIG_STM32F100_SOC', if_true: files('stm32f100_soc.c'))
  arm_common_ss.add(when: 'CONFIG_STM32F205_SOC', if_true: files('stm32f205_soc.c'))
  arm_common_ss.add(when: 'CONFIG_STM32F405_SOC', if_true: files('stm32f405_soc.c'))
+diff --git a/hw/arm/trace-events b/hw/arm/trace-events
+index 579d4b12..e668617d 100644
+--- a/hw/arm/trace-events
++++ b/hw/arm/trace-events
+@@ -100,3 +100,6 @@ bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
+ # bcm2838_pcie.c
+ bcm2838_pcie_host_read(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64
+ bcm2838_pcie_host_write(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64
++
++# raspi5b_speed.c
++raspi5b_speed_wait(int cpu, int64_t ahead_ns, int64_t waited_ns, int core) "cpu %d was %" PRId64 " ns ahead of a Pi 5, waited %" PRId64 " ns of CPU time, core at %d%% of its measured speed"
