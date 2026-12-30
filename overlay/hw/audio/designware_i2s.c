@@ -232,7 +232,8 @@ static void dw_i2s_record(void *opaque, int avail)
  * Have the backend play the channels that are on, and record for them. It is
  * looked for when software first uses one, so that a machine whose software
  * does not has no use for the host's sound. A voice that fails to open is
- * tried again only at another rate, as the backend reports each failure.
+ * tried again only at another rate, or when the channel is next used, as the
+ * backend reports each failure.
  */
 static void dw_i2s_update_voices(DesignWareI2SState *s)
 {
@@ -248,6 +249,12 @@ static void dw_i2s_update_voices(DesignWareI2SState *s)
         bool tx = dw_i2s_plays(s, c);
         bool rx = dw_i2s_records(s, c);
 
+        if (!tx && !c->out) {
+            c->out_rate = 0;
+        }
+        if (!rx && !c->in) {
+            c->in_rate = 0;
+        }
         if ((tx || rx) && !s->audio_be) {
             s->audio_be = audio_get_default_audio_be(NULL);
         }

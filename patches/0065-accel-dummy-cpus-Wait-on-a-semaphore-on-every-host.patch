@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:43:17 +0100
+Subject: [PATCH] accel/dummy-cpus: Wait on a semaphore on every host
+
+The threads of the vCPUs that run nothing, as with the qtest accelerator,
+waited for the signal of a kick with sigwait(). On macOS it also takes a
+signal that is pending for another thread, whose vCPU then never learns
+that it has to stop, and QEMU hangs as it quits: 22 of 894 runs of two
+qtests, eight at a time, and none of 2907 with this change. Use the
+semaphore that Windows hosts already did, and make it before the thread
+that waits on it.
+---
+ accel/dummy-cpus.c        | 35 +++++++++++++----------------------
+ accel/dummy-cpus.h        |  1 +
+ accel/nitro/nitro-accel.c |  1 +
+ accel/qtest/qtest.c       |  1 +
+ accel/xen/xen-all.c       |  1 +
+ include/hw/core/cpu.h     |  2 --
+ 6 files changed, 17 insertions(+), 24 deletions(-)
+
+diff --git a/accel/dummy-cpus.c b/accel/dummy-cpus.c
+index 5752f630..dffe81e1 100644
+--- a/accel/dummy-cpus.c
++++ b/accel/dummy-cpus.c
+@@ -30,14 +30,6 @@ static void *dummy_cpu_thread_fn(void *arg)
+     cpu->thread_id = qemu_get_thread_id();
+     current_cpu = cpu;
+ 
+-#ifndef _WIN32
+-    sigset_t waitset;
+-    int r;
+-
+-    sigemptyset(&waitset);
+-    sigaddset(&waitset, SIG_IPI);
+-#endif
+-
+     /* signal CPU creation */
+     cpu_thread_signal_created(cpu);
+     qemu_guest_random_seed_thread_part2(cpu->random_seed);
+@@ -45,18 +37,7 @@ static void *dummy_cpu_thread_fn(void *arg)
+     do {
+         qemu_process_cpu_events(cpu);
+         bql_unlock();
+-#ifndef _WIN32
+-        do {
+-            int sig;
+-            r = sigwait(&waitset, &sig);
+-        } while (r == -1 && (errno == EAGAIN || errno == EINTR));
+-        if (r == -1) {
+-            perror("sigwait");
+-            exit(1);
+-        }
+-#else
+         qemu_sem_wait(&cpu->sem);
+-#endif
+         bql_lock();
+     } while (!cpu->unplug);
+ 
+@@ -71,9 +52,19 @@ void dummy_start_vcpu_thread(CPUState *cpu)
+ 
+     snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "CPU %d/DUMMY",
+              cpu->cpu_index);
++    qemu_sem_init(&cpu->sem, 0);
+     qemu_thread_create(cpu->thread, thread_name, dummy_cpu_thread_fn, cpu,
+                        QEMU_THREAD_JOINABLE);
+-#ifdef _WIN32
+-    qemu_sem_init(&cpu->sem, 0);
+-#endif
++}
++
++/*
++ * A semaphore and not a signal that the thread waits for with sigwait(),
++ * which on macOS also takes the signals pending for other threads: their
++ * vCPUs would then miss the request to stop
++ */
++void dummy_kick_vcpu_thread(CPUState *cpu)
++{
++    if (!qatomic_xchg(&cpu->thread_kicked, true)) {
++        qemu_sem_post(&cpu->sem);
++    }
+ }
+diff --git a/accel/dummy-cpus.h b/accel/dummy-cpus.h
+index d18dd0fd..23b335ce 100644
+--- a/accel/dummy-cpus.h
++++ b/accel/dummy-cpus.h
+@@ -10,5 +10,6 @@
+ #define ACCEL_DUMMY_CPUS_H
+ 
+ void dummy_start_vcpu_thread(CPUState *cpu);
++void dummy_kick_vcpu_thread(CPUState *cpu);
+ 
+ #endif
+diff --git a/accel/nitro/nitro-accel.c b/accel/nitro/nitro-accel.c
+index 3bf57b38..2bffee01 100644
+--- a/accel/nitro/nitro-accel.c
++++ b/accel/nitro/nitro-accel.c
+@@ -266,6 +266,7 @@ static void nitro_accel_ops_class_init(ObjectClass *oc, const void *data)
+ {
+     AccelOpsClass *ops = ACCEL_OPS_CLASS(oc);
+     ops->create_vcpu_thread = dummy_start_vcpu_thread;
++    ops->kick_vcpu_thread = dummy_kick_vcpu_thread;
+     ops->handle_interrupt = generic_handle_interrupt;
+     ops->cpus_are_resettable = nitro_cpus_are_resettable;
+ }
+diff --git a/accel/qtest/qtest.c b/accel/qtest/qtest.c
+index bb1491d9..d2041076 100644
+--- a/accel/qtest/qtest.c
++++ b/accel/qtest/qtest.c
+@@ -66,6 +66,7 @@ static void qtest_accel_ops_class_init(ObjectClass *oc, const void *data)
+     AccelOpsClass *ops = ACCEL_OPS_CLASS(oc);
+ 
+     ops->create_vcpu_thread = dummy_start_vcpu_thread;
++    ops->kick_vcpu_thread = dummy_kick_vcpu_thread;
+     ops->get_virtual_clock = qtest_get_virtual_clock;
+     ops->set_virtual_clock = qtest_set_virtual_clock;
+     ops->handle_interrupt = generic_handle_interrupt;
+diff --git a/accel/xen/xen-all.c b/accel/xen/xen-all.c
+index 94f20e1d..ce3284d7 100644
+--- a/accel/xen/xen-all.c
++++ b/accel/xen/xen-all.c
+@@ -155,6 +155,7 @@ static void xen_accel_ops_class_init(ObjectClass *oc, const void *data)
+     AccelOpsClass *ops = ACCEL_OPS_CLASS(oc);
+ 
+     ops->create_vcpu_thread = dummy_start_vcpu_thread;
++    ops->kick_vcpu_thread = dummy_kick_vcpu_thread;
+     ops->handle_interrupt = generic_handle_interrupt;
+ }
+ 
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 5b7c3300..46bfcf62 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -496,9 +496,7 @@ struct CPUState {
+     int nr_threads;
+ 
+     struct QemuThread *thread;
+-#ifdef _WIN32
+     QemuSemaphore sem;
+-#endif
+     int thread_id;
+     bool running, has_waiter;
+     struct QemuCond *halt_cond;

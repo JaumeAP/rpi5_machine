@@ -119,10 +119,11 @@ patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes
                patches; firmware: builds the pinned firmware the firmware
                tests boot; rpi5-boot: boots an SD card image as a Pi 5's
-               firmware does
+               firmware does; qtest-loop: repeats board tests
 tests/guest/   bare-metal runtime, smoke guest and test suite, and a Linux
                /init for the rpi5-boot tests (clang + lld, no GCC)
 tests/smoke/   end-to-end tests that boot the guests
+tests/os/      checks that run in Raspberry Pi OS, by hand
 tests/configs/ QEMU device configurations for test builds
 docs/          plan, development guide, hardware reference
 ```

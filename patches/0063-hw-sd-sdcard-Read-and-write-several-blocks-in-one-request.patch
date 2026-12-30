@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:43:15 +0100
+Subject: [PATCH] hw/sd/sdcard: Read and write several blocks in one request
+
+CMD18 and CMD25 took the data of their blocks byte by byte, and asked at
+each byte whether the image is inserted, which is a coroutine of its own.
+Copy the part of a block that the host gives or asks for at once.
+
+Each block was also a request to the image of its own: a round trip to
+another thread, during which the main loop holds the BQL. Whole blocks of
+a high capacity card now go in one request, as many as the host gives or
+asks for. Under heavy use of the card, the machine's other devices and
+CPUs no longer wait for tenths of a second.
+
+A block that the image fails to give reads as zeroes, as the buffer is now
+the host controller's own.
+---
+ hw/sd/sd.c | 102 +++++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 79 insertions(+), 23 deletions(-)
+
+diff --git a/hw/sd/sd.c b/hw/sd/sd.c
+index 4f4c4c8b..a1ad94a3 100644
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -1225,20 +1225,22 @@ static const VMStateDescription sd_vmstate = {
+     },
+ };
+ 
+-static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
++static void sd_blk_read(SDState *sd, uint64_t addr, void *buf, uint32_t len)
+ {
+     trace_sdcard_read_block(addr, len);
+     addr += sd_part_offset(sd);
+-    if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
++    if (!sd->blk || blk_pread(sd->blk, addr, len, buf, 0) < 0) {
++        memset(buf, 0, len);
+         fprintf(stderr, "sd_blk_read: read error on host side\n");
+     }
+ }
+ 
+-static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
++static void sd_blk_write(SDState *sd, uint64_t addr, const void *buf,
++                         uint32_t len)
+ {
+     trace_sdcard_write_block(addr, len);
+     addr += sd_part_offset(sd);
+-    if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
++    if (!sd->blk || blk_pwrite(sd->blk, addr, len, buf, 0) < 0) {
+         fprintf(stderr, "sd_blk_write: write error on host side\n");
+     }
+ }
+@@ -2172,7 +2174,7 @@ static sd_rsp_type_t sd_cmd_READ_SINGLE_BLOCK(SDState *sd, SDRequest req)
+         return sd_r1;
+     }
+ 
+-    sd_blk_read(sd, addr, blk_len);
++    sd_blk_read(sd, addr, sd->data, blk_len);
+     return sd_cmd_to_sendingdata(sd, req, addr, NULL, blk_len);
+ }
+ 
+@@ -2888,12 +2890,56 @@ static void sdcard_write_data_dump(const char *proto, const char *cmd_desc,
+     }
+ }
+ 
++/*
++ * How many of the @length bytes that the host gives or asks for are of the
++ * block under way: at least one, whatever length software sets for blocks
++ */
++static size_t sd_block_part(SDState *sd, uint32_t blk_len, size_t length)
++{
++    return sd->data_offset < blk_len ? MIN(length, blk_len - sd->data_offset)
++                                     : 1;
++}
++
++/*
++ * How many bytes of @length make whole blocks that can go between the host
++ * and the image in one request, or 0 when the block under way needs more
++ * care: each request to the image is a round trip to another thread
++ */
++static size_t sd_whole_blocks(SDState *sd, uint32_t blk_len, size_t length)
++{
++    uint64_t blocks;
++
++    if (sd->data_offset || !FIELD_EX32(sd->ocr, OCR, CARD_CAPACITY) ||
++        sd->data_start >= sd->size ||
++        (sd->ext_csd[EXT_CSD_PART_CONFIG] & EXT_CSD_PART_CONFIG_ACC_MASK) ==
++        EXT_CSD_PART_CONFIG_ACC_RPMB) {
++        return 0;
++    }
++    blocks = MIN(length, sd->size - sd->data_start) / blk_len;
++    if (sd->multi_blk_cnt) {
++        blocks = MIN(blocks, sd->multi_blk_cnt);
++    }
++    return blocks * blk_len;
++}
++
++/* Go past the blocks that sd_whole_blocks() let through */
++static void sd_blocks_moved(SDState *sd, uint32_t blk_len, size_t length)
++{
++    sd->data_start += length;
++    if (sd->multi_blk_cnt) {
++        sd->multi_blk_cnt -= length / blk_len;
++        if (sd->multi_blk_cnt == 0) {
++            sd->state = sd_transfer_state;
++        }
++    }
++}
++
+ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+ {
+     unsigned int partition_access;
+     uint32_t blk_len;
++    size_t whole;
+     int i;
+-    const uint8_t *value = buf;
+ 
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         return length;
+@@ -2917,7 +2963,7 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+         if (sd_generic_write_data(sd, buf, &length)) {
+             /* TODO: Check CRC before committing */
+             sd->state = sd_programming_state;
+-            sd_blk_write(sd, sd->data_start, sd->data_offset);
++            sd_blk_write(sd, sd->data_start, sd->data, sd->data_offset);
+             sd->blk_written ++;
+             sd->csd[14] |= 0x40;
+             /* Bzzzzzzztt .... Operation complete.  */
+@@ -2926,11 +2972,16 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+         break;
+ 
+     case 25:  /* CMD25:  WRITE_MULTIPLE_BLOCK */
+-        /*
+-         * Only read one byte at a time. We will be called again with the
+-         * remaining.
+-         */
+-        length = 1;
++        /* We will be called again with the remaining */
++        whole = sd_whole_blocks(sd, blk_len, length);
++        if (whole) {
++            sd_blk_write(sd, sd->data_start, buf, whole);
++            sd->blk_written += whole / blk_len;
++            sd->csd[14] |= 0x40;
++            sd_blocks_moved(sd, blk_len, whole);
++            return whole;
++        }
++        length = sd_block_part(sd, blk_len, length);
+ 
+         if (sd->data_offset == 0) {
+             /* Start of the block - let's check the address is valid */
+@@ -2945,7 +2996,8 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+                 }
+             }
+         }
+-        sd->data[sd->data_offset++] = value[0];
++        memcpy(sd->data + sd->data_offset, buf, length);
++        sd->data_offset += length;
+         if (sd->data_offset >= blk_len) {
+             /* TODO: Check CRC before committing */
+             sd->state = sd_programming_state;
+@@ -2954,7 +3006,7 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
+             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+                 emmc_rpmb_blk_write(sd, sd->data_start, sd->data_offset);
+             } else {
+-                sd_blk_write(sd, sd->data_start, sd->data_offset);
++                sd_blk_write(sd, sd->data_start, sd->data, sd->data_offset);
+             }
+             sd->blk_written++;
+             sd->data_start += blk_len;
+@@ -3044,7 +3096,7 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
+     const uint8_t dummy_byte = 0x00;
+     unsigned int partition_access;
+     uint32_t blk_len;
+-    uint8_t *value = buf;
++    size_t whole;
+ 
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         memset(buf, dummy_byte, length);
+@@ -3084,16 +3136,19 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
+         break;
+ 
+     case 18:  /* CMD18:  READ_MULTIPLE_BLOCK */
+-        /*
+-         * We will only read one byte at a time. We will be called again with
+-         * the remaining buffer.
+-         */
+-        length = 1;
++        /* We will be called again with the remaining buffer */
++        whole = sd_whole_blocks(sd, blk_len, length);
++        if (whole) {
++            sd_blk_read(sd, sd->data_start, buf, whole);
++            sd_blocks_moved(sd, blk_len, whole);
++            return whole;
++        }
++        length = sd_block_part(sd, blk_len, length);
+ 
+         if (sd->data_offset == 0) {
+             if (!address_in_range(sd, "READ_MULTIPLE_BLOCK",
+                                   sd->data_start, blk_len)) {
+-                *value = dummy_byte;
++                memset(buf, dummy_byte, length);
+                 return length;
+             }
+             partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
+@@ -3101,10 +3156,11 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
+             if (partition_access == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+                 emmc_rpmb_blk_read(sd, sd->data_start, blk_len);
+             } else {
+-                sd_blk_read(sd, sd->data_start, blk_len);
++                sd_blk_read(sd, sd->data_start, sd->data, blk_len);
+             }
+         }
+-        *value = sd->data[sd->data_offset++];
++        memcpy(buf, sd->data + sd->data_offset, length);
++        sd->data_offset += length;
+ 
+         if (sd->data_offset >= blk_len) {
+             sd->data_start += blk_len;

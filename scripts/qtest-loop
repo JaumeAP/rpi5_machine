@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+"""Run board tests over and over in parallel, to catch what fails seldom.
+
+    scripts/qtest-loop [--seconds N] [--jobs N] [--samples DIR] TEST...
+
+TEST is a path such as /aarch64/raspi5b/mbox/rtc-alarm, from the output of
+build/tests/qtest/raspi5b-test -l. One that takes 15 seconds counts as
+failed; on macOS, the stacks of its QEMU are sampled into DIR.
+"""
+
+import argparse
+import concurrent.futures
+import itertools
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+ENV = {"QTEST_QEMU_BINARY": "./qemu-system-aarch64", **os.environ}
+SLOW_SECONDS = 15
+
+
+def find_program(test):
+    """The program that has @test: a path that is of none passes too"""
+    for program in sorted((BUILD / "tests/qtest").glob("*-test")):
+        listed = subprocess.run([program, "-l"], cwd=BUILD, env=ENV,
+                                capture_output=True, text=True, check=False)
+        if test in listed.stdout.replace("#", " ").split():
+            return program
+    sys.exit(f"no program in {BUILD / 'tests/qtest'} has {test}")
+
+
+def sample(parent, directory):
+    """Write the stacks of the processes that @parent started"""
+    children = subprocess.run(["pgrep", "-P", str(parent)], text=True,
+                              capture_output=True, check=False).stdout.split()
+    for child in children:
+        subprocess.run(["sample", child, "1", "-file",
+                        Path(directory, f"qemu-{child}.txt")],
+                       check=False, capture_output=True)
+
+
+def run_test(program, test, samples):
+    """Run @test once; return whether it passed in time"""
+    start = time.monotonic()
+    # Not subprocess.run(), which kills what takes long: libqtest ends its QEMU
+    with subprocess.Popen([program, "-p", test], cwd=BUILD, env=ENV,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as proc:
+        try:
+            output = proc.communicate(timeout=SLOW_SECONDS)[0]
+        except subprocess.TimeoutExpired:
+            if samples:
+                sample(proc.pid, samples)
+            output = proc.communicate()[0]
+    took = time.monotonic() - start
+    if proc.returncode == 0 and took < SLOW_SECONDS:
+        return True
+    print(f"{test}: status {proc.returncode} after {took:.0f} s\n"
+          f"{output.decode(errors='replace')[-500:]}", flush=True)
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("tests", nargs="+", metavar="TEST")
+    parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--samples", metavar="DIR")
+    args = parser.parse_args()
+    if args.samples:
+        os.makedirs(args.samples, exist_ok=True)
+    tests = [(find_program(test), test) for test in args.tests]
+    end = time.monotonic() + args.seconds
+
+    def work(first):
+        results = []
+        for program, test in itertools.islice(itertools.cycle(tests), first,
+                                              None):
+            if time.monotonic() > end:
+                return results
+            results.append(run_test(program, test, args.samples))
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        results = sum(pool.map(work, range(args.jobs)), [])
+    failures = results.count(False)
+    print(f"{results.count(True)} passed, {failures} failed")
+    sys.exit(failures > 0)
+
+
+if __name__ == "__main__":
+    main()

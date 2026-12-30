@@ -399,6 +399,11 @@ static bool dw_axi_dmac_step(DWAXIDMACState *s, DWAXIDMACChannel *c)
     return true;
 }
 
+static bool dw_axi_dmac_can_run(const DWAXIDMACChannel *c)
+{
+    return c->enabled && !c->suspended && !c->stalled;
+}
+
 /* The channel of the highest priority that can run, but for those @waiting */
 static DWAXIDMACChannel *dw_axi_dmac_arbitrate(DWAXIDMACState *s,
                                                uint32_t waiting)
@@ -408,8 +413,7 @@ static DWAXIDMACChannel *dw_axi_dmac_arbitrate(DWAXIDMACState *s,
     for (int n = 0; n < s->num_channels; n++) {
         DWAXIDMACChannel *c = &s->ch[n];
 
-        if (c->enabled && !c->suspended && !c->stalled &&
-            !(waiting & BIT(n)) &&
+        if (dw_axi_dmac_can_run(c) && !(waiting & BIT(n)) &&
             (!best || FIELD_EX64(c->cfg, CH_CFG2, PRIORITY) >
                       FIELD_EX64(best->cfg, CH_CFG2, PRIORITY))) {
             best = c;
@@ -529,6 +533,14 @@ static void dw_axi_dmac_write_chen(DWAXIDMACState *s, uint32_t value)
             if (c->suspended) {
                 dw_axi_dmac_set_status(c, INT_SUSPENDED);
             }
+        }
+        /*
+         * Linux reads the position right after it enables the channel: load
+         * the first block now, or it sees where the last transfer ended
+         */
+        if (dw_axi_dmac_can_run(c) && !c->in_block &&
+            FIELD_EX32(s->cfg, CFG, DMAC_EN)) {
+            dw_axi_dmac_start_block(s, c);
         }
     }
     dw_axi_dmac_kick(s);

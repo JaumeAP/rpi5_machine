@@ -4075,6 +4075,7 @@ static const Sdio sdios[] = {
 #define SDHCI_INT_DATA_AVAIL    BIT(5)
 #define SDHCI_INT_CARD_INSERT   BIT(6)
 #define SDHCI_INT_CARD_REMOVE   BIT(7)
+#define SDHCI_INT_ADMA_ERROR    BIT(25)
 #define SDHCI_INT_ERROR         BIT(15)
 #define SDHCI_INT_TIMEOUT       BIT(16)
 
@@ -4626,27 +4627,33 @@ static void test_sdio_erase_high_capacity(void)
     unlink(image);
 }
 
+/* Write item @i, the @last or not, of the ADMA2 table at @table */
+static void adma2_item(QTestState *qts, uint64_t table, int i, uint64_t addr,
+                       uint16_t length, bool last)
+{
+    uint8_t desc[ADMA2_DESC_SIZE] = {
+        ADMA2_VALID | ADMA2_TRAN | (last ? ADMA2_END : 0),
+    };
+
+    stw_le_p(desc + 2, length);
+    stq_le_p(desc + 4, addr);
+    qtest_memwrite(qts, table + i * ADMA2_DESC_SIZE, desc, sizeof(desc));
+}
+
 /* Fill an ADMA2 table at @table: @count blocks, @stride bytes apart */
 static void adma2_table(QTestState *qts, uint64_t table, uint64_t addr,
                         uint64_t stride, int count)
 {
     for (int i = 0; i < count; i++) {
-        uint8_t desc[ADMA2_DESC_SIZE] = {
-            ADMA2_VALID | ADMA2_TRAN | (i == count - 1 ? ADMA2_END : 0),
-        };
-
-        stw_le_p(desc + 2, SD_BLOCK_SIZE);
-        stq_le_p(desc + 4, addr + i * stride);
-        qtest_memwrite(qts, table + i * ADMA2_DESC_SIZE, desc, sizeof(desc));
+        adma2_item(qts, table, i, addr + i * stride, SD_BLOCK_SIZE,
+                   i == count - 1);
     }
 }
 
-/* Transfer @count blocks at @block by ADMA2, with CMD12 sent at the end */
-static void adma2_transfer(QTestState *qts, uint64_t table, uint32_t block,
-                           int count, bool read)
+/* Have the next command transfer @count blocks, and send CMD12 at the end */
+static void adma2_setup(QTestState *qts, const Sdio *sdio, uint64_t table,
+                        int count, bool read)
 {
-    const Sdio *sdio = SDIO1;
-
     sdio_writeb(qts, sdio, SDHCI_HOST_CONTROL, SDHCI_CTRL_ADMA64);
     sdio_writel(qts, sdio, SDHCI_ADMA_ADDRESS, table);
     sdio_writel(qts, sdio, SDHCI_ADMA_ADDRESS_HI, table >> 32);
@@ -4656,9 +4663,18 @@ static void adma2_transfer(QTestState *qts, uint64_t table, uint32_t block,
                 SDHCI_TRNS_DMA | SDHCI_TRNS_BLK_CNT_EN |
                 SDHCI_TRNS_AUTO_CMD12 | SDHCI_TRNS_MULTI |
                 (read ? SDHCI_TRNS_READ : 0));
+}
+
+/* Transfer @count blocks at @start, a byte or a block as the card counts */
+static void adma2_transfer(QTestState *qts, uint64_t table, uint32_t start,
+                           int count, bool read)
+{
+    const Sdio *sdio = SDIO1;
+
+    adma2_setup(qts, sdio, table, count, read);
     sdio_command(qts, sdio, read ? SD_READ_MULTIPLE_BLOCK
                                  : SD_WRITE_MULTIPLE_BLOCK,
-                 block * SD_BLOCK_SIZE, SDHCI_CMD_R1 | SDHCI_CMD_DATA);
+                 start, SDHCI_CMD_R1 | SDHCI_CMD_DATA);
     qtest_clock_step(qts, SCALE_MS);
     g_assert_true(gic_spi_pending(qts, sdio->spi));
     sd_transfer_end(qts, sdio);
@@ -4684,7 +4700,7 @@ static void test_sdio_adma2(void)
     sdio_writel(qts, SDIO1, SDHCI_SIGNAL_ENABLE, SDHCI_INT_DATA_END);
 
     adma2_table(qts, table, bufs, stride, count);
-    adma2_transfer(qts, table, 20, count, true);
+    adma2_transfer(qts, table, 20 * SD_BLOCK_SIZE, count, true);
     for (int i = 0; i < count; i++) {
         qtest_memread(qts, bufs + i * stride, buf, sizeof(buf));
         sd_check_block(buf, 20 + i);
@@ -4696,7 +4712,7 @@ static void test_sdio_adma2(void)
         }
         qtest_memwrite(qts, bufs + i * stride, out, sizeof(out));
     }
-    adma2_transfer(qts, table, 40, count, false);
+    adma2_transfer(qts, table, 40 * SD_BLOCK_SIZE, count, false);
     for (int i = 0; i < count; i++) {
         for (int j = 0; j < SD_BLOCK_SIZE; j++) {
             out[j] = i ^ j;
@@ -4709,6 +4725,116 @@ static void test_sdio_adma2(void)
 
     qtest_quit(qts);
     unlink(image);
+}
+
+/*
+ * ADMA2 whose items hold several blocks, and parts of blocks: on a standard
+ * capacity card, and on a high capacity one, whose image QEMU reads and
+ * writes many blocks at a time
+ */
+static void check_adma2_blocks(uint64_t size)
+{
+    static const int lengths[] = {
+        5 * SD_BLOCK_SIZE, 100, 412 + 2 * SD_BLOCK_SIZE, 2 * SD_BLOCK_SIZE,
+    };
+    const int count = 10, items = ARRAY_SIZE(lengths);
+    const uint64_t table = 0x1000, bufs = 1 * MiB, stride = 64 * KiB;
+    const uint64_t from = 20 * SD_BLOCK_SIZE, to = from + count * SD_BLOCK_SIZE;
+    const uint32_t start = size > 2 * GiB ? 20 : from;
+    g_autofree char *image = sd_image_window(size, 0, 1 * MiB);
+    QTestState *qts = qtest_initf("-machine raspi5b "
+                                  "-drive if=sd,file=%s,format=raw", image);
+    uint8_t buf[5 * SD_BLOCK_SIZE], untouched[SD_BLOCK_SIZE];
+    uint64_t at = from;
+
+    sd_card_init(qts);
+    sdio_writel(qts, SDIO1, SDHCI_SIGNAL_ENABLE, SDHCI_INT_DATA_END);
+    for (int i = 0; i < items; i++) {
+        adma2_item(qts, table, i, bufs + i * stride, lengths[i],
+                   i == items - 1);
+    }
+
+    adma2_transfer(qts, table, start, count, true);
+    for (int i = 0; i < items; i++) {
+        qtest_memread(qts, bufs + i * stride, buf, lengths[i]);
+        for (int j = 0; j < lengths[i]; j++) {
+            g_assert_cmphex(buf[j], ==, sd_image_byte(at++));
+            buf[j] ^= 0xff;
+        }
+        qtest_memwrite(qts, bufs + i * stride, buf, lengths[i]);
+    }
+
+    adma2_transfer(qts, table, start, count, false);
+    sd_check_image(image, 0, from, false);
+    sd_check_image(image, to, to + 1 * KiB, false);
+    for (at = from; at < to; at += SD_BLOCK_SIZE) {
+        sd_image_read(image, at, buf, SD_BLOCK_SIZE);
+        for (int j = 0; j < SD_BLOCK_SIZE; j++) {
+            g_assert_cmphex(buf[j], ==, sd_image_byte(at + j) ^ 0xff);
+        }
+    }
+
+    /* The block count ends the transfer in the middle of an item */
+    qtest_memset(qts, bufs, 0x5a, sizeof(buf));
+    adma2_setup(qts, SDIO1, table, 3, true);
+    sdio_issue(qts, SDIO1, SD_READ_MULTIPLE_BLOCK, 0,
+               SDHCI_CMD_R1 | SDHCI_CMD_DATA);
+    g_assert_true(sdio_readl(qts, SDIO1, SDHCI_INT_STATUS) & SDHCI_INT_ERROR);
+    qtest_memread(qts, bufs, buf, sizeof(buf));
+    for (int block = 0; block < 3; block++) {
+        sd_check_block(buf + block * SD_BLOCK_SIZE, block);
+    }
+    memset(untouched, 0x5a, sizeof(untouched));
+    g_assert_cmpmem(buf + 3 * SD_BLOCK_SIZE, SD_BLOCK_SIZE,
+                    untouched, sizeof(untouched));
+
+    qtest_quit(qts);
+    unlink(image);
+}
+
+static void test_sdio_adma2_blocks(void)
+{
+    check_adma2_blocks(SD_IMAGE_SIZE);
+    check_adma2_blocks(4 * GiB);
+}
+
+/* Read @count blocks from SDIO2, which has no card, into @addr by ADMA2 */
+static uint32_t adma2_read_no_card(QTestState *qts, uint64_t addr, int count)
+{
+    const Sdio *sdio = SDIO2;
+    const uint64_t table = 0x1000;
+
+    adma2_item(qts, table, 0, addr, count * SD_BLOCK_SIZE, true);
+    adma2_setup(qts, sdio, table, count, true);
+    sdio_issue(qts, sdio, SD_READ_MULTIPLE_BLOCK, 0,
+               SDHCI_CMD_RESP_NONE | SDHCI_CMD_DATA);
+    qtest_clock_step(qts, SCALE_MS);
+    return sdio_readl(qts, sdio, SDHCI_INT_STATUS);
+}
+
+/* What no card fills is zeroes, and memory that is a device's is an error */
+static void test_sdio_adma2_no_card(void)
+{
+    QTestState *qts = qtest_init("-machine raspi5b");
+    const uint64_t addr = 1 * MiB;
+    const int count = 127;
+    const size_t size = count * SD_BLOCK_SIZE;
+    g_autofree uint8_t *buf = g_malloc(size), *zeroes = g_malloc0(size);
+
+    sdio_start(qts, SDIO2);
+    qtest_memset(qts, addr, 0x5a, size);
+    /* The CMD12 that ends it is what no card answers */
+    g_assert_false(adma2_read_no_card(qts, addr, count) &
+                   SDHCI_INT_ADMA_ERROR);
+    qtest_memread(qts, addr, buf, size);
+    g_assert_cmpmem(buf, size, zeroes, size);
+
+    for (int blocks = 1; blocks <= 2; blocks++) {
+        sdio_start(qts, SDIO2);
+        g_assert_true(adma2_read_no_card(qts, SDIO1->base, blocks) &
+                      SDHCI_INT_ADMA_ERROR);
+    }
+    qtest_quit(qts);
 }
 
 /*
@@ -6572,6 +6698,8 @@ int main(int argc, char **argv)
     qtest_add_func("/raspi5b/sdio/erase-high-capacity",
                    test_sdio_erase_high_capacity);
     qtest_add_func("/raspi5b/sdio/adma2", test_sdio_adma2);
+    qtest_add_func("/raspi5b/sdio/adma2-blocks", test_sdio_adma2_blocks);
+    qtest_add_func("/raspi5b/sdio/adma2-no-card", test_sdio_adma2_no_card);
     qtest_add_func("/raspi5b/sdio/sdma", test_sdio_sdma);
     qtest_add_func("/raspi5b/sdio/reset", test_sdio_reset);
     qtest_add_func("/raspi5b/sdio/migrate", test_sdio_migrate);

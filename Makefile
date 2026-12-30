@@ -258,10 +258,10 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 		fi
 
 # The repository's own scripts: the shell ones with shellcheck, the Python
-# ones (tests/smoke and scripts/rpi5-boot) with ruff, configured in
-# ruff.toml
-SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware
-PYTHON_SCRIPTS := scripts/rpi5-boot tests/fuzz tests/smoke
+# ones with ruff, configured in ruff.toml
+SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware $(wildcard tests/os/*.sh)
+PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot tests/fuzz tests/os \
+                  tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)

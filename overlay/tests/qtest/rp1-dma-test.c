@@ -293,6 +293,8 @@ static void test_dma_list(void)
     write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 0x400,
               valid | CTL_WIDTHS(2, 2) | CTL_KEEP_SRC | CTL_LAST);
     start_list(qts, 0, 0, 0);
+    /* The channel is into the new list at once, not where the last one ended */
+    g_assert_cmphex(ch_readq(qts, 0, CH_SAR), ==, PCI_RAM + SRC);
     qtest_clock_step(qts, MS);
     g_assert_cmphex(qtest_readl(qts, DST), ==, 0xcafef00d);
     g_assert_cmphex(qtest_readl(qts, DST + 0xffc), ==, 0xcafef00d);
