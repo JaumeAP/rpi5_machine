@@ -168,11 +168,29 @@ revert_recorded() {
     rm -f "$r"
 }
 
-# revert_stale_records: undo recorded revisions that patches/ no longer
+# revert_carried <record>: revert_recorded for a record made on another
+# QEMU commit. A checkout carries a file's edits over when both commits
+# have the same content there, so the record may still be in the tree. It
+# is not when its files are pristine, and it must be left alone when the new
+# commit has the change itself: reverting would take upstream's code out.
+revert_carried() {
+    local r=$1 f dirty=
+    while IFS= read -r f; do
+        qgit diff --quiet HEAD -- "$f" 2>/dev/null || dirty=1
+    done < <(patch_files "$r")
+    if [ -n "$dirty" ] &&
+       ! qgit apply --cached --reverse --check "$r" 2>/dev/null; then
+        revert_recorded "$r"
+    else
+        rm -f "$r"
+    fi
+}
+
+# revert_stale_records [<revert>]: undo recorded revisions that patches/ no longer
 # holds, together with every later recorded patch that shares a file with
 # one being undone (its hunks were made on top of it)
 revert_stale_records() {
-    local r p
+    local revert=${1:-revert_recorded} r p
     local -a out=() files=()
     while IFS= read -r r; do
         p="$PATCHES/$(basename "$r")"
@@ -183,7 +201,7 @@ revert_stale_records() {
         fi
     done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort)
     for r in "${out[@]}"; do
-        revert_recorded "$r"
+        "$revert" "$r"
     done
 }
 
@@ -200,11 +218,14 @@ check_tree() {
     head=$(qgit rev-parse HEAD)
 
     # Records describe the tree of one QEMU commit. Once qemu/ moves (a
-    # bump, or a checkout), forget them: each patch is then re-derived from
-    # the tree, and one that no longer applies is an error, not an edit.
+    # bump, or a checkout), revert what the tree still holds of patches that
+    # have changed or gone, then forget the records: each patch is then
+    # re-derived from the tree, and one that no longer applies is an error,
+    # not an edit.
     if [ -f "$state/head" ] && [ "$(cat "$state/head")" != "$head" ]; then
         printf 'qemu-tree: qemu/ moved to %s; re-checking every patch\n' \
             "${head:0:12}" >&2
+        revert_stale_records revert_carried
         rm -f "$APPLIED"/*.patch
     fi
     echo "$head" >"$state/head"
