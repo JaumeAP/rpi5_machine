@@ -16,17 +16,15 @@
 #include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "libqtest.h"
+#include "raspi5b-test-util.h"
 #include "qobject/qdict.h"
 
 #define MACHINE                 "-machine raspi5b,pcie2-preinit=on -m 1G"
 
-/* PCI 0 as the CPU sees it; the BARs as the firmware places them */
-#define RP1_PERIPH              0x1f00000000ULL
+/* The other BARs, as the firmware places them */
 #define RP1_SRAM                (RP1_PERIPH + 0x400000)
 #define RP1_MSIX_TABLE          (RP1_PERIPH + 0x410000)
 #define RP1_MSIX_PBA            (RP1_MSIX_TABLE + 0x2000)
-/* RAM as the RP1 sees it */
-#define PCI_RAM                 0x1000000000ULL
 
 /* PCIe2's root complex, for the RP1's configuration space */
 #define PCIE2                   0x1000120000ULL
@@ -58,21 +56,11 @@
 #define MSG_ADDR                0x100000    /* where vectors write, in RAM */
 #define MSG_DATA                0x52503100
 
-/* Clocks: a generator's CTRL, DIV_INT, DIV_FRAC and SEL; a PLL's registers */
-#define CLOCKS                  (RP1_PERIPH + 0x18000)
+/* Clocks: a generator's CTRL, DIV_INT, DIV_FRAC and SEL */
 #define CLK_SYS                 0x14
 #define CLK_UART                0x54
 #define CLK_PWM0                0x74
 #define VIDEO_CLK_DPI           0x4010
-#define PLL_SYS                 0x8000
-#define PLL_AUDIO               0xc000
-#define PLL_VIDEO               0x10000
-#define PLL_CS                  0x00
-#define PLL_PWR                 0x04
-#define PLL_FBDIV_INT           0x08
-#define PLL_PRIM                0x10
-#define PLL_SEC                 0x14
-#define PLL_TERN                0x18
 
 /* GPIO: of bank 0, except where a test uses another */
 #define IO_BANK                 (RP1_PERIPH + 0xd0000)
@@ -206,42 +194,20 @@
 #define EEPROM_ADDR             0x50
 
 /* An SPI controller: a DesignWare APB SSI */
-#define SPI0                    (RP1_PERIPH + 0x50000)
-#define SPI1                    (RP1_PERIPH + 0x54000)
-#define SPI6                    (RP1_PERIPH + 0x68000)
-#define SPI8                    (RP1_PERIPH + 0x4c000)
 #define SPI0_IRQ                19
-#define SSI_CTRLR0              0x00
-#define CTRLR0_TMOD(mode)       ((mode) << 8)
-#define CTRLR0_SRL              BIT(11)
-#define CTRLR0_DFS(bits)        (((bits) - 1) << 16)
 #define TX_ONLY                 1
 #define RX_ONLY                 2
 #define EEPROM_READ             3
-#define SSI_CTRLR1              0x04
-#define SSI_SSIENR              0x08
-#define SSI_SER                 0x10
-#define SSI_BAUDR               0x14
-#define SSI_TXFTLR              0x18
-#define SSI_RXFTLR              0x1c
-#define SSI_TXFLR               0x20
-#define SSI_RXFLR               0x24
-#define SSI_SR                  0x28
 #define SR_BUSY                 BIT(0)
 #define SR_TFNF                 BIT(1)
 #define SR_TFE                  BIT(2)
 #define SR_RFNE                 BIT(3)
 #define SR_RFF                  BIT(4)
-#define SSI_IMR                 0x2c
-#define SSI_RISR                0x34
 #define RISR_TXE                BIT(0)
 #define RISR_TXO                BIT(1)
 #define RISR_RXU                BIT(2)
 #define RISR_RXO                BIT(3)
 #define RISR_RXF                BIT(4)
-#define SSI_ICR                 0x48
-#define SSI_VERSION_ID          0x5c
-#define SSI_DR                  0x60
 #define SPI_CE0                 8           /* the pin of its chip select 0 */
 /* The flash the tests use, and its commands */
 #define FLASH                   " -device w25q80bl,bus=rp1-spi0,cs=0"
@@ -304,8 +270,6 @@
 #define ETH_RX_RING             0x202000
 #define ETH_RX_BUF              0x203000
 #define ETH_LEN                 64
-/* The RP1's SRAM, as its bus masters see it */
-#define BUS_SRAM                0xc020000000ULL
 
 /* A USB host controller: xHCI, with the DWC3's own registers above it */
 #define USB(n)                  (RP1_PERIPH + 0x200000 + 0x100000 * (n))
@@ -925,24 +889,6 @@ static void test_uarts(void)
         unlink(path);
     }
     rmdir(dir);
-}
-
-static void wait_for_migration(QTestState *qts)
-{
-    for (;;) {
-        QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-migrate' }");
-        QDict *ret = qdict_get_qdict(rsp, "return");
-        const char *status = qdict_haskey(ret, "status") ?
-                             qdict_get_str(ret, "status") : "none";
-        bool done = !strcmp(status, "completed");
-
-        g_assert_cmpstr(status, !=, "failed");
-        qobject_unref(rsp);
-        if (done) {
-            return;
-        }
-        g_usleep(10 * 1000);
-    }
 }
 
 static void test_i2c_config(void)
@@ -1852,22 +1798,6 @@ static void test_eth_frames(void)
     peer_expect(peer, 5);
     qtest_quit(qts);
     close(peer);
-}
-
-static void migrate(QTestState *src, QTestState *dst)
-{
-    g_autofree char *file = g_strdup_printf("%s/rp1-%d.mig", g_get_tmp_dir(),
-                                            getpid());
-    g_autofree char *out = g_strdup_printf("exec:cat > %s", file);
-    g_autofree char *in = g_strdup_printf("exec:cat %s", file);
-
-    qtest_qmp_assert_success(src, "{ 'execute': 'migrate',"
-                             "  'arguments': { 'uri': %s } }", out);
-    wait_for_migration(src);
-    qtest_qmp_assert_success(dst, "{ 'execute': 'migrate-incoming',"
-                             "  'arguments': { 'uri': %s } }", in);
-    wait_for_migration(dst);
-    unlink(file);
 }
 
 /* The MAC goes on with the descriptor it had read before a migration */

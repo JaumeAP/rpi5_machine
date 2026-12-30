@@ -14,7 +14,9 @@
  * where the hardware sends silence, or overruns, at once: neither the
  * emulated CPU nor a DMA controller can answer within a FIFO's length.
  *
- * Not modelled: the TDM interface, and the gating of the bit clock.
+ * Not modelled: the TDM interface, the gating of the bit clock, and the DMA
+ * requests of single channels, whose enables Linux sets along with those of
+ * all of them.
  *
  * Sources: the IP's databook is not public. The registers are those of
  * Linux's driver, sound/soc/dwc in raspberrypi/linux rpi-6.18.y, and of the
@@ -79,6 +81,10 @@ REG32(RRXDMA,                   0x1c4)
 REG32(TXDMA,                    0x1c8)
 REG32(RTXDMA,                   0x1cc)
 REG32(COMP_PARAM_2,             0x1f0)
+    FIELD(COMP_PARAM_2, RX_WORDSIZE_0, 0, 3)
+    FIELD(COMP_PARAM_2, RX_WORDSIZE_1, 3, 3)
+    FIELD(COMP_PARAM_2, RX_WORDSIZE_2, 7, 3)
+    FIELD(COMP_PARAM_2, RX_WORDSIZE_3, 10, 3)
 REG32(COMP_PARAM_1,             0x1f4)
     FIELD(COMP_PARAM_1, APB_DATA_WIDTH, 0, 2)
     FIELD(COMP_PARAM_1, FIFO_DEPTH, 2, 2)
@@ -87,6 +93,10 @@ REG32(COMP_PARAM_1,             0x1f4)
     FIELD(COMP_PARAM_1, RECEIVER_BLOCK, 6, 1)
     FIELD(COMP_PARAM_1, RX_CHANNELS, 7, 2)
     FIELD(COMP_PARAM_1, TX_CHANNELS, 9, 2)
+    FIELD(COMP_PARAM_1, TX_WORDSIZE_0, 16, 3)
+    FIELD(COMP_PARAM_1, TX_WORDSIZE_1, 19, 3)
+    FIELD(COMP_PARAM_1, TX_WORDSIZE_2, 22, 3)
+    FIELD(COMP_PARAM_1, TX_WORDSIZE_3, 25, 3)
 #define APB_DATA_WIDTH_32       2
 #define WORDSIZE_32             4
 REG32(COMP_VERSION,             0x1f8)
@@ -94,9 +104,13 @@ REG32(COMP_VERSION,             0x1f8)
 REG32(COMP_TYPE,                0x1fc)
 #define COMP_TYPE_DW_APB_I2S    0x445701a0
 REG32(DMACR,                    0x200)
+    FIELD(DMACR, DMAEN_RXCH, 0, 4)          /* a bit for each channel */
+    FIELD(DMACR, DMAEN_TXCH, 8, 4)
     FIELD(DMACR, DMAEN_RX, 16, 1)
     FIELD(DMACR, DMAEN_TX, 17, 1)
-#define DMACR_WMASK             0x30f0f
+#define DMACR_WMASK             (R_DMACR_DMAEN_RXCH_MASK | \
+                                 R_DMACR_DMAEN_TXCH_MASK | \
+                                 R_DMACR_DMAEN_RX_MASK | R_DMACR_DMAEN_TX_MASK)
 
 #define TICK_NS                 (1 * SCALE_MS)
 #define MAX_LATE_MS             20
@@ -120,16 +134,43 @@ static unsigned dw_i2s_word_bits(uint32_t cr)
     return bits[cr & WLEN_MASK];
 }
 
-static bool dw_i2s_tx_on(const DesignWareI2SState *s,
-                         const DesignWareI2SChannel *c)
+/* Whether software has the channel transmit or receive, once clocked */
+static bool dw_i2s_tx_enabled(const DesignWareI2SState *s,
+                              const DesignWareI2SChannel *c)
 {
     return s->ier & s->iter & c->ter & CH_ENABLE;
 }
 
-static bool dw_i2s_rx_on(const DesignWareI2SState *s,
-                         const DesignWareI2SChannel *c)
+static bool dw_i2s_rx_enabled(const DesignWareI2SState *s,
+                              const DesignWareI2SChannel *c)
 {
     return s->ier & s->irer & c->rer & CH_ENABLE;
+}
+
+/* Whether the channel does so now */
+static bool dw_i2s_tx_running(const DesignWareI2SState *s,
+                              const DesignWareI2SChannel *c)
+{
+    return s->rate && dw_i2s_tx_enabled(s, c);
+}
+
+static bool dw_i2s_rx_running(const DesignWareI2SState *s,
+                              const DesignWareI2SChannel *c)
+{
+    return s->rate && dw_i2s_rx_enabled(s, c);
+}
+
+/* Whether it does so at a rate that QEMU's audio takes: others are silent */
+static bool dw_i2s_plays(const DesignWareI2SState *s,
+                         const DesignWareI2SChannel *c)
+{
+    return dw_i2s_tx_running(s, c) && s->rate <= VOICE_MAX_RATE;
+}
+
+static bool dw_i2s_records(const DesignWareI2SState *s,
+                           const DesignWareI2SChannel *c)
+{
+    return dw_i2s_rx_running(s, c) && s->rate <= VOICE_MAX_RATE;
 }
 
 /* The word clock's rate in Hz, 0 if it is stopped */
@@ -177,7 +218,7 @@ static void dw_i2s_play(void *opaque, int avail)
         }
         avail -= written;
     }
-    if (fifo8_is_empty(&c->playing) && !dw_i2s_tx_on(s, c)) {
+    if (fifo8_is_empty(&c->playing) && !dw_i2s_plays(s, c)) {
         audio_be_set_active_out(s->audio_be, c->out, false);
     }
 }
@@ -190,7 +231,8 @@ static void dw_i2s_record(void *opaque, int avail)
 /*
  * Have the backend play the channels that are on, and record for them. It is
  * looked for when software first uses one, so that a machine whose software
- * does not has no use for the host's sound.
+ * does not has no use for the host's sound. A voice that fails to open is
+ * tried again only at another rate, as the backend reports each failure.
  */
 static void dw_i2s_update_voices(DesignWareI2SState *s)
 {
@@ -200,12 +242,11 @@ static void dw_i2s_update_voices(DesignWareI2SState *s)
         .fmt = AUDIO_FORMAT_S32,
         .big_endian = HOST_BIG_ENDIAN,
     };
-    bool usable = s->rate && s->rate <= VOICE_MAX_RATE;
 
     for (int i = 0; i < s->num_channels; i++) {
         DesignWareI2SChannel *c = &s->ch[i];
-        bool tx = usable && dw_i2s_tx_on(s, c);
-        bool rx = usable && dw_i2s_rx_on(s, c);
+        bool tx = dw_i2s_plays(s, c);
+        bool rx = dw_i2s_records(s, c);
 
         if ((tx || rx) && !s->audio_be) {
             s->audio_be = audio_get_default_audio_be(NULL);
@@ -213,35 +254,41 @@ static void dw_i2s_update_voices(DesignWareI2SState *s)
         if (!s->audio_be) {
             return;
         }
-        if (tx) {
+        if (tx && c->out_rate != s->rate) {
             c->out = audio_be_open_out(s->audio_be, c->out,
                                        TYPE_DESIGNWARE_I2S ".out", c,
                                        dw_i2s_play, &as);
-            audio_be_set_active_out(s->audio_be, c->out, true);
+            c->out_rate = s->rate;
         }
-        if (rx) {
+        if (rx && c->in_rate != s->rate) {
             c->in = audio_be_open_in(s->audio_be, c->in,
                                      TYPE_DESIGNWARE_I2S ".in", c,
                                      dw_i2s_record, &as);
+            c->in_rate = s->rate;
+        }
+        /* One that stops has yet to play the rest: dw_i2s_play() ends it */
+        if (tx) {
+            audio_be_set_active_out(s->audio_be, c->out, true);
         }
         audio_be_set_active_in(s->audio_be, c->in, rx);
     }
 }
 
-/* The FIFO that the next access to TXDMA or RXDMA is for, NULL if none is */
-static Fifo32 *dw_i2s_dma_fifo(DesignWareI2SState *s, bool tx)
+/*
+ * Move @pos, the place in the round of the channels that the next access to
+ * TXDMA or RXDMA is for, on to a channel that is enabled; false if none is
+ */
+static bool dw_i2s_dma_seek(const DesignWareI2SState *s, uint32_t *pos, bool tx)
 {
-    uint32_t *pos = tx ? &s->txdma_pos : &s->rxdma_pos;
-
-    for (int i = 0; i <= s->num_channels; i++) {
-        DesignWareI2SChannel *c = &s->ch[*pos / 2];
+    for (int i = 0; i < s->num_channels; i++) {
+        const DesignWareI2SChannel *c = &s->ch[*pos / 2];
 
         if ((tx ? c->ter : c->rer) & CH_ENABLE) {
-            return tx ? &c->tx[*pos % 2] : &c->rx[*pos % 2];
+            return true;
         }
         *pos = (*pos / 2 + 1) % s->num_channels * 2;
     }
-    return NULL;
+    return false;
 }
 
 static uint32_t dw_i2s_isr(DesignWareI2SChannel *c)
@@ -264,27 +311,33 @@ static uint32_t dw_i2s_isr(DesignWareI2SChannel *c)
  */
 static void dw_i2s_update_lines(DesignWareI2SState *s)
 {
-    Fifo32 *tx = NULL, *rx = NULL;
-    bool level = false;
+    bool level = false, burst = false, single = false;
 
     for (int i = 0; i < s->num_channels; i++) {
         level |= dw_i2s_isr(&s->ch[i]) & ~s->ch[i].imr;
     }
     qemu_set_irq(s->irq, s->ier && level);
 
-    if (s->ier && FIELD_EX32(s->dmacr, DMACR, DMAEN_TX)) {
-        tx = dw_i2s_dma_fifo(s, true);
-    }
-    qemu_set_irq(s->dma_tx[DW_DMA_REQ_BURST],
-                 tx && fifo32_num_used(tx) <= s->ch[s->txdma_pos / 2].tfcr);
-    qemu_set_irq(s->dma_tx[DW_DMA_REQ_SINGLE], tx && !fifo32_is_full(tx));
+    if (s->ier && FIELD_EX32(s->dmacr, DMACR, DMAEN_TX) &&
+        dw_i2s_dma_seek(s, &s->txdma_pos, true)) {
+        DesignWareI2SChannel *c = &s->ch[s->txdma_pos / 2];
+        Fifo32 *fifo = &c->tx[s->txdma_pos % 2];
 
-    if (s->ier && FIELD_EX32(s->dmacr, DMACR, DMAEN_RX)) {
-        rx = dw_i2s_dma_fifo(s, false);
+        burst = fifo32_num_used(fifo) <= c->tfcr;
+        single = !fifo32_is_full(fifo);
     }
-    qemu_set_irq(s->dma_rx[DW_DMA_REQ_BURST],
-                 rx && fifo32_num_used(rx) > s->ch[s->rxdma_pos / 2].rfcr);
-    qemu_set_irq(s->dma_rx[DW_DMA_REQ_SINGLE], rx && !fifo32_is_empty(rx));
+    dw_dma_set_req(s->dma_tx, burst, single);
+
+    burst = single = false;
+    if (s->ier && FIELD_EX32(s->dmacr, DMACR, DMAEN_RX) &&
+        dw_i2s_dma_seek(s, &s->rxdma_pos, false)) {
+        DesignWareI2SChannel *c = &s->ch[s->rxdma_pos / 2];
+        Fifo32 *fifo = &c->rx[s->rxdma_pos % 2];
+
+        burst = fifo32_num_used(fifo) > c->rfcr;
+        single = !fifo32_is_empty(fifo);
+    }
+    dw_dma_set_req(s->dma_rx, burst, single);
 }
 
 /* Send the frames that are due, as far as there is data */
@@ -302,7 +355,8 @@ static void dw_i2s_transmit(DesignWareI2SState *s, DesignWareI2SChannel *c)
         trace_designware_i2s_transmit(c - s->ch, frame.sample[0],
                                       frame.sample[1]);
         /* The clocks of the backend and of the machine can drift apart */
-        if (c->out && fifo8_num_free(&c->playing) >= sizeof(frame)) {
+        if (c->out && dw_i2s_plays(s, c) &&
+            fifo8_num_free(&c->playing) >= sizeof(frame)) {
             fifo8_push_all(&c->playing, (uint8_t *)&frame, sizeof(frame));
         }
     }
@@ -340,7 +394,7 @@ static void dw_i2s_take_recorded(DesignWareI2SState *s, DesignWareI2SChannel *c,
         DesignWareI2SFrame buf[64] = {};
         size_t n = MIN(frames, ARRAY_SIZE(buf));
 
-        if (c->in) {
+        if (c->in && dw_i2s_records(s, c)) {
             audio_be_read(s->audio_be, c->in, buf, n * sizeof(buf[0]));
         }
         fifo8_push_all(&c->recorded, (uint8_t *)buf, n * sizeof(buf[0]));
@@ -361,11 +415,11 @@ static void dw_i2s_tick(void *opaque)
     for (int i = 0; i < s->num_channels; i++) {
         DesignWareI2SChannel *c = &s->ch[i];
 
-        if (dw_i2s_tx_on(s, c)) {
+        if (dw_i2s_tx_running(s, c)) {
             c->tx_due = MIN(c->tx_due + due, dw_i2s_max_late(s));
             dw_i2s_transmit(s, c);
         }
-        if (dw_i2s_rx_on(s, c)) {
+        if (dw_i2s_rx_running(s, c)) {
             dw_i2s_take_recorded(s, c, due);
             dw_i2s_receive(s, c);
         }
@@ -377,24 +431,14 @@ static void dw_i2s_tick(void *opaque)
 /* Start, stop or pace the frames after a change of what decides about them */
 static void dw_i2s_update(DesignWareI2SState *s)
 {
-    uint32_t rate = dw_i2s_frame_rate(s);
-    bool on = false;
+    bool enabled = false;
+    uint32_t rate;
 
     for (int i = 0; i < s->num_channels; i++) {
-        DesignWareI2SChannel *c = &s->ch[i];
-
-        /* No frame of before a stop is late after it */
-        if (!rate || !dw_i2s_tx_on(s, c)) {
-            c->tx_due = 0;
-        }
-        if (!rate || !dw_i2s_rx_on(s, c)) {
-            fifo8_reset(&c->recorded);
-        }
-        on |= dw_i2s_tx_on(s, c) || dw_i2s_rx_on(s, c);
+        enabled |= dw_i2s_tx_enabled(s, &s->ch[i]) ||
+                   dw_i2s_rx_enabled(s, &s->ch[i]);
     }
-    if (!on) {
-        rate = 0;
-    }
+    rate = enabled ? dw_i2s_frame_rate(s) : 0;
     if (rate != s->rate) {
         trace_designware_i2s_rate(rate);
         s->rate = rate;
@@ -404,6 +448,17 @@ static void dw_i2s_update(DesignWareI2SState *s)
             timer_mod(&s->timer, s->start_ns + TICK_NS);
         } else {
             timer_del(&s->timer);
+        }
+    }
+    for (int i = 0; i < s->num_channels; i++) {
+        DesignWareI2SChannel *c = &s->ch[i];
+
+        /* No frame of before a stop is late after it */
+        if (!dw_i2s_tx_running(s, c)) {
+            c->tx_due = 0;
+        }
+        if (!dw_i2s_rx_running(s, c)) {
+            fifo8_reset(&c->recorded);
         }
     }
     dw_i2s_update_voices(s);
@@ -571,9 +626,22 @@ static uint32_t dw_i2s_comp_param_1(const DesignWareI2SState *s)
     value = FIELD_DP32(value, COMP_PARAM_1, RECEIVER_BLOCK, 1);
     value = FIELD_DP32(value, COMP_PARAM_1, RX_CHANNELS, s->num_channels - 1);
     value = FIELD_DP32(value, COMP_PARAM_1, TX_CHANNELS, s->num_channels - 1);
-    /* The transmit channels' word sizes */
-    return value | WORDSIZE_32 << 16 | WORDSIZE_32 << 19 | WORDSIZE_32 << 22 |
-           WORDSIZE_32 << 25;
+    value = FIELD_DP32(value, COMP_PARAM_1, TX_WORDSIZE_0, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_1, TX_WORDSIZE_1, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_1, TX_WORDSIZE_2, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_1, TX_WORDSIZE_3, WORDSIZE_32);
+    return value;
+}
+
+static uint32_t dw_i2s_comp_param_2(void)
+{
+    uint32_t value = 0;
+
+    value = FIELD_DP32(value, COMP_PARAM_2, RX_WORDSIZE_0, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_2, RX_WORDSIZE_1, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_2, RX_WORDSIZE_2, WORDSIZE_32);
+    value = FIELD_DP32(value, COMP_PARAM_2, RX_WORDSIZE_3, WORDSIZE_32);
+    return value;
 }
 
 /* Take a sample from RXDMA, or give one to TXDMA: a round of the channels */
@@ -581,7 +649,7 @@ static uint32_t dw_i2s_rxdma_read(DesignWareI2SState *s)
 {
     uint32_t pos, value;
 
-    if (!dw_i2s_dma_fifo(s, false)) {
+    if (!dw_i2s_dma_seek(s, &s->rxdma_pos, false)) {
         qemu_log_mask(LOG_GUEST_ERROR, "%s: no channel is enabled\n", __func__);
         return 0;
     }
@@ -595,7 +663,7 @@ static void dw_i2s_txdma_write(DesignWareI2SState *s, uint32_t value)
 {
     uint32_t pos;
 
-    if (!dw_i2s_dma_fifo(s, true)) {
+    if (!dw_i2s_dma_seek(s, &s->txdma_pos, true)) {
         qemu_log_mask(LOG_GUEST_ERROR, "%s: no channel is enabled\n", __func__);
         return;
     }
@@ -644,9 +712,7 @@ static uint64_t dw_i2s_read(void *opaque, hwaddr offset, unsigned size)
         value = dw_i2s_rxdma_read(s);
         break;
     case A_COMP_PARAM_2:
-        /* The receive channels' word sizes */
-        value = WORDSIZE_32 | WORDSIZE_32 << 3 | WORDSIZE_32 << 7 |
-                WORDSIZE_32 << 10;
+        value = dw_i2s_comp_param_2();
         break;
     case A_COMP_PARAM_1:
         value = dw_i2s_comp_param_1(s);
@@ -698,9 +764,11 @@ static void dw_i2s_write(void *opaque, hwaddr offset, uint64_t value,
             qemu_log_mask(LOG_UNIMP, "%s: TDM\n", __func__);
         }
         s->ier = value & R_IER_IEN_MASK;
-        for (int i = 0; !s->ier && i < s->num_channels; i++) {
-            dw_i2s_flush_tx(&s->ch[i]);
-            dw_i2s_flush_rx(&s->ch[i]);
+        if (!s->ier) {
+            for (int i = 0; i < s->num_channels; i++) {
+                dw_i2s_flush_tx(&s->ch[i]);
+                dw_i2s_flush_rx(&s->ch[i]);
+            }
         }
         dw_i2s_update(s);
         break;
@@ -721,13 +789,17 @@ static void dw_i2s_write(void *opaque, hwaddr offset, uint64_t value,
         dw_i2s_update(s);
         break;
     case A_RXFFR:
-        for (int i = 0; value & 1 && i < s->num_channels; i++) {
-            dw_i2s_flush_rx(&s->ch[i]);
+        if (value & 1) {
+            for (int i = 0; i < s->num_channels; i++) {
+                dw_i2s_flush_rx(&s->ch[i]);
+            }
         }
         break;
     case A_TXFFR:
-        for (int i = 0; value & 1 && i < s->num_channels; i++) {
-            dw_i2s_flush_tx(&s->ch[i]);
+        if (value & 1) {
+            for (int i = 0; i < s->num_channels; i++) {
+                dw_i2s_flush_tx(&s->ch[i]);
+            }
         }
         break;
     case A_RRXDMA:

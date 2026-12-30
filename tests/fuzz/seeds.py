@@ -58,7 +58,7 @@ def sweep(regions, size, bases=(0,)):
     each of @regions, as many inputs as that takes"""
     rand = random.Random(size)
     ops = []
-    for region in range(regions):
+    for region in regions:
         for base in bases:
             for offset in range(base, base + size, 4):
                 value = rand.choice((0xffffffff, rand.getrandbits(32),
@@ -73,8 +73,8 @@ def rp1():
     of GPIO banks 1 and 2 and the atomic aliases"""
     pwm, adc, gpio, rio, pads, pcie = 2, 4, 5, 6, 7, 9
     return [
-        *sweep(10, 0x80), *sweep(10, 0x40, (0x2000, 0x3000)),
-        *sweep(10, 0x40, (0x4000, 0x8000)),
+        *sweep(range(10), 0x80), *sweep(range(10), 0x40, (0x2000, 0x3000)),
+        *sweep(range(10), 0x40, (0x4000, 0x8000)),
         # The ADC, free running to its FIFO, with an interrupt
         [write(adc, 0x18, 1), write(adc, 0x08, 0x0100000b),
          write(adc, 0x10, 0x100), write(adc, 0x00, 0x001f000b),
@@ -96,9 +96,10 @@ def rp1():
 
 
 def dma():
-    spi, i2s, consumer, dmac = 2, 7, 8, 10      # SPI1, I2S0 and I2S1
+    # SPI1, and I2S1, which a codec clocks: I2S0's own clock is off here
+    spi, i2s, dmac = 2, 8, 10
     # What the peripherals' registers are on the RP1's bus
-    spi_data, i2s_out, i2s_in = 0x40054060, 0x400a01c8, 0x400a41c0
+    spi_data, i2s_out, i2s_in = 0x40054060, 0x400a41c8, 0x400a41c0
     bus = 0xc0 << 32
     valid, last, notify = 1 << 63, 1 << 62, 1 << 58
     to_peripheral, from_peripheral = 1 << 32, 2 << 32
@@ -127,12 +128,11 @@ def dma():
             write(spi, 0x50, 32), write(spi, 0x54, 7), write(spi, 0x4c, 3),
             write(spi, 0x08, 1), write(spi, 0x10, 1)]
     play = [write(i2s, 0x34, 2), write(i2s, 0x4c, 11), write(i2s, 0x00, 1),
-            write(i2s, 0x08, 1), write(i2s, 0x200, 1 << 17),
-            write(i2s, 0x0c, 1)]
-    record = [write(consumer, 0x48, 3), write(consumer, 0x00, 1),
-              write(consumer, 0x04, 1), write(consumer, 0x200, 1 << 16)]
+            write(i2s, 0x08, 1), write(i2s, 0x200, 1 << 17)]
+    record = [write(i2s, 0x48, 3), write(i2s, 0x00, 1),
+              write(i2s, 0x04, 1), write(i2s, 0x200, 1 << 16)]
     return [
-        *sweep(11, 0x80), *sweep(4, 0x100, (0x100,)),
+        *sweep(range(11), 0x80), *sweep(range(7, 11), 0x100, (0x100,)),
         # Memory to memory: one block, and a list with several widths
         [write(dmac, 0x10, 3), write(dmac, 0x104, RAM >> 32),
          write(dmac, 0x10c, RAM >> 32), write(dmac, 0x100, 0x20000),
@@ -154,16 +154,16 @@ def dma():
                         last | keep_destination | 2 << 18),
                 config=to_peripheral | 0x0f << 11),
          STEP, *loop, STEP, STEP, STEP, *status(0), *status(1)],
-        # Sound out and in, with codec clocks
+        # Sound out and in
         [*start(2, item(RAM + 0x20000, bus | i2s_out, 200,
                         last | keep_destination | 1 << 8 | 1 << 11 | 1 << 18),
-                config=to_peripheral | 0x20 << 11),
+                config=to_peripheral | 0x22 << 11),
          *play, STEP, STEP, *status(2), read(i2s, 0x38), write(i2s, 0, 0)],
         [*start(4, item(bus | i2s_in, RAM + 0x30000, 200,
                         last | keep_source | 2 << 8 | 2 << 11 | 1 << 14),
                 config=from_peripheral | 0x21 << 4),
-         *record, *[STEP] * 5, *status(4), read(consumer, 0x38),
-         read(consumer, 0x20), read(consumer, 0x24), read(consumer, 0x40)],
+         *record, *[STEP] * 5, *status(4), read(i2s, 0x38),
+         read(i2s, 0x20), read(i2s, 0x24), read(i2s, 0x40)],
     ]
 
 
@@ -190,7 +190,7 @@ def ethernet():
                 read(0, 0x24), read(0, 0x20), read(0, 0x14)]
 
     return [
-        *sweep(1, 0x800),
+        *sweep(range(1), 0x800),
         transmit(False, desc(0x10000, 60), frame, used),
         # Back to the receiver, whose descriptors it reads as well
         transmit(True, receive, desc(0x10000, 60), frame, receive, receive,
@@ -222,7 +222,7 @@ def i2c():
         return [write(bus, 0x10, value) for value in values]
 
     return [
-        *sweep(7, 0x100),
+        *sweep(range(7), 0x100),
         [*setup, *commands(0, 0x10, 0x55, 0xaa, 0x266), *status, *clear],
         [*setup, *commands(0, 0x10, *[0x100] * 7, 0x300), *status,
          *[read(bus, 0x10)] * 9, *clear],
@@ -249,7 +249,7 @@ def spi():
                 write(bus, 0x08, 1), *[write(bus, 0x60, f) for f in frames]]
 
     return [
-        *sweep(7, 0x100),
+        *sweep(range(7), 0x100),
         [*transfer(0, 0x9f, 0, 0, 0), *status, *[read(bus, 0x60)] * 5],
         [*transfer(1, 6), *transfer(1, 2, 0, 0, 0, *range(16)), *status],
         [*transfer(3, 3, 0, 0, 0, count=70), *status, STEP,
@@ -291,7 +291,7 @@ def sdio():
                 struct.pack("<Q", RAM + address))
 
     return [
-        *sweep(2, 0x40), *sweep(4, 0x100)[-5:],
+        *sweep(range(2), 0x40), *sweep(range(4), 0x100)[-5:],
         [*setup, *data(17, 1, 0x10), *port, read(host, 0x24)],
         [*setup, *data(24, 1, 0x00), *[write(host, 0x20, 5)] * 8,
          read(host, 0x24)],
@@ -328,7 +328,7 @@ def sdio():
 def uart():
     port = 1                            # UART0, after UART10
     return [
-        *sweep(7, 0x50),
+        *sweep(range(7), 0x50),
         # Looped back, with interrupts, through a break and a full FIFO
         [write(port, 0x24, 27), write(port, 0x28, 8),
          write(port, 0x2c, 0x70), write(port, 0x34, 0x12),
@@ -427,7 +427,8 @@ def usb():
                                   trb(kind, RAM + 0x5000,
                                       flags=1 << 16)))],
         ]
-    sweeps = sweep(2 * count, 0x40) + sweep(2 * count, 0x40, (0x100,))
+    sweeps = [*sweep(range(2 * count), 0x40),
+              *sweep(range(2 * count), 0x40, (0x100,))]
     return sweeps + seeds
 
 
@@ -437,7 +438,7 @@ def soc():
     gpio, serial, avs, gic, gic_cpu = 20, 21, 27, 28, 29
     password = 0x5a000000
     return [
-        *sweep(36, 0x60),
+        *sweep(range(36), 0x60),
         # The watchdog: to a full reset, and started again
         [write(watchdog, 0x24, password | 16),
          write(watchdog, 0x1c, password | 0x20), STEP,
@@ -532,7 +533,7 @@ def mbox():
                  words(0)),
          write(0, 0x20, buffer | 8), read(0, 0x00)] for text in texts]
     return [
-        *sweep(1, 0x100),
+        *sweep(range(1), 0x100),
         *[[op for ops in messages[i:i + 16] for op in ops]
           for i in range(0, len(messages), 16)],
         # The framebuffer's own channel, and more than the queue holds
@@ -545,7 +546,7 @@ def mbox():
 
 def sdhci():
     # A card's address is random here: rp1-sdio's inputs transfer data
-    return [*sweep(4, 0x100), *sweep(4, 0x40, (0x100,))]
+    return [*sweep(range(4), 0x100), *sweep(range(4), 0x40, (0x100,))]
 
 
 def pcie():
@@ -582,8 +583,9 @@ def pcie():
 
     return [
         *[ops for base in range(0, 0x4400, 0x400)
-          for ops in sweep(1, 0x40, (base,))],
-        *sweep(3 * parts, 0x40), *sweep(3 * parts, 0x140, (0x4000,)),
+          for ops in sweep(range(1), 0x40, (base,))],
+        *sweep(range(3 * parts), 0x40),
+        *sweep(range(3 * parts), 0x140, (0x4000,)),
         # Configuration space, through the window onto it
         [*link, *[read(last, 0x8000 - 0x4518 + offset)
                   for offset in range(0, 0x100, 4)],

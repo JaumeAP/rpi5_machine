@@ -8,11 +8,14 @@
  * Each channel moves blocks of data between memory and peripherals: one
  * block from its registers, or a linked list of them from memory. A
  * peripheral paces its transfers with the request lines of its handshake
- * interface. Moving the data takes no time.
+ * interface. Moving the data takes no time, but for a pause of RUN_PAUSE_NS
+ * after ITEMS_PER_RUN items.
  *
  * Differences from the hardware that software can see:
  * - a channel stops at once when software disables it, also one that waits
  *   for a peripheral, for which the hardware needs an abort;
+ * - a block can have as many items as CHx_BLOCK_TS has room for, more than
+ *   the longest that the IP is synthesized for;
  * - the AXI options (bursts, caches, protection, QoS, which master) change
  *   nothing.
  * Not modelled: the software handshake, peripherals as flow controllers,
@@ -170,6 +173,13 @@ static void dw_axi_dmac_kick(DWAXIDMACState *s)
     }
 }
 
+/* A suspension ends with the transfer: the channel's next one runs */
+static void dw_axi_dmac_disable_channel(DWAXIDMACChannel *c)
+{
+    c->enabled = false;
+    c->suspended = false;
+}
+
 static void dw_axi_dmac_error(DWAXIDMACState *s, DWAXIDMACChannel *c,
                               uint32_t decode_error, MemTxResult result,
                               uint64_t addr)
@@ -177,7 +187,17 @@ static void dw_axi_dmac_error(DWAXIDMACState *s, DWAXIDMACChannel *c,
     trace_dw_axi_dmac_error(c - s->ch, addr, result);
     dw_axi_dmac_set_status(c, result & MEMTX_DECODE_ERROR ? decode_error
                                                           : decode_error << 2);
-    c->enabled = false;
+    dw_axi_dmac_disable_channel(c);
+}
+
+static bool dw_axi_dmac_src_is_per(const DWAXIDMACChannel *c)
+{
+    return TT_FC_SRC_PER & BIT(FIELD_EX64(c->cfg, CH_CFG2, TT_FC));
+}
+
+static bool dw_axi_dmac_dst_is_per(const DWAXIDMACChannel *c)
+{
+    return TT_FC_DST_PER & BIT(FIELD_EX64(c->cfg, CH_CFG2, TT_FC));
 }
 
 static bool dw_axi_dmac_is_list(const DWAXIDMACChannel *c)
@@ -248,18 +268,19 @@ static void dw_axi_dmac_end_block(DWAXIDMACState *s, DWAXIDMACChannel *c)
     }
     if (!list || FIELD_EX64(c->ctl, CTL, LLI_LAST)) {
         trace_dw_axi_dmac_done(c - s->ch);
-        c->enabled = false;
+        dw_axi_dmac_disable_channel(c);
         dw_axi_dmac_set_status(c, INT_DMA_TFR);
     }
 }
 
 /*
- * Whether an item may go from or to the peripheral with interface @per: one
- * of the transaction under way, or the first of one it now requests
+ * Take the right to move an item from or to the peripheral with interface
+ * @per: one of the transaction under way, or the first of one that it now
+ * requests. False if it requests none.
  */
-static bool dw_axi_dmac_may_transfer(DWAXIDMACState *s, uint32_t *credit,
-                                     unsigned per, unsigned msize,
-                                     uint32_t items_left)
+static bool dw_axi_dmac_take_credit(DWAXIDMACState *s, uint32_t *credit,
+                                    unsigned per, unsigned msize,
+                                    uint32_t items_left)
 {
     uint32_t burst = msize ? 2u << msize : 1;
 
@@ -270,19 +291,90 @@ static bool dw_axi_dmac_may_transfer(DWAXIDMACState *s, uint32_t *credit,
             *credit = extract64(s->burst_req | s->single_req, per, 1);
         }
     }
-    return *credit;
+    if (!*credit) {
+        return false;
+    }
+    (*credit)--;
+    return true;
 }
 
 /*
- * Read or write one item; false if the channel has to wait or has stopped,
- * which an access can also make it do, by resetting the controller
+ * Write an item of @dst_size bytes, or what is left of the block, from the
+ * channel's FIFO; false if the channel has to wait or has stopped
+ */
+static bool dw_axi_dmac_write_item(DWAXIDMACState *s, DWAXIDMACChannel *c,
+                                   unsigned src_size, unsigned dst_size)
+{
+    unsigned size = MIN(dst_size, c->fifo_used);
+    uint64_t left = (uint64_t)c->items_left * src_size + c->fifo_used;
+    uint8_t item[DW_AXI_DMAC_FIFO_SIZE / 2];
+    MemTxResult result;
+
+    if (dw_axi_dmac_dst_is_per(c) &&
+        !dw_axi_dmac_take_credit(s, &c->dst_credit,
+                                 FIELD_EX64(c->cfg, CH_CFG2, DST_PER),
+                                 FIELD_EX64(c->ctl, CTL, DST_MSIZE),
+                                 DIV_ROUND_UP(left, dst_size))) {
+        return false;
+    }
+    memcpy(item, c->fifo, size);
+    c->fifo_used -= size;
+    memmove(c->fifo, c->fifo + size, c->fifo_used);
+    result = address_space_write(&s->dma_as, c->dar, MEMTXATTRS_UNSPECIFIED,
+                                 item, size);
+    if (result != MEMTX_OK) {
+        dw_axi_dmac_error(s, c, INT_DST_DEC_ERR, result, c->dar);
+    }
+    if (!c->enabled) {
+        return false;
+    }
+    if (!FIELD_EX64(c->ctl, CTL, DINC)) {
+        c->dar += size;
+    }
+    return true;
+}
+
+/* Read an item of @src_size bytes into the FIFO; false as above */
+static bool dw_axi_dmac_read_item(DWAXIDMACState *s, DWAXIDMACChannel *c,
+                                  unsigned src_size)
+{
+    uint8_t item[DW_AXI_DMAC_FIFO_SIZE / 2];
+    MemTxResult result;
+
+    if (dw_axi_dmac_src_is_per(c) &&
+        !dw_axi_dmac_take_credit(s, &c->src_credit,
+                                 FIELD_EX64(c->cfg, CH_CFG2, SRC_PER),
+                                 FIELD_EX64(c->ctl, CTL, SRC_MSIZE),
+                                 c->items_left)) {
+        return false;
+    }
+    result = address_space_read(&s->dma_as, c->sar, MEMTXATTRS_UNSPECIFIED,
+                                item, src_size);
+    if (result != MEMTX_OK) {
+        dw_axi_dmac_error(s, c, INT_SRC_DEC_ERR, result, c->sar);
+    }
+    if (!c->enabled) {
+        return false;
+    }
+    memcpy(c->fifo + c->fifo_used, item, src_size);
+    c->fifo_used += src_size;
+    c->items_left--;
+    if (!FIELD_EX64(c->ctl, CTL, SINC)) {
+        c->sar += src_size;
+    }
+    return true;
+}
+
+/*
+ * Read or write one item; false if the channel has to wait or has stopped.
+ * An access can also reset the controller, though not through its own
+ * registers: software can point an inbound window of PCIe2 at the root
+ * complex's registers, whose PERST# resets the whole RP1. So the accesses
+ * use no buffer of the channel's, and look at "enabled" afterwards.
  */
 static bool dw_axi_dmac_step(DWAXIDMACState *s, DWAXIDMACChannel *c)
 {
-    unsigned tt_fc = FIELD_EX64(c->cfg, CH_CFG2, TT_FC);
     unsigned src_size, dst_size;
-    uint8_t item[DW_AXI_DMAC_FIFO_SIZE / 2];
-    MemTxResult result;
 
     if (!c->in_block && !dw_axi_dmac_start_block(s, c)) {
         return false;
@@ -292,56 +384,12 @@ static bool dw_axi_dmac_step(DWAXIDMACState *s, DWAXIDMACChannel *c)
     dst_size = 1 << MIN(FIELD_EX64(c->ctl, CTL, DST_WIDTH), 6);
 
     if (c->fifo_used >= dst_size || (!c->items_left && c->fifo_used)) {
-        unsigned size = MIN(dst_size, c->fifo_used);
-
-        if (TT_FC_DST_PER & BIT(tt_fc)) {
-            uint64_t left = (uint64_t)c->items_left * src_size + c->fifo_used;
-
-            if (!dw_axi_dmac_may_transfer(s, &c->dst_credit,
-                                          FIELD_EX64(c->cfg, CH_CFG2, DST_PER),
-                                          FIELD_EX64(c->ctl, CTL, DST_MSIZE),
-                                          DIV_ROUND_UP(left, dst_size))) {
-                return false;
-            }
-            c->dst_credit--;
-        }
-        memcpy(item, c->fifo, size);
-        c->fifo_used -= size;
-        memmove(c->fifo, c->fifo + size, c->fifo_used);
-        result = address_space_write(&s->dma_as, c->dar,
-                                     MEMTXATTRS_UNSPECIFIED, item, size);
-        if (result != MEMTX_OK) {
-            dw_axi_dmac_error(s, c, INT_DST_DEC_ERR, result, c->dar);
-        }
-        if (!c->enabled) {
+        if (!dw_axi_dmac_write_item(s, c, src_size, dst_size)) {
             return false;
-        }
-        if (!FIELD_EX64(c->ctl, CTL, DINC)) {
-            c->dar += size;
         }
     } else if (c->items_left) {
-        if (TT_FC_SRC_PER & BIT(tt_fc)) {
-            if (!dw_axi_dmac_may_transfer(s, &c->src_credit,
-                                          FIELD_EX64(c->cfg, CH_CFG2, SRC_PER),
-                                          FIELD_EX64(c->ctl, CTL, SRC_MSIZE),
-                                          c->items_left)) {
-                return false;
-            }
-            c->src_credit--;
-        }
-        result = address_space_read(&s->dma_as, c->sar, MEMTXATTRS_UNSPECIFIED,
-                                    item, src_size);
-        if (result != MEMTX_OK) {
-            dw_axi_dmac_error(s, c, INT_SRC_DEC_ERR, result, c->sar);
-        }
-        if (!c->enabled) {
+        if (!dw_axi_dmac_read_item(s, c, src_size)) {
             return false;
-        }
-        memcpy(c->fifo + c->fifo_used, item, src_size);
-        c->fifo_used += src_size;
-        c->items_left--;
-        if (!FIELD_EX64(c->ctl, CTL, SINC)) {
-            c->sar += src_size;
         }
     }
 
@@ -434,20 +482,19 @@ static void dw_axi_dmac_enable_channel(DWAXIDMACState *s, DWAXIDMACChannel *c)
 {
     unsigned src = FIELD_EX64(c->cfg, CH_CFG2, SRC_MULTBLK);
     unsigned dst = FIELD_EX64(c->cfg, CH_CFG2, DST_MULTBLK);
-    unsigned tt_fc = FIELD_EX64(c->cfg, CH_CFG2, TT_FC);
 
     if (src == MULTBLK_RELOAD || src == MULTBLK_SHADOW ||
         dst == MULTBLK_RELOAD || dst == MULTBLK_SHADOW) {
         qemu_log_mask(LOG_UNIMP, "%s: reloaded and shadow registers\n",
                       __func__);
     }
-    if (tt_fc > TT_FC_MAX_DMAC) {
+    if (FIELD_EX64(c->cfg, CH_CFG2, TT_FC) > TT_FC_MAX_DMAC) {
         qemu_log_mask(LOG_UNIMP, "%s: a peripheral as flow controller\n",
                       __func__);
     }
-    if ((TT_FC_SRC_PER & BIT(tt_fc) &&
+    if ((dw_axi_dmac_src_is_per(c) &&
          FIELD_EX64(c->cfg, CH_CFG2, HS_SEL_SRC)) ||
-        (TT_FC_DST_PER & BIT(tt_fc) &&
+        (dw_axi_dmac_dst_is_per(c) &&
          FIELD_EX64(c->cfg, CH_CFG2, HS_SEL_DST))) {
         qemu_log_mask(LOG_UNIMP, "%s: software handshake\n", __func__);
     }
@@ -466,20 +513,21 @@ static void dw_axi_dmac_write_chen(DWAXIDMACState *s, uint32_t value)
     for (int n = 0; n < s->num_channels; n++) {
         DWAXIDMACChannel *c = &s->ch[n];
 
-        if (FIELD_EX32(value, CHEN, SUSP_WE) & BIT(n)) {
-            c->suspended = FIELD_EX32(value, CHEN, SUSP) & BIT(n);
-            if (c->suspended && c->enabled) {
-                dw_axi_dmac_set_status(c, INT_SUSPENDED);
-            }
-        }
         if (FIELD_EX32(value, CHEN, EN_WE) & BIT(n)) {
             bool enable = FIELD_EX32(value, CHEN, EN) & BIT(n);
 
             if (enable && !c->enabled) {
                 dw_axi_dmac_enable_channel(s, c);
             } else if (!enable && c->enabled) {
-                c->enabled = false;
+                dw_axi_dmac_disable_channel(c);
                 dw_axi_dmac_set_status(c, INT_DISABLED);
+            }
+        }
+        /* Only an enabled channel has something to suspend */
+        if (FIELD_EX32(value, CHEN, SUSP_WE) & BIT(n) && c->enabled) {
+            c->suspended = FIELD_EX32(value, CHEN, SUSP) & BIT(n);
+            if (c->suspended) {
+                dw_axi_dmac_set_status(c, INT_SUSPENDED);
             }
         }
     }
@@ -493,7 +541,7 @@ static void dw_axi_dmac_write_abort(DWAXIDMACState *s, uint32_t value)
 
     for (int n = 0; n < s->num_channels; n++) {
         if (abort & BIT(n) && s->ch[n].enabled) {
-            s->ch[n].enabled = false;
+            dw_axi_dmac_disable_channel(&s->ch[n]);
             dw_axi_dmac_set_status(&s->ch[n], INT_ABORTED);
         }
     }
@@ -515,32 +563,36 @@ static void dw_axi_dmac_reset_channels(DWAXIDMACState *s)
     }
 }
 
-static uint32_t dw_axi_dmac_channel_read(DWAXIDMACState *s,
-                                         const DWAXIDMACChannel *c, hwaddr reg)
+/* The 64-bit register that @reg is a half of, NULL if it is of none */
+static uint64_t *dw_axi_dmac_reg64(DWAXIDMACChannel *c, hwaddr reg)
 {
-    switch (reg) {
+    switch (reg & ~(hwaddr)4) {
     case A_CH_SAR:
-        return c->sar;
-    case A_CH_SAR_H:
-        return c->sar >> 32;
+        return &c->sar;
     case A_CH_DAR:
-        return c->dar;
-    case A_CH_DAR_H:
-        return c->dar >> 32;
+        return &c->dar;
+    case A_CH_CTL:
+        return &c->ctl;
+    case A_CH_CFG:
+        return &c->cfg;
+    case A_CH_LLP:
+        return &c->llp;
+    default:
+        return NULL;
+    }
+}
+
+static uint32_t dw_axi_dmac_channel_read(DWAXIDMACChannel *c, hwaddr reg)
+{
+    const uint64_t *reg64 = dw_axi_dmac_reg64(c, reg);
+
+    if (reg64) {
+        return extract64(*reg64, reg & 4 ? 32 : 0, 32);
+    }
+
+    switch (reg) {
     case A_CH_BLOCK_TS:
         return c->block_ts;
-    case A_CH_CTL:
-        return c->ctl;
-    case A_CH_CTL_H:
-        return c->ctl >> 32;
-    case A_CH_CFG:
-        return c->cfg;
-    case A_CH_CFG_H:
-        return c->cfg >> 32;
-    case A_CH_LLP:
-        return c->llp;
-    case A_CH_LLP_H:
-        return c->llp >> 32;
     case A_CH_STATUS:
         /* The block's items so far */
         return c->in_block ? c->block_ts + 1 - c->items_left : 0;
@@ -565,49 +617,21 @@ static uint32_t dw_axi_dmac_channel_read(DWAXIDMACState *s,
 static void dw_axi_dmac_channel_write(DWAXIDMACState *s, DWAXIDMACChannel *c,
                                       hwaddr reg, uint32_t value)
 {
-    switch (reg) {
-    case A_CH_SAR ... A_CH_LLP_H:
-        if (c->enabled) {
-            qemu_log_mask(LOG_GUEST_ERROR, "%s: write to 0x%02" HWADDR_PRIx
-                          " of an enabled channel\n", __func__, reg);
-            return;
-        }
-        break;
+    uint64_t *reg64 = dw_axi_dmac_reg64(c, reg);
+
+    if ((reg64 || reg == A_CH_BLOCK_TS) && c->enabled) {
+        qemu_log_mask(LOG_GUEST_ERROR, "%s: write to 0x%02" HWADDR_PRIx
+                      " of an enabled channel\n", __func__, reg);
+        return;
+    }
+    if (reg64) {
+        *reg64 = deposit64(*reg64, reg & 4 ? 32 : 0, 32, value);
+        return;
     }
 
     switch (reg) {
-    case A_CH_SAR:
-        c->sar = deposit64(c->sar, 0, 32, value);
-        break;
-    case A_CH_SAR_H:
-        c->sar = deposit64(c->sar, 32, 32, value);
-        break;
-    case A_CH_DAR:
-        c->dar = deposit64(c->dar, 0, 32, value);
-        break;
-    case A_CH_DAR_H:
-        c->dar = deposit64(c->dar, 32, 32, value);
-        break;
     case A_CH_BLOCK_TS:
         c->block_ts = value & CH_BLOCK_TS_WMASK;
-        break;
-    case A_CH_CTL:
-        c->ctl = deposit64(c->ctl, 0, 32, value);
-        break;
-    case A_CH_CTL_H:
-        c->ctl = deposit64(c->ctl, 32, 32, value);
-        break;
-    case A_CH_CFG:
-        c->cfg = deposit64(c->cfg, 0, 32, value);
-        break;
-    case A_CH_CFG_H:
-        c->cfg = deposit64(c->cfg, 32, 32, value);
-        break;
-    case A_CH_LLP:
-        c->llp = deposit64(c->llp, 0, 32, value);
-        break;
-    case A_CH_LLP_H:
-        c->llp = deposit64(c->llp, 32, 32, value);
         break;
     case A_CH_BLK_TFR_RESUMEREQ:
         if (value & 1) {
@@ -637,16 +661,26 @@ static void dw_axi_dmac_channel_write(DWAXIDMACState *s, DWAXIDMACChannel *c,
     }
 }
 
+/* The high halves of the common registers, but for the one with the aborts */
+static bool dw_axi_dmac_is_reserved(hwaddr offset)
+{
+    return offset & 4 && offset != A_CHEN_H;
+}
+
 static uint64_t dw_axi_dmac_read(void *opaque, hwaddr offset, unsigned size)
 {
     DWAXIDMACState *s = DW_AXI_DMAC(opaque);
     uint32_t value = 0;
 
     if (offset >= CH_BASE) {
-        value = dw_axi_dmac_channel_read(s, &s->ch[offset / CH_SIZE - 1],
+        value = dw_axi_dmac_channel_read(&s->ch[offset / CH_SIZE - 1],
                                          offset % CH_SIZE);
         trace_dw_axi_dmac_read(offset, value);
         return value;
+    }
+    if (dw_axi_dmac_is_reserved(offset)) {
+        trace_dw_axi_dmac_read(offset, 0);
+        return 0;
     }
 
     switch (offset) {
@@ -673,21 +707,11 @@ static uint64_t dw_axi_dmac_read(void *opaque, hwaddr offset, unsigned size)
     case A_COMMON_INTSIGNAL_ENA:
         value = s->common_int_signal;
         break;
-    /* The high halves, of which only the abort bits are more than reserved */
     case A_ID:
-    case A_ID + 4:
-    case A_COMPVER + 4:
-    case A_CFG + 4:
     case A_CHEN_H:
-    case A_INTSTATUS + 4:
     case A_COMMON_INTCLEAR:
-    case A_COMMON_INTCLEAR + 4:
-    case A_COMMON_INTSTATUS_ENA + 4:
-    case A_COMMON_INTSIGNAL_ENA + 4:
     case A_COMMON_INTSTATUS:
-    case A_COMMON_INTSTATUS + 4:
     case A_RESET:
-    case A_RESET + 4:
         break;
     default:
         qemu_log_mask(LOG_UNIMP, "%s: unmodelled register 0x%02" HWADDR_PRIx
@@ -709,6 +733,9 @@ static void dw_axi_dmac_write(void *opaque, hwaddr offset, uint64_t value,
         dw_axi_dmac_channel_write(s, &s->ch[offset / CH_SIZE - 1],
                                   offset % CH_SIZE, value);
         dw_axi_dmac_update_irq(s);
+        return;
+    }
+    if (dw_axi_dmac_is_reserved(offset)) {
         return;
     }
 
@@ -734,12 +761,7 @@ static void dw_axi_dmac_write(void *opaque, hwaddr offset, uint64_t value,
             dw_axi_dmac_reset_channels(s);
         }
         break;
-    case A_CFG + 4:
     case A_COMMON_INTCLEAR:
-    case A_COMMON_INTCLEAR + 4:
-    case A_COMMON_INTSTATUS_ENA + 4:
-    case A_COMMON_INTSIGNAL_ENA + 4:
-    case A_RESET + 4:
         break;
     case A_ID:
     case A_COMPVER:

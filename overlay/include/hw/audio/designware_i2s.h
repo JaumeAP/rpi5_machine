@@ -10,7 +10,7 @@
 #define HW_AUDIO_DESIGNWARE_I2S_H
 
 #include "hw/core/sysbus.h"
-#include "hw/dma/dw_axi_dmac.h"
+#include "hw/dma/dw_dma_req.h"
 #include "qemu/audio.h"
 #include "qemu/fifo32.h"
 #include "qemu/fifo8.h"
@@ -41,6 +41,8 @@ typedef struct DesignWareI2SChannel {
     DesignWareI2SState *i2s;
     SWVoiceOut *out;
     SWVoiceIn *in;
+    uint32_t out_rate;          /* what the voices were last opened for */
+    uint32_t in_rate;
     Fifo8 playing;              /* sent, and not yet taken by the backend */
     Fifo8 recorded;             /* received, late for the room that rx lacks */
 } DesignWareI2SChannel;

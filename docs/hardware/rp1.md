@@ -227,4 +227,5 @@ written, so a driver writes the high half first or both at once
 model.
 
 The offsets of the peripherals in BAR1 are in [bcm2712.md](bcm2712.md) and,
-complete, in the `rp1_unimp[]` table of `overlay/hw/misc/rp1.c`.
+complete, in `overlay/include/hw/misc/rp1.h` and `overlay/hw/misc/rp1.c`:
+the latter's `rp1_unimp[]` table has those without a model.

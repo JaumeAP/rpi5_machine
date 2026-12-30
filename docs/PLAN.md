@@ -2050,7 +2050,8 @@ query them.
 *WS7.5 delivered (in M5):* `overlay/hw/misc/rp1_clocks.c`, the five blocks
 `clk-rp1.c` uses, starting as RP1's own boot code is taken to leave them
 (P31). `Rp1Test` checks the assigned rates in Linux's debugfs. Deviations:
-it does not compute rates, which nothing would read, and the frequency
+it computes no rate but `clk_i2s`'s, which came with WS7.10, as nothing
+would read the others, and the frequency
 counter's result is unmodelled, as Linux does not use it.
 
 #### WS7.6 I²C0–6 (S)

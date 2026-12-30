@@ -176,13 +176,20 @@ static void rp1_pll_write(uint32_t *regs, hwaddr reg, RP1Atomic op,
     regs[reg / 4] = value;
 }
 
-/* The rate of a PLL's core, before its outputs' dividers */
+/*
+ * The rate of a PLL's core, before its outputs' dividers. BYPASS, which
+ * Linux leaves off, makes no difference here.
+ */
 static uint64_t rp1_pll_core_hz(const uint32_t *regs)
 {
+    uint32_t refdiv = MAX(FIELD_EX32(regs[R_PLL_CS], PLL_CS, REFDIV), 1);
     uint64_t fbdiv = (uint64_t)(uint16_t)regs[R_PLL_FBDIV_INT] << 24 |
                      regs[R_PLL_FBDIV_FRAC];
 
-    return rp1_pll_locked(regs) ? muldiv64(fbdiv, XOSC_HZ, 1 << 24) : 0;
+    if (!rp1_pll_locked(regs)) {
+        return 0;
+    }
+    return muldiv64(fbdiv, XOSC_HZ, refdiv << 24);
 }
 
 /* The period of clk_i2s, as a Clock has it: 0 when it is stopped */

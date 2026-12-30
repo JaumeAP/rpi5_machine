@@ -14,18 +14,15 @@
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "raspi5b-test-util.h"
 #include "qobject/qdict.h"
 
 #define MACHINE                 "-machine raspi5b,pcie2-preinit=on"
 
-/* PCI 0 as the CPU sees it */
-#define RP1_PERIPH              0x1f00000000ULL
 #define PCIE_CFG_INTSTAT        (RP1_PERIPH + 0x108108)
 #define DMA_IRQ                 40
 #define I2S_IRQ(n)              (14 + (n))
-/* RAM, the SRAM and the peripherals as the DMA controller sees them */
-#define BUS_RAM                 0x1000000000ULL
-#define BUS_SRAM                0xc020000000ULL
+/* The peripherals as the DMA controller sees them */
 #define BUS_PERIPH              0xc040000000ULL
 #define BUS_NOTHING             0xc080000000ULL
 #define TO_BUS(cpu_addr)        ((cpu_addr) - RP1_PERIPH + BUS_PERIPH)
@@ -72,6 +69,7 @@
 #define INT_DONE                BIT(1)
 #define INT_SRC_DEC_ERR         BIT(5)
 #define INT_DST_DEC_ERR         BIT(6)
+#define INT_DST_SLV_ERR         BIT(8)
 #define INT_LLI_RD_DEC_ERR      BIT(9)
 #define INT_LLI_INVALID         BIT(13)
 #define INT_SUSPENDED           BIT(29)
@@ -82,19 +80,6 @@
 #define PER_SPI1_TX             0x0f
 #define PER_I2S0_TX             0x20
 #define PER_I2S1_RX             0x21
-
-/* An SPI controller, in a loop back to itself */
-#define SPI1                    (RP1_PERIPH + 0x54000)
-#define SSI_CTRLR0              0x00
-#define CTRLR0_LOOP_8_BITS      (7 << 16 | BIT(11))
-#define SSI_SSIENR              0x08
-#define SSI_SER                 0x10
-#define SSI_BAUDR               0x14
-#define SSI_IMR                 0x2c
-#define SSI_DMACR               0x4c
-#define SSI_DMATDLR             0x50
-#define SSI_DMARDLR             0x54
-#define SSI_DR                  0x60
 
 /* An I2S controller */
 #define I2S(n)                  (RP1_PERIPH + 0xa0000 + 0x4000 * (n))
@@ -132,15 +117,10 @@
 #define DMACR_TX                BIT(17)
 #define I2S_FIFO_DEPTH          16
 
-/* The clocks: clk_i2s and the audio PLL that feeds it */
-#define CLK_I2S_CTRL            (RP1_PERIPH + 0x180b4)
-#define CLK_I2S_DIV             (RP1_PERIPH + 0x180b8)
+/* clk_i2s, which the audio PLL feeds */
+#define CLK_I2S_CTRL            (CLOCKS + 0xb4)
+#define CLK_I2S_DIV             (CLOCKS + 0xb8)
 #define CLK_FROM_PLL_AUDIO      (BIT(11) | 1 << 5)
-#define PLL_AUDIO               (RP1_PERIPH + 0x24000)
-#define PLL_PWR                 0x04
-#define PLL_FBDIV_INT           0x08
-#define PLL_FBDIV_FRAC          0x0c
-#define PLL_PRIM                0x10
 
 /* Where the tests have their data in RAM */
 #define SRC                     0x100000
@@ -186,7 +166,7 @@ static void write_lli(QTestState *qts, int n, uint64_t src, uint64_t dst,
     qtest_writeq(qts, addr, src);
     qtest_writeq(qts, addr + 8, dst);
     qtest_writeq(qts, addr + 16, items - 1);
-    qtest_writeq(qts, addr + 24, BUS_RAM + addr + 64);
+    qtest_writeq(qts, addr + 24, PCI_RAM + addr + 64);
     qtest_writeq(qts, addr + 32, ctl);
     qtest_writeq(qts, addr + 40, 0);
     qtest_writeq(qts, addr + 48, 0);
@@ -197,7 +177,7 @@ static void start_list(QTestState *qts, int ch, int n, uint64_t cfg)
 {
     qtest_writel(qts, DMA + DMA_CFG, DMA_CFG_ON);
     ch_writeq(qts, ch, CH_CFG, CFG_LIST | cfg);
-    ch_writeq(qts, ch, CH_LLP, BUS_RAM + LIST + 64 * n);
+    ch_writeq(qts, ch, CH_LLP, PCI_RAM + LIST + 64 * n);
     qtest_writel(qts, DMA + DMA_CHEN, CHEN_START(ch));
 }
 
@@ -257,7 +237,7 @@ static void test_dma_block(void)
 
     fill(qts, SRC, 4096, 1);
     qtest_writel(qts, DMA + DMA_CFG, DMA_CFG_ON);
-    ch_writeq(qts, ch, CH_SAR, BUS_RAM + SRC);
+    ch_writeq(qts, ch, CH_SAR, PCI_RAM + SRC);
     ch_writeq(qts, ch, CH_DAR, BUS_SRAM + 0x1000);
     ch_writeq(qts, ch, CH_BLOCK_TS, 4096 / 16 - 1);
     ch_writeq(qts, ch, CH_CTL, CTL_WIDTHS(4, 4));
@@ -289,11 +269,11 @@ static void test_dma_list(void)
 
     fill(qts, SRC, 0x3000, 2);
     qtest_memset(qts, DST, 0, 0x3000);
-    write_lli(qts, 0, BUS_RAM + SRC, BUS_RAM + DST, 0x1000,
+    write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 0x1000,
               valid | CTL_WIDTHS(0, 3) | CTL_IOC);
-    write_lli(qts, 1, BUS_RAM + SRC + 0x1000, BUS_RAM + DST + 0x1000,
+    write_lli(qts, 1, PCI_RAM + SRC + 0x1000, PCI_RAM + DST + 0x1000,
               0x1000 / 8, valid | CTL_WIDTHS(3, 1));
-    write_lli(qts, 2, BUS_RAM + SRC + 0x2000, BUS_RAM + DST + 0x2000,
+    write_lli(qts, 2, PCI_RAM + SRC + 0x2000, PCI_RAM + DST + 0x2000,
               13, valid | CTL_WIDTHS(0, 2) | CTL_LAST);
     start_list(qts, 0, 0, 0);
     qtest_clock_step(qts, MS);
@@ -310,7 +290,7 @@ static void test_dma_list(void)
 
     /* A channel can fill memory from one address */
     qtest_writel(qts, SRC, 0xcafef00d);
-    write_lli(qts, 0, BUS_RAM + SRC, BUS_RAM + DST, 0x400,
+    write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 0x400,
               valid | CTL_WIDTHS(2, 2) | CTL_KEEP_SRC | CTL_LAST);
     start_list(qts, 0, 0, 0);
     qtest_clock_step(qts, MS);
@@ -327,10 +307,10 @@ static void test_dma_cyclic(void)
 
     fill(qts, SRC, 0x200, 3);
     for (int n = 0; n < 2; n++) {
-        write_lli(qts, n, BUS_RAM + SRC + 0x100 * n, BUS_RAM + DST + 0x100 * n,
+        write_lli(qts, n, PCI_RAM + SRC + 0x100 * n, PCI_RAM + DST + 0x100 * n,
                   0x40, CTL_VALID | ctl);
     }
-    qtest_writeq(qts, LIST + 64 + 24, BUS_RAM + LIST);
+    qtest_writeq(qts, LIST + 64 + 24, PCI_RAM + LIST);
     start_list(qts, 5, 0, 0);
     qtest_clock_step(qts, MS);
 
@@ -363,11 +343,11 @@ static void test_dma_endless(void)
     QTestState *qts = qtest_init(MACHINE);
 
     /* The write back makes the item invalid: write the next one over it */
-    write_lli(qts, 2, BUS_RAM + LIST, BUS_RAM + LIST + 64, 8,
+    write_lli(qts, 2, PCI_RAM + LIST, PCI_RAM + LIST + 64, 8,
               CTL_VALID | CTL_WIDTHS(3, 3));
-    write_lli(qts, 0, BUS_RAM + LIST + 128, BUS_RAM + LIST + 64, 8,
+    write_lli(qts, 0, PCI_RAM + LIST + 128, PCI_RAM + LIST + 64, 8,
               CTL_VALID | CTL_WIDTHS(3, 3));
-    write_lli(qts, 1, BUS_RAM + SRC, BUS_RAM + DST, 1 << 20,
+    write_lli(qts, 1, PCI_RAM + SRC, PCI_RAM + DST, 1 << 20,
               CTL_VALID | CTL_WIDTHS(0, 0));
     start_list(qts, 0, 1, 0);
     qtest_clock_step(qts, MS / 100);
@@ -383,6 +363,48 @@ static void test_dma_endless(void)
     qtest_quit(qts);
 }
 
+/* As Linux pauses a sound, stops it and plays another on the same channel */
+static void test_dma_suspend(void)
+{
+    QTestState *qts = qtest_init(MACHINE);
+
+    fill(qts, SRC, 0x100, 6);
+    write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 1 << 20,
+              CTL_VALID | CTL_LAST | CTL_WIDTHS(0, 0));
+    start_list(qts, 1, 0, 0);
+    qtest_writel(qts, DMA + DMA_CHEN, CHEN_SUSPEND(1));
+    g_assert_cmphex(enabled_channels(qts), ==, BIT(1) | BIT(17));
+    g_assert_cmphex(ch_status(qts, 1), ==, INT_SUSPENDED);
+    qtest_clock_step(qts, MS);
+    g_assert_cmphex(ch_status(qts, 1), ==, INT_SUSPENDED);
+    qtest_writel(qts, DMA + DMA_CHEN, CHEN_STOP(1));
+    g_assert_cmphex(enabled_channels(qts), ==, 0);
+    /* There is nothing to suspend now */
+    qtest_writel(qts, DMA + DMA_CHEN, CHEN_SUSPEND(1));
+    g_assert_cmphex(enabled_channels(qts), ==, 0);
+
+    qtest_writel(qts, DMA_CH(1) + CH_INTCLEAR, UINT32_MAX);
+    write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 0x100,
+              CTL_VALID | CTL_LAST | CTL_WIDTHS(0, 0));
+    start_list(qts, 1, 0, 0);
+    qtest_clock_step(qts, MS);
+    g_assert_cmphex(ch_status(qts, 1), ==, INT_DONE);
+    assert_same(qts, SRC, DST, 0x100);
+
+    /* A channel that goes on instead */
+    qtest_writel(qts, DMA_CH(1) + CH_INTCLEAR, UINT32_MAX);
+    write_lli(qts, 0, PCI_RAM + SRC, PCI_RAM + DST, 1 << 20,
+              CTL_VALID | CTL_LAST | CTL_WIDTHS(0, 0));
+    start_list(qts, 1, 0, 0);
+    qtest_writel(qts, DMA + DMA_CHEN, CHEN_SUSPEND(1));
+    qtest_clock_step(qts, MS);
+    g_assert_cmphex(ch_status(qts, 1), ==, INT_SUSPENDED);
+    qtest_writel(qts, DMA + DMA_CHEN, CHEN_CONTINUE(1));
+    qtest_clock_step(qts, MS);
+    g_assert_cmphex(ch_status(qts, 1), ==, INT_SUSPENDED | INT_DONE);
+    qtest_quit(qts);
+}
+
 static void test_dma_errors(void)
 {
     static const struct {
@@ -390,8 +412,8 @@ static void test_dma_errors(void)
         uint32_t status;
     } tests[] = {
         { BUS_NOTHING, 0, 0, INT_LLI_RD_DEC_ERR },
-        { BUS_RAM + LIST, BUS_NOTHING, BUS_RAM + DST, INT_SRC_DEC_ERR },
-        { BUS_RAM + LIST, BUS_RAM + SRC, BUS_NOTHING, INT_DST_DEC_ERR },
+        { PCI_RAM + LIST, BUS_NOTHING, PCI_RAM + DST, INT_SRC_DEC_ERR },
+        { PCI_RAM + LIST, PCI_RAM + SRC, BUS_NOTHING, INT_DST_DEC_ERR },
     };
     QTestState *qts = qtest_init(MACHINE);
 
@@ -408,11 +430,13 @@ static void test_dma_errors(void)
     }
 
     /* The controller's own registers are not for its channels */
-    write_lli(qts, 0, BUS_RAM + SRC, TO_BUS(DMA + DMA_RESET), 1,
+    write_lli(qts, 0, PCI_RAM + SRC, TO_BUS(DMA + DMA_RESET), 1,
               CTL_VALID | CTL_LAST | CTL_WIDTHS(2, 2));
     qtest_writel(qts, SRC, 1);
     start_list(qts, 4, 0, 0);
     qtest_clock_step(qts, MS);
+    g_assert_cmphex(ch_status(qts, 4), ==, INT_DST_SLV_ERR);
+    /* A reset would have cleared what the first test left */
     g_assert_cmphex(ch_status(qts, 0), ==, tests[0].status);
     g_assert_cmphex(enabled_channels(qts), ==, 0);
     qtest_quit(qts);
@@ -426,16 +450,16 @@ static void test_spi_dma(void)
 
     fill(qts, SRC, len, 5);
     qtest_memset(qts, DST, 0, len + 1);
-    write_lli(qts, 0, TO_BUS(SPI1 + SSI_DR), BUS_RAM + DST, len,
+    write_lli(qts, 0, TO_BUS(SPI1 + SSI_DR), PCI_RAM + DST, len,
               CTL_VALID | CTL_LAST | CTL_WIDTHS(0, 2) | CTL_BURSTS(2, 0) |
               CTL_KEEP_SRC);
-    write_lli(qts, 1, BUS_RAM + SRC, TO_BUS(SPI1 + SSI_DR), len,
+    write_lli(qts, 1, PCI_RAM + SRC, TO_BUS(SPI1 + SSI_DR), len,
               CTL_VALID | CTL_LAST | CTL_WIDTHS(0, 0) | CTL_BURSTS(0, 2) |
               CTL_KEEP_DST);
     start_list(qts, 0, 0, CFG_PER_TO_MEM | CFG_SRC_PER(PER_SPI1_RX));
     start_list(qts, 1, 1, CFG_MEM_TO_PER | CFG_DST_PER(PER_SPI1_TX));
 
-    qtest_writel(qts, SPI1 + SSI_CTRLR0, CTRLR0_LOOP_8_BITS);
+    qtest_writel(qts, SPI1 + SSI_CTRLR0, CTRLR0_DFS(8) | CTRLR0_SRL);
     qtest_writel(qts, SPI1 + SSI_BAUDR, 20);
     qtest_writel(qts, SPI1 + SSI_IMR, 0);
     qtest_writel(qts, SPI1 + SSI_DMATDLR, 32);
@@ -462,10 +486,10 @@ static void test_spi_dma(void)
 static void i2s_clock(QTestState *qts, int clocks)
 {
     /* 50 MHz x 30.72, by 10 and by 3.2 for each 1000 clocks */
-    qtest_writel(qts, PLL_AUDIO + PLL_FBDIV_INT, 30);
-    qtest_writel(qts, PLL_AUDIO + PLL_FBDIV_FRAC, 12079596);
-    qtest_writel(qts, PLL_AUDIO + PLL_PRIM, 5 << 16 | 2 << 12);
-    qtest_writel(qts, PLL_AUDIO + PLL_PWR, 0x04);
+    qtest_writel(qts, CLOCKS + PLL_AUDIO + PLL_FBDIV_INT, 30);
+    qtest_writel(qts, CLOCKS + PLL_AUDIO + PLL_FBDIV_FRAC, 12079596);
+    qtest_writel(qts, CLOCKS + PLL_AUDIO + PLL_PRIM, 5 << 16 | 2 << 12);
+    qtest_writel(qts, CLOCKS + PLL_AUDIO + PLL_PWR, 0x04);
     qtest_writel(qts, CLK_I2S_DIV, 3200 / clocks);
     qtest_writel(qts, CLK_I2S_CTRL, CLK_FROM_PLL_AUDIO);
 }
@@ -549,6 +573,12 @@ static void test_i2s_rate(void)
     qtest_writel(qts, I2S(0) + I2S_CER, 0);
     g_assert_cmpint(i2s_received(qts, 0, 10), ==, 0);
 
+    /* The PLL's reference can be divided too */
+    qtest_writel(qts, CLK_I2S_DIV, 50);
+    qtest_writel(qts, CLOCKS + PLL_AUDIO + PLL_CS, 2);
+    qtest_writel(qts, I2S(0) + I2S_CER, 1);
+    g_assert_cmpint(i2s_received(qts, 0, 10), ==, 240);
+
     /* The codec gives the consumer its own */
     i2s_start_receiving(qts, 1);
     g_assert_cmpint(i2s_received(qts, 1, 10), ==, 480);
@@ -584,7 +614,7 @@ static void i2s_play(QTestState *qts)
 static void i2s_write_playback(QTestState *qts, int n, int frame, int frames,
                                uint64_t ctl)
 {
-    write_lli(qts, n, BUS_RAM + SRC + 4 * frame, TO_BUS(I2S(0) + I2S_TXDMA),
+    write_lli(qts, n, PCI_RAM + SRC + 4 * frame, TO_BUS(I2S(0) + I2S_TXDMA),
               2 * frames, CTL_VALID | CTL_WIDTHS(1, 1) | CTL_BURSTS(1, 1) |
               CTL_KEEP_DST | ctl);
 }
@@ -646,7 +676,7 @@ static void test_i2s_capture(void)
     const int samples = 8 * 480;
 
     qtest_memset(qts, DST, 0xff, 4 * samples + 4);
-    write_lli(qts, 0, TO_BUS(I2S(1) + I2S_RXDMA), BUS_RAM + DST, samples,
+    write_lli(qts, 0, TO_BUS(I2S(1) + I2S_RXDMA), PCI_RAM + DST, samples,
               CTL_VALID | CTL_LAST | CTL_WIDTHS(2, 2) | CTL_BURSTS(1, 1) |
               CTL_KEEP_SRC);
     start_list(qts, 2, 0, CFG_PER_TO_MEM | CFG_SRC_PER(PER_I2S1_RX));
@@ -667,30 +697,9 @@ static void test_i2s_capture(void)
     qtest_quit(qts);
 }
 
-static void wait_for_migration(QTestState *qts)
-{
-    for (;;) {
-        QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-migrate' }");
-        QDict *ret = qdict_get_qdict(rsp, "return");
-        const char *status = qdict_get_try_str(ret, "status") ?: "none";
-        bool done = !strcmp(status, "completed");
-
-        g_assert_cmpstr(status, !=, "failed");
-        qobject_unref(rsp);
-        if (done) {
-            return;
-        }
-        g_usleep(10 * 1000);
-    }
-}
-
 /* In the middle of a block that I2S0 plays */
 static void test_migrate(void)
 {
-    g_autofree char *path = g_strdup_printf("%s/rp1-dma-%d.mig",
-                                            g_get_tmp_dir(), getpid());
-    g_autofree char *out = g_strdup_printf("exec:cat > %s", path);
-    g_autofree char *in = g_strdup_printf("exec:cat %s", path);
     QTestState *src = qtest_init(MACHINE), *dst;
     uint32_t items;
 
@@ -701,17 +710,11 @@ static void test_migrate(void)
     g_assert_cmpuint(items, >=, 2 * 20 * 48);
     g_assert_cmpuint(items, <, 2 * 2400);
 
-    qtest_qmp_assert_success(src, "{ 'execute': 'migrate',"
-                             "  'arguments': { 'uri': %s } }", out);
-    wait_for_migration(src);
-    qtest_quit(src);
     dst = qtest_initf("%s -incoming defer", MACHINE);
     /* The clock of a qtest does not migrate */
     qtest_clock_step(dst, 20 * MS);
-    qtest_qmp_assert_success(dst, "{ 'execute': 'migrate-incoming',"
-                             "  'arguments': { 'uri': %s } }", in);
-    wait_for_migration(dst);
-    unlink(path);
+    migrate(src, dst);
+    qtest_quit(src);
 
     g_assert_cmpuint(qtest_readl(dst, DMA_CH(0) + CH_STATUS), >=, items);
     qtest_clock_step(dst, 25 * MS);
@@ -731,6 +734,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-dma/list", test_dma_list);
     qtest_add_func("/rp1-dma/cyclic", test_dma_cyclic);
     qtest_add_func("/rp1-dma/endless", test_dma_endless);
+    qtest_add_func("/rp1-dma/suspend", test_dma_suspend);
     qtest_add_func("/rp1-dma/errors", test_dma_errors);
     qtest_add_func("/rp1-dma/spi", test_spi_dma);
     qtest_add_func("/rp1-dma/i2s/registers", test_i2s_registers);

@@ -12,6 +12,7 @@
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "libqtest.h"
+#include "raspi5b-test-util.h"
 #include "qobject/qdict.h"
 
 #define UART10_BASE             0x107d001000ULL
@@ -538,24 +539,6 @@ static void test_pm_halt_exit(void)
     qtest_clock_step(qts, 200 * SCALE_US);
     qtest_wait_qemu(qts);       /* checks the exit status */
     qtest_quit(qts);
-}
-
-static void wait_for_migration(QTestState *qts)
-{
-    for (;;) {
-        QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-migrate' }");
-        QDict *ret = qdict_get_qdict(rsp, "return");
-        const char *status = qdict_haskey(ret, "status") ?
-                             qdict_get_str(ret, "status") : "none";
-        bool done = !strcmp(status, "completed");
-
-        g_assert_cmpstr(status, !=, "failed");
-        qobject_unref(rsp);
-        if (done) {
-            return;
-        }
-        g_usleep(10 * 1000);
-    }
 }
 
 /* A comparator armed at migration time still fires on the destination */

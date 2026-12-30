@@ -90,6 +90,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   tests/qtest/raspi5b-test.c
   tests/qtest/rp1-test.c
   tests/qtest/rp1-dma-test.c
+  tests/qtest/raspi5b-test-util.h
   docs/system/arm/raspi5b.rst
   hw/misc/bcm2711_rng200.c      RNG200 random number generator
   hw/misc/bcm2711_avs_monitor.c AVS monitor temperature sensor
@@ -111,6 +112,8 @@ overlay/       new files, laid out exactly as in the QEMU tree
   hw/sd/rp1_sdio.c              RP1 SD host and its clock generator
   hw/gpio/rp1_gpio.c            RP1 GPIO
   hw/ssi/dw_apb_ssi.c           DesignWare SPI controller (RP1)
+  hw/dma/dw_axi_dmac.c          DesignWare DMA controller (RP1)
+  hw/audio/designware_i2s.c     DesignWare I2S controller (RP1)
   hw/net/cadence_gem_tsu.c      Cadence GEM time stamp clock (RP1)
 patches/       changes to existing QEMU files (git format-patch series)
 scripts/       qemu-tree: applies the overlay and patches, creates/refreshes

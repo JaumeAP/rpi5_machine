@@ -19,16 +19,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(DWAXIDMACState, DW_AXI_DMAC)
 #define DW_AXI_DMAC_MAX_CHANNELS    8
 #define DW_AXI_DMAC_NUM_REQS        64
 
-/*
- * The two request lines of a handshake interface: the peripheral is ready
- * for a burst, whose length it agrees on with the channel's software, or
- * for one item, which only the end of a block shorter than a burst uses.
- */
-enum {
-    DW_DMA_REQ_BURST,
-    DW_DMA_REQ_SINGLE,
-    DW_DMA_NUM_REQ_LINES,
-};
+/* The inputs for a peripheral's DW_DMA_REQ_BURST and DW_DMA_REQ_SINGLE */
 #define DW_AXI_DMAC_BURST_REQ       "burst-req"
 #define DW_AXI_DMAC_SINGLE_REQ      "single-req"
 

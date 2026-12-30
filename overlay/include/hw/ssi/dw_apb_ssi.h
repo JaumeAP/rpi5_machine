@@ -10,7 +10,7 @@
 #define HW_SSI_DW_APB_SSI_H
 
 #include "hw/core/sysbus.h"
-#include "hw/dma/dw_axi_dmac.h"
+#include "hw/dma/dw_dma_req.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/fifo32.h"
 #include "qom/object.h"

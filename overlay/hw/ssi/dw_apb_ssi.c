@@ -129,10 +129,9 @@ static void dw_apb_ssi_update(DWAPBSSIState *s)
     uint32_t rx_used = fifo32_num_used(&s->rx_fifo);
 
     qemu_set_irq(s->irq, !!(dw_apb_ssi_risr(s) & s->imr));
-    qemu_set_irq(s->dma_tx[DW_DMA_REQ_BURST], tx && tx_used <= s->dmatdlr);
-    qemu_set_irq(s->dma_tx[DW_DMA_REQ_SINGLE], tx && tx_used < s->fifo_depth);
-    qemu_set_irq(s->dma_rx[DW_DMA_REQ_BURST], rx && rx_used > s->dmardlr);
-    qemu_set_irq(s->dma_rx[DW_DMA_REQ_SINGLE], rx && rx_used);
+    dw_dma_set_req(s->dma_tx, tx && tx_used <= s->dmatdlr,
+                   tx && tx_used < s->fifo_depth);
+    dw_dma_set_req(s->dma_rx, rx && rx_used > s->dmardlr, rx && rx_used);
 }
 
 static void dw_apb_ssi_update_cs(DWAPBSSIState *s)
