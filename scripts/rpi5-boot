@@ -83,6 +83,12 @@ MACHINE_SERIAL = 0x0123456789abcdef
 TRYBOOT_FLAG = 0x1
 # PM_RSTS holds the partition the OS asked for in bits 0, 2, .. 10
 RSTS_PARTITION_BITS = 6
+# What the SD card does on a Pi 5, which QEMU holds the image to: Raspberry
+# Pi's own 64 GB card as measured in the board's slot (CNX Software,
+# 2024-11-19, iozone), in bytes and 4 KiB operations a second
+PI5_SD_CARD = ",".join(f"throttling.{name}={value}" for name, value in (
+    ("bps-read", 94000000), ("bps-write", 75000000),
+    ("iops-read", 6700), ("iops-write", 4000)))
 # The partitions the bootloader walks through for one it can boot
 WALK_LAST = 8
 
@@ -1315,7 +1321,10 @@ def qemu_command(args, image, boot, files, reset):
     cmd = [args.qemu, "-M", ",".join(machine)]
     if not args.graphics:
         cmd.append("-nographic")
-    cmd += ["-drive", "if=sd,format=raw,file=" + image.replace(",", ",,")]
+    drive = "if=sd,format=raw,file=" + image.replace(",", ",,")
+    if args.sd_speed == "pi5":
+        drive += "," + PI5_SD_CARD
+    cmd += ["-drive", drive]
     if boot.armstub:
         cmd += ["-bios", files["armstub"]]
     cmd += ["-kernel", files["kernel"]]
@@ -1476,6 +1485,10 @@ def parse_args(argv):
                         "boards, or d0, of later ones, for which the "
                         "device tree gets the bcm2712d0 overlay (default: "
                         "%(default)s)")
+    parser.add_argument("--sd-speed", choices=("pi5", "host"), default="pi5",
+                        help="the SD card's speed: pi5, a card's on a "
+                        "Raspberry Pi 5, or host, as fast as the image "
+                        "(default: %(default)s)")
     parser.add_argument("--graphics", action="store_true",
                         help="keep QEMU's display, and its default serial "
                         "and monitor, instead of -nographic")

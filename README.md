@@ -22,7 +22,10 @@ the speed of a Raspberry Pi 5, and imitates the board as closely as it can,
 in speed as in everything else. Building may go as fast as the host does;
 running may not. What runs faster than the board is a shortcoming of the
 model, listed in [the speed's limits](#emulated-or-virtualized-where-each-one-runs),
-and `cpu-speed=host` is an exception that has to be asked for.
+and `cpu-speed=host`, or `rpi5-boot --sd-speed host`, is an exception that
+has to be asked for. `rpi5-boot` holds the cores (on a Mac's own) and the
+SD card to the board's speed; the network is not held, and on a Mac it
+has measured below the board's gigabit.
 
 **Out-of-tree, not for upstream.** The model is not submitted to QEMU.
 QEMU's code-provenance policy (`docs/devel/code-provenance.rst`)

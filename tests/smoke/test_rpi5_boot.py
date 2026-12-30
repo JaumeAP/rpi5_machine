@@ -1557,6 +1557,14 @@ class PrintTest(unittest.TestCase):
             "bl31.bin": b"bl31", "bcm2712-rpi-5-b.dtb": dtc(BASE_DTS),
             "overlays/test.dtbo": dtc(OVERLAY_DTS)})
 
+    def test_the_card_at_the_host_s_speed(self):
+        status, stdout, _ = run_boot(
+            "--print", "-o", self.tmp / "files", "--qemu", "/opt/qemu",
+            "--sd-speed", "host", self.image)
+        self.assertEqual(status, 0)
+        image = str(self.image).replace(",", ",,")
+        self.assertIn(f"if=sd,format=raw,file={image}", shlex.split(stdout))
+
     def test_print(self):
         out = self.tmp / "files"
         status, stdout, stderr = run_boot(
@@ -1569,7 +1577,8 @@ class PrintTest(unittest.TestCase):
         self.assertEqual(shlex.split(stdout), [
             "/opt/qemu", "-M",
             "raspi5b,secure=on,dtb-address=0x1f0000,boot-partition=1",
-            "-nographic", "-drive", f"if=sd,format=raw,file={image}",
+            "-nographic", "-drive",
+            f"if=sd,format=raw,file={image},{rb.PI5_SD_CARD}",
             "-bios", f"{out}/armstub.bin", "-kernel", f"{out}/kernel.img",
             "-dtb", f"{out}/device-tree.dtb", "-initrd", f"{out}/initramfs",
             "-append", cmdline, "-action", "reboot=shutdown", "-m", "8G"])
