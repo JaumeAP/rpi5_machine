@@ -38,6 +38,8 @@ jobs:
         run: make check-image IMAGE="$RUNNER_TEMP/image/buildroot/images/sdcard.img"
 
       - name: Save the build in the release
+        # pipefail: a failed pack must not replace the saved build
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
