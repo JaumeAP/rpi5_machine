@@ -24,3 +24,4 @@ Low findings of the reviews that were left for later, one per line.
 - `scripts/rpi5-boot`: the SD card's throttle waits inside `sd.c`'s synchronous transfers, with the BQL held, a few ms at a time while the card is busy; pace the SDHCI's completion on its transfer timer instead. The card's operations a second are not held.
 - `scripts/rpi5-vm`: no `--sd-speed` to pass to `rpi5-boot`.
 - `patches/0076`: no test of its own, and its message does not say that it also exempts virtio-blk's, SCSI's and NVMe's unmapping zero writes. The machine documentation does not say that `rpi5-boot` holds the SD card's speed.
+- `tests/qtest/raspi5b-test.c`, `/aarch64/raspi5b/rng/seed`: fails on a macOS host (two runs with `-seed 42` read different words), before and after the Compute Module 5 merge; CI passes on Linux. `make check` stops there on a Mac.
