@@ -313,13 +313,20 @@ static void raspi5b_fdt_rp1_pins(void *fdt, const char *gpio,
 static void raspi5b_fdt_rp1(void *fdt, const Raspi5bBoard *board)
 {
     g_autofree char *pcie = bcm2712_fdt_node_path(fdt, BCM2712_PCIE2);
-    g_autofree char *eth = rp1_fdt_node_path(pcie, "ethernet@40100000");
-    g_autofree char *gpio = rp1_fdt_node_path(pcie, "pinctrl@400d0000");
-    g_autofree char *uart0 = rp1_fdt_node_path(pcie, "serial@40030000");
-    g_autofree char *i2c1 = rp1_fdt_node_path(pcie, "i2c@40074000");
-    g_autofree char *spi0 = rp1_fdt_node_path(pcie, "spi@40050000");
-    g_autofree char *usb0 = rp1_fdt_node_path(pcie, "usb@40200000");
-    g_autofree char *usb1 = rp1_fdt_node_path(pcie, "usb@40300000");
+    g_autofree char *eth = rp1_fdt_peripheral_path(pcie, "ethernet",
+                                                   RP1_ETH_BASE);
+    g_autofree char *gpio = rp1_fdt_peripheral_path(pcie, "pinctrl",
+                                                    RP1_IO_BANK_BASE);
+    g_autofree char *uart0 = rp1_fdt_peripheral_path(pcie, "serial",
+                                                     RP1_UART_BASE(0));
+    g_autofree char *i2c1 = rp1_fdt_peripheral_path(pcie, "i2c",
+                                                    RP1_I2C_BASE(1));
+    g_autofree char *spi0 = rp1_fdt_peripheral_path(pcie, "spi",
+                                                    rp1_spi_info[0].base);
+    g_autofree char *usb0 = rp1_fdt_peripheral_path(pcie, "usb",
+                                                    RP1_USB_BASE(0));
+    g_autofree char *usb1 = rp1_fdt_peripheral_path(pcie, "usb",
+                                                    RP1_USB_BASE(1));
     g_autofree char *mdio = g_strdup_printf("%s/mdio", eth);
     g_autofree char *phy = g_strdup_printf("%s/ethernet-phy@%u", mdio,
                                            board->phy_addr);
