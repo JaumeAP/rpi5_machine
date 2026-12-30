@@ -2,8 +2,9 @@
 # (bcm2712-rpi-5-b.dtb as scripts/firmware pins it), by their first
 # compatible: each has a model, or needs none. One that a new firmware adds
 # goes here once it has, and in raspi5b_unmodelled_compatibles until then.
-# fdt.enabled() in fdt.py lists them, from the tree that -M raspi5b,dumpdtb=
-# writes for -dtb.
+# Write the lines below from
+#   python3 tests/smoke/fdt.py --enabled fixed.dtb
+# with fixed.dtb as raspi5b-firmware-fixups.txt says.
 arm,armv8-timer
 arm,cortex-a76
 arm,cortex-a76-pmu

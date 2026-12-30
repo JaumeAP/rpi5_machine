@@ -123,10 +123,32 @@ class QemuTreeTest(unittest.TestCase):
         self.assertEqual(self.read(), lines())
 
     def test_status_after_a_move_looks_at_the_files(self):
-        self.apply_old()
-        self.assertRegex(self.tree('status'), r'applied +0001-f\.patch\n')
+        """Of two patches to neighbouring lines, which git cannot revert
+        one by one, and of one changed or removed since"""
+        self.patch(lines('one', 'old', 'three'))
+        self.tree('apply')
+        self.write('qemu/f', lines('one', 'old', 'last'))
+        later = self.git('diff', '--', 'f').replace('-two\n', ' old\n')
+        later = later.replace('-three\n+old\n', '-three\n')
+        self.write('patches/0002-f.patch', later)
+        self.git('checkout', '--', 'f')
+        self.tree('apply')
+        self.assertEqual(self.read(), lines('one', 'old', 'last'))
+        self.git('stash', '-q')
+        self.move()
+        self.git('stash', 'pop', '-q')
+        status = self.tree('status')
+        self.assertRegex(status, r'applied +0001-f\.patch\n')
+        self.assertRegex(status, r'applied +0002-f\.patch\n')
+        first = os.path.join(self.root, 'patches', '0001-f.patch')
+        with open(first) as f:
+            text = f.read()
+        self.write('patches/0001-f.patch', text.replace('+old', '+new'))
+        self.assertRegex(self.tree('status'), r'outdated +0001-f\.patch')
         self.git('checkout', '--', 'f')
         self.assertRegex(self.tree('status'), r'pending +0001-f\.patch\n')
+        os.remove(first)
+        self.assertNotIn('0001-f.patch', self.tree('status'))
 
     def test_overlay_is_linked(self):
         os.makedirs(os.path.join(self.root, 'overlay', 'hw', 'arm'))

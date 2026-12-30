@@ -17,4 +17,10 @@
  */
 double raspi5b_speed_start(double ratio);
 
+/*
+ * The highest ratio: raspi5b_speed.c's waits, 5 ms of every 6 or so, cannot
+ * hold a core below about a sixth of its speed
+ */
+#define RASPI5B_SPEED_RATIO_MAX         5
+
 #endif /* HW_ARM_RASPI5B_SPEED_H */

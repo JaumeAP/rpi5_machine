@@ -1000,9 +1000,9 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(int(define[1].removesuffix("ULL"), 0),
                                  value)
         header = (ROOT / "overlay/include/hw/misc/bcm2712_property.h")
-        self.assertRegex(header.read_text(),
-                         r"#define BCM2712_REBOOT_FLAG_TRYBOOT\s+"
-                         rf"\({rb.TRYBOOT_FLAG}u << 0\)\s")
+        define = re.search(r"#define BCM2712_REBOOT_FLAG_TRYBOOT\s+"
+                           r"\((\d+)u << (\d+)\)", header.read_text())
+        self.assertEqual(int(define[1]) << int(define[2]), rb.TRYBOOT_FLAG)
 
     def test_boot_filters(self):
         """The reset that starts the boot sets what [tryboot], boot_count

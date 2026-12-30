@@ -838,9 +838,9 @@ static void raspi5b_set_speed_ratio(Object *obj, Visitor *v, const char *name,
         !visit_type_number(v, name, &value, errp)) {
         return;
     }
-    /* The waits of raspi5b_speed.c, 5 ms of every 6 or so, hold no more */
-    if (!(value >= 1 && value <= 5)) {
-        error_setg(errp, "%s must be from 1 to 5", name);
+    if (!(value >= 1 && value <= RASPI5B_SPEED_RATIO_MAX)) {
+        error_setg(errp, "%s must be from 1 to %d", name,
+                   RASPI5B_SPEED_RATIO_MAX);
         return;
     }
     RASPI5B_MACHINE(obj)->speed_ratio = value;
@@ -1112,7 +1112,8 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
                               raspi5b_set_speed_ratio, NULL, NULL);
     object_class_property_set_description(oc, "cpu-speed-ratio",
         "With hvf and cpu-speed=pi5, how many times as fast as a Raspberry "
-        "Pi 5's the host's cores are, from 1 to 5, instead of timing them; "
+        "Pi 5's the host's cores are, from 1 to "
+        stringify(RASPI5B_SPEED_RATIO_MAX) ", instead of timing them; "
         "a running machine reads the one in use, 0 if it holds none");
 
     object_class_property_add_str(oc, "soc-stepping", raspi5b_get_stepping,

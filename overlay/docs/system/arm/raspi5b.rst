@@ -226,7 +226,8 @@ about a Pi 5's speed from then on, following the host's clock as it changes.
 ``-machine cpu-speed=host`` turns this off and lets the guest run at full
 speed, and ``-machine cpu-speed-ratio=N``, from 1 to 5, says how many times
 as fast the host's cores are instead of timing them; a running machine reads
-there the ratio in use. ``-trace raspi5b_speed_wait`` shows each wait. The
+there the ratio in use. Between 1 and 2 the cores are held more than asked
+(1.2 comes out as about 1.7). ``-trace raspi5b_speed_wait`` shows each wait. The
 reference is one published 7-Zip result with one thread, not a measurement on
 a board, so it is the speed of general integer code that is close; several
 cores together, floating point, memory bandwidth and the devices are faster

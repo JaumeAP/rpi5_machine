@@ -2,7 +2,7 @@
 #
 # The machine on a Mac's own cores (-accel hvf). CI's macOS runner may lack
 # Hypervisor.framework, so run it by hand too, on a Mac with Apple silicon:
-# 'make check-smoke' has it.
+# 'make check-smoke' has it. RatioTest runs on every host.
 
 import os
 import platform
@@ -35,9 +35,10 @@ GUEST = (
     0x14000000,     # b     .
 )
 
-# 2^30 turns of a loop first: a quarter of a second or so at full speed
+# 2^32 turns of a loop first: a second or so at full speed, well above the
+# time a QEMU that holds the cores takes to time the host
 COUNT = (
-    0xd2a80002,     # movz  x2, #0x4000, lsl #16
+    0xd2c00022,     # movz  x2, #1, lsl #32
     0xf1000442,     # subs  x2, x2, #1
     0x54ffffe1,     # b.ne  . - 4
 )
@@ -86,7 +87,7 @@ class HvfTest(unittest.TestCase):
             took[option] = time.monotonic() - start
             self.assertEqual((status, out), (0, "1"), err)
         self.assertGreater(took["cpu-speed-ratio=5"],
-                           2 * took["cpu-speed=host"], took)
+                           3 * took["cpu-speed=host"], took)
 
     def test_host_speed(self):
         status, out, err = self.boot("raspi5b,cpu-speed=host")
@@ -118,8 +119,18 @@ class RatioTest(unittest.TestCase):
                     [str(QEMU), "-M", f"raspi5b,cpu-speed-ratio={value}",
                      "-display", "none", "-S"], stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=TIMEOUT)
-                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("must be from 1 to 5", result.stderr)
+
+    def test_reads_0_when_nothing_is_held(self):
+        """TCG runs as fast as it can, whatever the option says"""
+        result = subprocess.run(
+            [str(QEMU), "-M", "raspi5b,cpu-speed-ratio=3", "-accel", "tcg",
+             "-display", "none", "-serial", "none", "-monitor", "stdio",
+             "-S"], input="qom-get /machine cpu-speed-ratio\nquit\n",
+            capture_output=True, text=True, timeout=TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"\n0(\.0*)?\s")
 
 
 if __name__ == "__main__":

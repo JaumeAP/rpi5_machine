@@ -59,8 +59,8 @@
 /* The most it can be ahead, so that no bad reading stops it for long */
 #define SPEED_AHEAD_MAX_NS  (50 * SCALE_MS)
 /*
- * The longest wait, so that a vCPU always answers QEMU soon. With a tick
- * between two waits, the cores are held to a sixth of their speed at most.
+ * The longest wait, so that a vCPU always answers QEMU soon. With the tick
+ * it sets RASPI5B_SPEED_RATIO_MAX.
  */
 #define SPEED_WAIT_MAX_NS   (5 * SCALE_MS)
 
@@ -283,6 +283,9 @@ double raspi5b_speed_start(double ratio)
     QemuThread thread;
     CPUState *cpu;
 
+    if (ratio == 1) {
+        return 0;
+    }
     /* Also when the ratio is given: for the speed of the waits */
     speed = speed_measure(&wait_reference);
     if (ratio) {
@@ -303,6 +306,10 @@ double raspi5b_speed_start(double ratio)
         info_report("raspi5b: this host's cores are %.2f times as fast as a "
                     "Raspberry Pi 5's (load: %.1f MB/s); holding them to its "
                     "speed, unless cpu-speed=host", ratio, speed);
+        if (ratio > RASPI5B_SPEED_RATIO_MAX) {
+            warn_report("raspi5b: the cores may run faster than that: they "
+                        "are only held to about a sixth of the host's speed");
+        }
     }
 
     CPU_FOREACH(cpu) {

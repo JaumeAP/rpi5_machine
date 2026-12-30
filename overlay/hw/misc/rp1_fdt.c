@@ -250,6 +250,12 @@ void rp1_fdt_populate(void *fdt, const char *pcie)
     const char *xosc_path = "/clock-50000000";
     uint32_t xosc = qemu_fdt_alloc_phandle(fdt);
     uint32_t clocks = qemu_fdt_alloc_phandle(fdt);
+    unsigned modelled = 0;
+
+    for (int i = 0; i < RP1_NUM_SPI; i++) {
+        modelled += rp1_spi_info[i].num_cs > 0;
+    }
+    assert(modelled == ARRAY_SIZE(spi));
 
     qemu_fdt_add_subnode(fdt, xosc_path);
     qemu_fdt_setprop_string(fdt, xosc_path, "compatible", "fixed-clock");

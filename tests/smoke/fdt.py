@@ -117,7 +117,10 @@ def enabled(tree):
 if __name__ == "__main__":
     if len(sys.argv) == 2:
         print("\n".join(dump(load(sys.argv[1]))))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--enabled":
+        print("\n".join(enabled(load(sys.argv[2]))))
     elif len(sys.argv) == 3:
         print("\n".join(diff(load(sys.argv[1]), load(sys.argv[2]))))
     else:
-        sys.exit("usage: fdt.py DTB | fdt.py OLD NEW")
+        sys.exit("usage: fdt.py DTB | fdt.py OLD NEW | "
+                 "fdt.py --enabled DTB")

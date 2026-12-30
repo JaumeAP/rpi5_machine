@@ -174,21 +174,27 @@ revert_recorded() {
     rm -f "$r"
 }
 
-# revert_carried <record>: revert_recorded for a record made on another
-# QEMU commit. A checkout carries a file's edits over when both commits
-# have the same content there, so the record may still be in the tree. It
-# is not when its files are pristine, and it must be left alone when the new
-# commit has the change itself: reverting would take upstream's code out.
-revert_carried() {
-    local r=$1 f dirty=
+# carried <record>: the tree still holds a record made on another QEMU
+# commit. A checkout carries a file's edits over when both commits have the
+# same content there. The record is gone when its files are pristine, or when
+# the new commit has the change itself.
+carried() {
+    local f dirty=
+    [ -f "$1" ] || return 1
     while IFS= read -r f; do
         qgit diff --quiet HEAD -- "$f" 2>/dev/null || dirty=1
-    done < <(patch_files "$r")
-    if [ -n "$dirty" ] &&
-       ! qgit apply --cached --reverse --check "$r" 2>/dev/null; then
-        revert_recorded "$r"
+    done < <(patch_files "$1")
+    [ -n "$dirty" ] && ! qgit apply --cached --reverse --check "$1" 2>/dev/null
+}
+
+# revert_carried <record>: revert_recorded for a record made on another QEMU
+# commit. One the tree does not hold is only forgotten: reverting what the
+# new commit has itself would take upstream's code out.
+revert_carried() {
+    if carried "$1"; then
+        revert_recorded "$1"
     else
-        rm -f "$r"
+        rm -f "$1"
     fi
 }
 
@@ -331,7 +337,7 @@ cmd_status() {
     check_tree
     local moved=
     if head_moved; then
-        moved=1             # the records say nothing of this commit's files
+        moved=1
         echo "qemu/ moved since the last 'apply', which will re-check every patch"
     fi
 
@@ -343,11 +349,8 @@ cmd_status() {
     local r
     while IFS= read -r p; do
         r="$APPLIED/$(basename "$p")"
-        if [ -n "$moved" ] && is_applied "$p"; then
-            info applied "$(basename "$p")"
-        elif [ -n "$moved" ] && { [ ! -f "$r" ] || cmp -s "$r" "$p"; }; then
-            info pending "$(basename "$p")"
-        elif [ -f "$r" ] && cmp -s "$r" "$p" && has_local_edits "$p"; then
+        [ -z "$moved" ] || carried "$r" || r=
+        if [ -f "$r" ] && cmp -s "$r" "$p" && has_local_edits "$p"; then
             info applied "$(basename "$p") (with local edits)"
         elif [ -f "$r" ] && cmp -s "$r" "$p"; then
             info applied "$(basename "$p")"
@@ -361,6 +364,7 @@ cmd_status() {
         patch_files "$p" >>"$managed"
     done < <(patch_list)
     while IFS= read -r r; do
+        [ -z "$moved" ] || carried "$r" || continue
         [ -f "$PATCHES/$(basename "$r")" ] ||
             info removed "$(basename "$r") (still applied)"
     done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort)
