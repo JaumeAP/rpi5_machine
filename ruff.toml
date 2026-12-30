@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# ruff's configuration for the repository's Python ('make lint', and CI's
-# Lint step)
+# ruff's configuration for the repository's Python: the PYTHON_SCRIPTS of the
+# Makefile ('make lint', and CI's Lint step)
 line-length = 79
 
 [lint]

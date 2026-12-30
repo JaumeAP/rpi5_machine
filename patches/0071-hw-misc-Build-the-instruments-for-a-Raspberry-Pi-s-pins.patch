@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:17:05 +0100
+Subject: [PATCH] hw/misc: Build the instruments for a Raspberry Pi's pins
+
+instruments.c is what instruments have in common, and pin_tools.c is a
+pulse source, a recorder of pin changes and a wire, for the pins of the
+RP1 and of the BCM54210PE.
+---
+ hw/arm/Kconfig          |  1 +
+ hw/misc/Kconfig         | 10 ++++++++++
+ hw/misc/meson.build     |  2 ++
+ tests/qtest/meson.build |  2 +-
+ 4 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index 13f16d5b..f25e4ba0 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -381,6 +381,7 @@ config RASPI5
+     select BCM54210PE
+     select DDC
+     select LED
++    select PIN_TOOLS
+     select RP1
+ 
+ config BCM2712
+diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
+index 2f5b4b59..7fce12d5 100644
+--- a/hw/misc/Kconfig
++++ b/hw/misc/Kconfig
+@@ -357,5 +357,15 @@ config RP1
+     select DW_AXI_DMAC
+     select PL011
+     select SDHCI
++    select TIMED_IRQ
+     select UNIMP
+     select USB_DWC3
++
++config INSTRUMENTS
++    bool
++
++config PIN_TOOLS
++    bool
++    depends on RP1 && BCM54210PE
++    select INSTRUMENTS
++    select TIMED_IRQ
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index 8fd80c48..a980d1d7 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -103,6 +103,8 @@ system_ss.add(when: 'CONFIG_BCM2838_RNG200', if_true: files('bcm2838_rng200.c'))
+ system_ss.add(when: 'CONFIG_BCM2838_THERMAL', if_true: files('bcm2838_thermal.c'))
+ system_ss.add(when: 'CONFIG_BRCMSTB_RESET', if_true: files('brcmstb_reset.c'))
+ system_ss.add(when: 'CONFIG_RP1', if_true: files('rp1.c', 'rp1_adc.c', 'rp1_clocks.c', 'rp1_fdt.c', 'rp1_pwm.c'))
++system_ss.add(when: 'CONFIG_INSTRUMENTS', if_true: files('instruments.c'))
++system_ss.add(when: 'CONFIG_PIN_TOOLS', if_true: files('pin_tools.c'))
+ system_ss.add(when: 'CONFIG_SLAVIO', if_true: files('slavio_misc.c'))
+ system_ss.add(when: 'CONFIG_ZYNQ', if_true: files('zynq_slcr.c'))
+ system_ss.add(when: 'CONFIG_XLNX_ZYNQ_DDRC', if_true: files('xlnx-zynq-ddrc.c'))
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 514d3d5c..26ca5f32 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -291,7 +291,7 @@ qtests_aarch64 = \
+   (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
+   (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
+     ['bcm2711-emmc2-test', 'bcm2838-genet-test'] : []) + \
+-  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test', 'rp1-dma-test'] : []) +  \
++  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-ptp-test', 'rp1-dma-test', 'pin-tools-test'] : []) +  \
+   (config_all_accel.has_key('CONFIG_TCG') and                                            \
+    config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_ASPEED_SOC') ? qtests_aspeed64 : []) + \

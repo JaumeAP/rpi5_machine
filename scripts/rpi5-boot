@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Boot a Raspberry Pi OS SD card image on QEMU's raspi5b machine.
+"""Boot a Raspberry Pi OS SD card image on QEMU's raspi5b machine, or
+with --board cm5 on its raspi-cm5 machine.
 
     scripts/rpi5-boot [OPTION...] IMAGE [-- QEMU-OPTION...]
 
@@ -51,15 +52,30 @@ import struct
 import subprocess
 import sys
 import tempfile
+import typing
 
 PROG = "rpi5-boot"
 
-# What the firmware of a Raspberry Pi 5 Model B picks by default
-DEFAULT_DTB = "bcm2712-rpi-5-b.dtb"
+
+class Board(typing.NamedTuple):
+    """A board: QEMU's machine, the device tree its firmware picks by
+    default, its type and the model filters of config.txt it matches"""
+    machine: str
+    dtb: str
+    board_type: int
+    models: frozenset
+
+
+BOARDS = {
+    "pi5": Board("raspi5b", "bcm2712-rpi-5-b.dtb", 0x17, frozenset({"pi5"})),
+    # A Compute Module 5 Lite on its IO Board, which also sees [pi5]
+    "cm5": Board("raspi-cm5", "bcm2712-rpi-cm5l-cm5io.dtb", 0x1a,
+                 frozenset({"pi5", "cm5"})),
+}
+# What the firmware picks by default, on any of them
 DEFAULT_KERNELS = ("kernel_2712.img", "kernel8.img")
 PLATFORM = "bcm2712"
-BOARD_TYPE = 0x17
-# The overlay it applies first to DEFAULT_DTB, a C1 stepping's, on a D0
+# The overlay it applies first to that tree, a C1 stepping's, on a D0
 D0_OVERLAY = "bcm2712d0"
 # The raspi5b machine's serial number unless "serial=" sets another
 MACHINE_SERIAL = 0x0123456789abcdef
@@ -552,11 +568,10 @@ def c_strtoul(text, pos=0):
 
 # Longer lines are cut short, as the firmware reads them
 CONFIG_LINE_MAX = 98
-# The model filters a Raspberry Pi 5 Model B's firmware matches
+# The model filters the firmware knows
 MODEL_FILTERS = {"pi1", "pi2", "pi3", "pi3+", "pi4", "pi5", "pi400",
                  "pi500", "cm0", "cm1", "cm3", "cm3+", "cm4", "cm4s", "cm5",
                  "pi0", "pi0w", "pi02"}
-OUR_MODELS = {"pi5"}
 EXPRESSION = re.compile(r"([a-z0-9_]+)(?:([=<>])(\w+)|&(\w+)(?:=(\w+))?)")
 
 
@@ -599,12 +614,13 @@ class Reset:
 class BootVars:
     """What config.txt's filters test: the boot this is, from the
     partition it boots, the partition the OS asked for, and the tryboot
-    flag and boot count the reset left"""
+    flag and boot count the reset left, on @board"""
 
     def __init__(self, boot_partition, partition=0, reset=None,
-                 serial=MACHINE_SERIAL):
+                 serial=MACHINE_SERIAL, board=BOARDS["pi5"]):
         reset = reset or Reset()
         self.serial = serial
+        self.board = board
         self.tryboot = reset.tryboot
         self.values = {"boot_partition": boot_partition,
                        "partition": partition, "boot_arg1": 0,
@@ -622,10 +638,11 @@ class BootVars:
         """(kind, matched) for the conditional filter [@text]; a filter
         replaces the one of the same kind before it"""
         if text in MODEL_FILTERS:
-            return "model", text in OUR_MODELS
+            return "model", text in self.board.models
         if text.startswith("board-type="):
             try:
-                return "model", self.number(text[11:]) == BOARD_TYPE
+                return "model", \
+                    self.number(text[11:]) == self.board.board_type
             except ValueError:
                 return "model", False
         if text == "tryboot":
@@ -839,9 +856,9 @@ def os_file(prefix, name):
     return name if name.startswith("/") else prefix + name
 
 
-def choose_files(boot, verbose):
+def choose_files(boot, verbose, default_dtb=BOARDS["pi5"].dtb):
     """The kernel, device tree, initramfs and command line file config.txt
-    names, with os_prefix where it is viable"""
+    names, with os_prefix where it is viable; @default_dtb is the board's"""
     fs, config = boot.fs, boot.config
     kernel = config.get("kernel")
     dtb = config.get("device_tree")
@@ -854,7 +871,7 @@ def choose_files(boot, verbose):
         return None
 
     def dtb_at(prefix):
-        name = os_file(prefix, dtb or DEFAULT_DTB)
+        name = os_file(prefix, dtb or default_dtb)
         return name if fs.exists(name) else None
 
     prefix = config.get("os_prefix", "")
@@ -873,7 +890,7 @@ def choose_files(boot, verbose):
         boot.dtb = dtb_at(prefix)
         if boot.dtb is None and config.number("os_check", 1):
             raise BootError(f"no device tree: the boot partition has no "
-                            f"{os_file(prefix, dtb or DEFAULT_DTB)} "
+                            f"{os_file(prefix, dtb or default_dtb)} "
                             "(os_check=0 boots without one)")
 
     overlay_prefix = config.get("overlay_prefix", "overlays/")
@@ -1194,13 +1211,15 @@ def prepare(image, args, reset):
         log(f"partition {part.number} has no {name} for the tryboot: the "
             "firmware's defaults apply")
         name = None
-    config = Config(fs, name, BootVars(part.number, requested or 0, reset,
-                                       machine_serial(args.qemu_args)),
+    board = BOARDS[args.board]
+    config = Config(fs, name,
+                    BootVars(part.number, requested or 0, reset,
+                             machine_serial(args.qemu_args), board),
                     args.verbose)
     verbose = args.verbose or bool(config.number("uart_2ndstage", 0)) or \
         bool(config.number("dtdebug", 0))
     boot = Boot(fs, config, part.number)
-    choose_files(boot, verbose)
+    choose_files(boot, verbose, board.dtb)
     if boot.dtb:
         compose_tree(boot, verbose, args.dtmerge, args.stepping)
     kernel_cmdline(boot, args.root, args.append)
@@ -1269,7 +1288,7 @@ def qemu_command(args, image, boot, files, reset):
     """QEMU's command line for @boot, the one @reset starts, from @files:
     the machine reports the partition the files come from, and starts
     with what the reset left"""
-    machine = ["raspi5b"]
+    machine = [BOARDS[args.board].machine]
     if args.stepping != "c1":
         machine.append(f"soc-stepping={args.stepping}")
     if boot.armstub:
@@ -1448,6 +1467,10 @@ def parse_args(argv):
                         "root=DEVICE, such as /dev/mmcblk0p2")
     parser.add_argument("--append", metavar="ARGS", default="",
                         help="add ARGS to the kernel's command line")
+    parser.add_argument("--board", choices=tuple(BOARDS), default="pi5",
+                        help="the board: pi5, a Raspberry Pi 5 Model B, or "
+                        "cm5, a Compute Module 5 Lite on its IO Board, whose "
+                        "Ethernet PHY has a PTP clock (default: %(default)s)")
     parser.add_argument("--stepping", choices=("c1", "d0"), default="c1",
                         help="the BCM2712's stepping: c1, of the first "
                         "boards, or d0, of later ones, for which the "

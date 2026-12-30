@@ -1,0 +1,1450 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+"""Run programs on a simulated Raspberry Pi, from a shell or a CI job.
+
+    rpi5-lab prepare DIR IMAGE        make a Pi in DIR from an OS image
+    rpi5-lab start DIR [OPTION...]    switch it on, and wait until it answers
+    rpi5-lab push DIR FILE... REMOTE  copy files in
+    rpi5-lab run DIR COMMAND...       run a command: its output, its exit code
+    rpi5-lab pull DIR REMOTE LOCAL    copy files out
+    rpi5-lab set DIR ID.PROPERTY VALUE  change an instrument; get reads one
+    rpi5-lab link DIR up|down         the Ethernet cable
+    rpi5-lab speed DIR int|fp|off     how fast it is (--mode fast, on a Mac)
+    rpi5-lab stop DIR                 shut it down; kill cuts the power
+    rpi5-lab test DIR SCENARIO        all of it, as a scenario file says
+
+A Pi is a folder: its SD card, the key to log in with, and what a run leaves.
+"prepare" sets up the user "pi", who logs in with that key and may use sudo,
+by cloud-init, which Raspberry Pi OS has since 2025-11: IMAGE is one of those,
+decompressed, and stays as it is. "clone" copies a Pi that is off, for tests
+that must each start from the same one.
+
+There are two modes, of one machine and one card:
+
+  exact  QEMU counts the guest's instructions, and its time follows from them:
+         clocks, pins and time stamps mean what they say to the nanosecond,
+         however busy the host is. It is slower than a Pi, several times when
+         the guest works.
+  fast   the host's processor runs the guest (Hypervisor.framework or KVM, on
+         a host with an Arm processor): for load tests. The guest's time is
+         the host's, with its delays: do not trust clocks or pins.
+
+scripts/rpi5-boot boots the card; docs/CM5.md describes the board, the
+instruments and the scenario files.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import platform
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+import traceback
+from dataclasses import dataclass, field, fields, replace
+from pathlib import Path
+
+PROG = "rpi5-lab"
+TOP = Path(__file__).resolve().parent.parent
+BOOT = TOP / "scripts" / "rpi5-boot"
+SPEED = TOP / "speed" / "pi5-speed"
+USER = "pi"
+# The files a machine that is on has in its folder. The processes of one hold
+# a lock on LOCK, which goes with them however they end: the numbers in the
+# others are theirs only as long as it is held.
+LOCK = "machine.lock"
+RUNNING = "machine.json"
+QMP = "qmp.sock"
+PIDFILE = "qemu.pid"
+# The instruments that need a netdev or a file, which a scenario may leave out
+NET_DEVICES = ("ptp-master", "net-impair", "ptp-recorder", "wire-time")
+RECORDERS = {"pin-recorder": "pins", "ptp-recorder": "ptp"}
+CABLE = "cable"
+# Exit codes that are not of the command that was run
+POWER_CUT, NO_END, FAILED, INTERRUPTED = 123, 124, 125, 130
+SSH_FAILED = 255
+# A command at a limited speed had that speed if no more than this part of the
+# periods was too slow, or stalled, meanwhile, and both in its worst second
+MOST_PERCENT = {"too_slow_percent": 1.0, "stalled_percent": 1.0,
+                "worst_second_percent": 2.0}
+# What pi5-speed takes
+SHARES, PERIODS, PROFILES = (0.05, 1), (100, 100000), ("int", "fp")
+
+USER_DATA = """#cloud-config
+hostname: raspberrypi
+manage_etc_hosts: true
+ssh_pwauth: false
+users:
+  - name: {user}
+    groups: adm,dialout,sudo,audio,video,plugdev,users,netdev,gpio,i2c,spi
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - {key}
+write_files:
+  - path: /etc/NetworkManager/system-connections/shell.nmconnection
+    permissions: "0600"
+    content: |
+      [connection]
+      id=shell
+      type=ethernet
+      interface-name=usb0
+      autoconnect-priority=100
+      [ipv4]
+      method=manual
+      address1=10.0.3.15/24,10.0.3.2
+      dns=10.0.3.3;
+      route-metric=900
+      [ipv6]
+      method=disabled
+# The clock is a test's: nothing from outside may step it
+runcmd:
+  - [systemctl, disable, --now, systemd-timesyncd]
+  - [nmcli, connection, reload]
+  - [nmcli, connection, up, shell]
+  - [systemctl, enable, --now, ssh]
+"""
+
+# What a test always keeps: what the kernel and the services said, and the
+# frames and packets that were dropped on the way
+COLLECT = {
+    "dmesg.txt": "sudo dmesg",
+    "journal.txt": "sudo journalctl -b --no-pager",
+    "counters.txt": "ip -s -s link; sudo ethtool -S eth0; sudo nstat -az; "
+                    "cat /proc/net/softnet_stat /proc/net/udp",
+}
+
+
+class LabError(Exception):
+    """What keeps a command from doing what it was asked"""
+
+
+class NoEnd(LabError):
+    """A command in the guest took longer than it may"""
+
+
+def log(message):
+    print(f"{PROG}: {message}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# The machine
+
+class Pi:
+    """The Raspberry Pi in the folder @path"""
+
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+        self.card = self.path / "card.img"
+        self.key = self.path / "key"
+
+    def need(self):
+        if not self.card.exists():
+            raise LabError(f"{self.path} has no Pi: rpi5-lab prepare makes "
+                           "one")
+        return self
+
+    @property
+    def on(self):
+        """Whether the processes of a machine hold the lock"""
+        try:
+            lock = os.open(self.path / LOCK, os.O_RDONLY)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(lock)
+        return False
+
+    def take_lock(self):
+        """The lock, held by whoever has this file open"""
+        lock = os.open(self.path / LOCK, os.O_RDONLY | os.O_CREAT, 0o644)
+        for _ in range(20):         # "on" of another process holds it, too
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return lock
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.close(lock)
+        raise LabError(f"the Pi in {self.path} is on")
+
+    @property
+    def state(self):
+        """What "start" was asked for, or None when the machine is off"""
+        if not self.on:
+            return None
+        try:
+            return json.loads((self.path / RUNNING).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def write_state(self, state):
+        partial = self.path / f"{RUNNING}.new"
+        partial.write_text(json.dumps(state, indent=2) + "\n")
+        partial.replace(self.path / RUNNING)
+
+    def need_on(self):
+        state = self.need().state
+        if state is None:
+            raise LabError(f"the Pi in {self.path} is off")
+        return state
+
+    def need_off(self):
+        if self.need().on:
+            raise LabError(f"the Pi in {self.path} is on")
+
+    # -- its shell
+
+    def ssh_options(self):
+        return ["-F", "/dev/null", "-i", str(self.key),
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
+                "-o", "ServerAliveCountMax=10", "-o", "LogLevel=ERROR",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", f"UserKnownHostsFile={self.path / 'known_hosts'}"]
+
+    def ssh(self, command, group=None, **options):
+        """A process that is @command in the guest; end() ends the one of a
+        @group there, which it does not when only ssh ends"""
+        port = self.need_on()["port"]
+        if group:
+            command = in_group(command, group)
+        return subprocess.Popen(
+            ["ssh", *self.ssh_options(), "-p", str(port),
+             f"{USER}@127.0.0.1", command], **options)
+
+    def shell(self, command, timeout=None, group=None, **options):
+        """The exit code of @command, and what it printed if asked for"""
+        with self.ssh(command, group, **options) as proc:
+            try:
+                out, _ = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if group:
+                    self.end(group)
+                proc.kill()
+                proc.communicate()
+                raise NoEnd(f"no end in {timeout} s: {command}") from None
+        return proc.returncode, out
+
+    def end(self, group):
+        """End the command of @group in the guest, and what it started"""
+        try:
+            self.shell(end_group(group), 60, stdin=subprocess.DEVNULL)
+        except LabError as err:
+            log(f"the command may go on in the guest: {err}")
+
+    def copy(self, sources, dest):
+        port = self.need_on()["port"]
+        proc = subprocess.run(["scp", *self.ssh_options(), "-P", str(port),
+                               "-q", "-r", "-p", *sources, dest], check=False)
+        if proc.returncode:
+            raise LabError(f"cannot copy {' '.join(sources)}")
+
+    # -- its monitor
+
+    def qmp(self, command, **arguments):
+        """The answer to one command of QEMU's monitor. The socket's name
+        is relative, as a socket's path may have only 100 characters."""
+        self.need_on()
+        old = os.getcwd()
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(30)
+            os.chdir(self.path)
+            try:
+                sock.connect(QMP)
+            except OSError as err:
+                raise LabError(f"QEMU does not answer: {err}") from None
+            finally:
+                os.chdir(old)
+            with sock.makefile("rw") as stream:
+                stream.readline()
+                for name, args in (("qmp_capabilities", {}),
+                                   (command, arguments)):
+                    stream.write(json.dumps({"execute": name,
+                                             "arguments": args}) + "\n")
+                    stream.flush()
+                    answer = {}
+                    while not {"return", "error"} & answer.keys():
+                        line = stream.readline()
+                        if not line:
+                            raise LabError("QEMU ended")
+                        answer = json.loads(line)
+        if "error" in answer:
+            raise LabError(answer["error"]["desc"])
+        return answer["return"]
+
+    @staticmethod
+    def property_path(name):
+        """"ID.PROPERTY" is of a device with that id; an ID that starts
+        with "/" is a path in QEMU's object tree, such as /machine/phy"""
+        ident, dot, prop = name.rpartition(".")
+        if not dot or not ident:
+            raise LabError(f"{name}: an instrument's property is written "
+                           "ID.PROPERTY")
+        if not ident.startswith("/"):
+            ident = f"/machine/peripheral/{ident}"
+        return ident, prop
+
+    def get(self, name):
+        path, prop = self.property_path(name)
+        return self.qmp("qom-get", path=path, property=prop)
+
+    def set(self, name, value):
+        path, prop = self.property_path(name)
+        self.qmp("qom-set", path=path, property=prop, value=value)
+
+    def link(self, up):
+        self.qmp("set_link", name=CABLE, up=up)
+
+    def need_answer(self):
+        """After a command that ended with ssh's own exit code, 255: may be
+        the command's too, but not if the machine or its shell is gone"""
+        self.need_on()
+        if self.shell("true", 60, stdin=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL)[0]:
+            raise LabError("the machine's shell does not answer any more")
+
+    def guest_time(self):
+        """The machine's time in seconds since it was switched on, or None
+        if it has nothing that tells"""
+        try:
+            return int(self.get("/machine/phy.clock-time").split()[0]) / 1e9
+        except LabError:
+            return None
+
+
+def in_group(command, group):
+    """@command for the guest's shell, as something end_group() can end. The
+    shell that sshd starts leads a session."""
+    return f"echo $$ >/tmp/{group}; exec bash -c {shlex.quote(command)}"
+
+
+def end_group(group):
+    """The command that asks the session of @group to end, and makes it"""
+    return f'sid=$(cat /tmp/{group}) || exit; ' \
+        'sudo pkill -TERM -s "$sid"; for _ in 1 2 3 4 5; do ' \
+        'pgrep -s "$sid" >/dev/null || exit 0; sleep 1; done; ' \
+        'sudo pkill -KILL -s "$sid"'
+
+
+def copy_image(source, dest):
+    """A copy that shares its blocks with the source where the file system
+    can do that"""
+    # Not the cp of PATH, which may be GNU's on a Mac, too
+    command = ["/bin/cp", "-c"] if sys.platform == "darwin" else \
+        ["cp", "--reflink=auto"]
+    if subprocess.run([*command, source, dest], check=False,
+                      stderr=subprocess.DEVNULL).returncode:
+        shutil.copyfile(source, dest)
+
+
+def parse_value(text):
+    """A property's value as JSON has it: a number, true, false or a string"""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+# ---------------------------------------------------------------------------
+# prepare
+
+def boot_module():
+    """rpi5-boot, which knows how to read a card"""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    old, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader = SourceFileLoader("rpi5_boot", str(BOOT))
+        module = module_from_spec(spec_from_loader("rpi5_boot", loader))
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = old
+    return module
+
+
+def prepare(pi, image, size):
+    if pi.card.exists():
+        raise LabError(f"{pi.path} already has a Pi; remove it first")
+    pi.path.mkdir(parents=True, exist_ok=True)
+    boot = boot_module()
+    partial = pi.path / "card.new"
+    try:
+        if os.stat(image).st_size > size << 30:
+            raise LabError(f"{image} does not fit in a card of {size} GiB")
+        copy_image(image, partial)
+        os.truncate(partial, size << 30)
+        part = boot.fat_partitions(str(partial))[0]
+        if not boot.BootFs(str(partial), part).exists("user-data"):
+            raise LabError(f"{image} has no user-data for cloud-init in its "
+                           "boot partition: Raspberry Pi OS has it since "
+                           "2025-11")
+        if not pi.key.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                            "-C", PROG, "-f", str(pi.key)], check=True)
+        public = Path(f"{pi.key}.pub").read_text().strip()
+        subprocess.run(["mcopy", "-o", "-i", f"{partial}@@{part.start}", "-",
+                        "::/user-data"], check=True,
+                       input=USER_DATA.format(user=USER, key=public).encode(),
+                       env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
+        partial.rename(pi.card)
+    except (boot.BootError, IndexError) as err:
+        raise LabError(f"cannot read {image}: {err}") from None
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def clone(pi, new):
+    pi.need_off()
+    if new.card.exists():
+        raise LabError(f"{new.path} already has a Pi; remove it first")
+    new.path.mkdir(parents=True, exist_ok=True)
+    partial = new.path / "card.new"
+    try:
+        copy_image(pi.card, partial)
+        partial.rename(new.card)
+    finally:
+        partial.unlink(missing_ok=True)
+    for name in ("key", "key.pub", "known_hosts"):
+        if (pi.path / name).exists():
+            shutil.copy2(pi.path / name, new.path / name)
+    if (pi.path / "speed" / "shares.json").exists():
+        (new.path / "speed").mkdir(exist_ok=True)
+        shutil.copy2(pi.path / "speed" / "shares.json", new.path / "speed")
+
+
+# ---------------------------------------------------------------------------
+# start and stop
+
+def option(default, **argument):
+    """A field of MachineOptions; @argument is of argparse's add_argument"""
+    if callable(default):
+        return field(default_factory=default, metadata=argument)
+    return field(default=default, metadata=argument)
+
+
+SPEED_HELP = "for integer code of one thread, floating point and several " \
+    "threads, a share of the processor such as 0.4, or no limit"
+PERIOD_HELP = "between two holds of the processors; 100 for packets of " \
+    "125 us (default: 500)"
+
+
+@dataclass
+class MachineOptions:
+    """What a machine is switched on with: the options of "start", and the
+    [machine] and [network] of a scenario, by the same names"""
+
+    mode: str = option("exact", choices=("exact", "fast"))
+    board: str = option("cm5", choices=("cm5", "pi5"))
+    memory: str = option("4G", help="(default: 4G)")
+    shift: int = option(0, help="exact mode: an instruction takes 2^SHIFT ns "
+                        "(default: 0)")
+    speed: str = option("off", metavar="int|fp|SHARE|off",
+                        help=SPEED_HELP + " (default: off)")
+    period: int = option(None, metavar="US", help=PERIOD_HELP)
+    network: str = option(
+        "none", metavar="NETDEV", help="what the cable of eth0 goes to: none "
+        "but the instruments, host (the host's network, by address "
+        "translation) or one of QEMU's netdevs, as in its manual but without "
+        "an id (default: none)")
+    mac: str = option(None, metavar="ADDRESS", help="the one of eth0; two Pis "
+                      "on one network need two (default: 52:54:00:12:34:56)")
+    device: list = option(list, action="append", metavar="TYPE,...",
+                          help="an instrument, as QEMU's -device; again for "
+                          "more. The cable is netdev=cable")
+    append: str = option("", help="more of the kernel's command line")
+    qemu: str = option(None, metavar="PATH")
+    boot_timeout: int = option(1800, metavar="SECONDS")
+    qemu_args: list = option(list)      # of "start", what comes after "--"
+
+    @classmethod
+    def add_to(cls, parser):
+        for item in fields(cls):
+            if item.name == "qemu_args":
+                continue
+            kind = {"type": int} if item.type is int else {}
+            parser.add_argument(f"--{item.name.replace('_', '-')}",
+                                default=None, **kind, **item.metadata)
+
+    @classmethod
+    def of(cls, args):
+        """From the arguments that a parser with add_to() found"""
+        found = {item.name: getattr(args, item.name, None)
+                 for item in fields(cls)}
+        return cls(**{name: value for name, value in found.items()
+                      if value is not None})
+
+    @classmethod
+    def read(cls, table):
+        """From a table of a scenario, checked"""
+        found = {}
+        for item in fields(cls):
+            if item.name not in table:
+                continue
+            value = table[item.name]
+            if item.type is str and type(value) in (int, float):
+                value = str(value)              # speed = 0.4
+            if type(value) is not item.type:
+                raise LabError(f"{item.name} = {value!r} is no "
+                               f"{TYPE_NAMES[item.type]}")
+            choices = item.metadata.get("choices")
+            if choices and value not in choices:
+                raise LabError(f"{item.name} is {' or '.join(choices)}, not "
+                               f"{value}")
+            found[item.name] = value
+        if "speed" in found:
+            check_speed(found["speed"])
+        if not PERIODS[0] <= found.get("period", PERIODS[0]) <= PERIODS[1]:
+            raise LabError("period is from {} to {}".format(*PERIODS))
+        return cls(**found)
+
+
+TYPE_NAMES = {str: "text", int: "whole number", list: "list", dict: "table",
+              bool: "true or false", (int, float): "number"}
+
+
+def check_speed(wanted):
+    try:
+        good = wanted in (*PROFILES, "off") or \
+            SHARES[0] <= float(wanted) <= SHARES[1]
+    except ValueError:
+        good = False
+    if not good:
+        raise LabError(f"{wanted} is no speed: int, fp, off or a share of the "
+                       "processor from {} to {}".format(*SHARES))
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def accelerator():
+    """The one of this host, for --mode fast"""
+    if platform.machine() in ("arm64", "aarch64"):
+        if sys.platform == "darwin":
+            return "hvf"
+        if os.access("/dev/kvm", os.R_OK | os.W_OK):
+            return "kvm"
+    raise LabError("--mode fast needs a host with an Arm processor and "
+                   "Hypervisor.framework (macOS) or KVM (Linux, with access "
+                   "to /dev/kvm); --mode exact runs anywhere")
+
+
+def cable_netdev(text):
+    """The netdev on the other end of the cable of eth0"""
+    if text == "none":
+        return f"hubport,hubid=1,id={CABLE}"
+    if text == "host":
+        return f"user,id={CABLE}"
+    kind, _, rest = text.partition(",")
+    return f"{kind},id={CABLE}{',' + rest if rest else ''}"
+
+
+def speed_wrapper(pi, qemu):
+    """A program that is QEMU with the speed limit's library in it"""
+    (pi.path / "speed").mkdir(exist_ok=True)
+    wrapper = pi.path / "speed" / "qemu"
+    wrapper.write_text("#!/bin/sh\nexec " + shlex.join(
+        [sys.executable, str(SPEED), "--state", str(pi.path / "speed"),
+         "start", "--", qemu]) + ' "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+def set_speed(pi, wanted, period=None, state=None):
+    """Of the machine that is on, or of the one about to be, with @state"""
+    starting, state = state is not None, state or pi.need_on()
+    if state["mode"] != "fast" or state["accel"] != "hvf":
+        raise LabError("the speed limit needs --mode fast on a Mac")
+    command = [sys.executable, str(SPEED), "--state", str(pi.path / "speed"),
+               "limit", str(wanted)]
+    if period:
+        command += ["--period", str(period)]
+    if subprocess.run(command, check=False).returncode:
+        raise LabError(f"cannot set the speed {wanted}")
+    state["speed"] = str(wanted)
+    if not starting:
+        pi.write_state(state)
+
+
+def measure_speed(pi):
+    """Begin to measure whether the speed is held. What the limit's library
+    says of the time since the last measurement began, or since the limit was
+    set: a number by name, none if it does not say"""
+    proc = subprocess.run([sys.executable, str(SPEED), "--state",
+                           str(pi.path / "speed"), "measure"], check=False,
+                          stdout=subprocess.PIPE, text=True)
+    return {name: float(value) for name, _, value in
+            (line.partition("=") for line in proc.stdout.splitlines())}
+
+
+def qemu_arguments(options, port, accel):
+    cmd = ["-m", options.memory, "-qmp", f"unix:{QMP},server=on,wait=off",
+           "-pidfile", PIDFILE,
+           "-netdev", cable_netdev(options.network),
+           "-net", f"nic,netdev={CABLE}" +
+           (f",macaddr={options.mac}" if options.mac else ""),
+           # A second network interface, of USB, for the shell: not on the
+           # same addresses as the network of the host on the cable
+           "-netdev", "user,id=shell,net=10.0.3.0/24,"
+           f"hostfwd=tcp:127.0.0.1:{port}-:22",
+           "-device", "usb-net,netdev=shell"]
+    if options.mode == "exact":
+        # Idle time is exact, and about as long as the host's
+        cmd += ["-icount", f"shift={options.shift},sleep=on,lead=10000000",
+                "-rtc", "clock=vm"]
+    else:
+        cmd += ["-accel", accel]
+        if accel == "hvf":
+            # The limit is pi5-speed's, not the machine's own on top of it
+            cmd += ["-machine", "cpu-speed=host"]
+    for device in options.device:
+        cmd += ["-device", device]
+    return cmd + options.qemu_args
+
+
+def start(pi, options, wait=True):
+    pi.need_off()
+    accel = accelerator() if options.mode == "fast" else None
+    if options.speed != "off" and accel != "hvf":
+        raise LabError("--speed needs --mode fast on a Mac: "
+                       "Hypervisor.framework is what it limits")
+    qemu = options.qemu or os.environ.get("QEMU") or \
+        str(TOP / "build" / "qemu-system-aarch64")
+    if not shutil.which(qemu):
+        raise LabError(f"no {qemu}: run 'make build' in {TOP}, or name one "
+                       "with --qemu")
+    lock = pi.take_lock()
+    try:
+        port = free_port()
+        state = {"mode": options.mode, "accel": accel, "board": options.board,
+                 "port": port, "speed": options.speed}
+        if accel == "hvf":
+            qemu = speed_wrapper(pi, qemu)
+            set_speed(pi, options.speed, options.period, state)
+        append = options.append
+        if accel:
+            # An idle processor that is halted wakes up when the host gets to
+            # it, a millisecond late; one that goes round and round does not
+            append = f"nohlt {append}".strip()
+        command = [sys.executable, str(BOOT), "--board", options.board,
+                   "--qemu", qemu, f"--append={append}", str(pi.card), "--",
+                   *qemu_arguments(options, port, accel)]
+        for name in (PIDFILE, RUNNING):
+            (pi.path / name).unlink(missing_ok=True)
+        with open(pi.path / "console.log", "ab") as console:
+            console.write(f"\n--- {shlex.join(command)}\n".encode())
+            console.flush()
+            # The lock is an empty file: as good as /dev/null to read from,
+            # and rpi5-boot passes it on to QEMU
+            proc = subprocess.Popen(command, stdin=lock, stdout=console,
+                                    stderr=console, cwd=pi.path,
+                                    start_new_session=True)
+        pi.write_state(dict(state, pid=proc.pid))
+    finally:
+        os.close(lock)
+    if not wait:
+        return
+    try:
+        wait_ready(pi, options.boot_timeout)
+    except BaseException:
+        if pi.on:
+            kill(pi)
+        raise
+
+
+def wait_ready(pi, timeout):
+    """Until its shell answers"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not pi.on:
+            raise LabError(f"the Pi went off: see {pi.path / 'console.log'}")
+        with pi.ssh("true", stdin=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL) as ssh:
+            if ssh.wait() == 0:
+                return
+        time.sleep(1)
+    raise LabError(f"its shell did not answer in {timeout} s: see "
+                   f"{pi.path / 'console.log'}")
+
+
+def wait_off(pi, timeout):
+    end = time.monotonic() + timeout
+    while pi.on:
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.1)
+    (pi.path / RUNNING).unlink(missing_ok=True)
+    return True
+
+
+def stop(pi, timeout=300):
+    pi.need_on()
+    # The connection goes with the machine: its exit code says nothing
+    pi.shell("sudo systemctl poweroff", timeout, stdin=subprocess.DEVNULL,
+             stderr=subprocess.DEVNULL)
+    if not wait_off(pi, timeout):
+        raise LabError(f"it did not power off in {timeout} s; "
+                       "rpi5-lab kill cuts the power")
+
+
+def kill(pi):
+    """As if the power went: nothing in the guest gets to run. What it had
+    written to the card stays, though; a real card may lose some of it."""
+    pid = pi.need_on()["pid"]
+    try:
+        qemu = int((pi.path / PIDFILE).read_text())
+        os.kill(qemu, signal.SIGKILL)
+    except (OSError, ValueError):
+        os.kill(pid, signal.SIGTERM)
+    if not wait_off(pi, 30):
+        raise LabError(f"process {pid} does not end")
+
+
+# ---------------------------------------------------------------------------
+# Scenarios
+
+def device_id(number, device):
+    return device.get("id", f"{device.get('type')}-{number}")
+
+
+def name_files(devices):
+    """[[device]] tables with their ids, and their files' names. A recorder's
+    file is named after what it records, or after its id if it is not the only
+    one of its type."""
+    kinds = [device.get("type") for device in devices]
+    if None in kinds:
+        raise LabError("a [[device]] has no type")
+    named = []
+    for number, (kind, device) in enumerate(zip(kinds, devices)):
+        device = dict(device, id=device_id(number, device))
+        if kind in RECORDERS:
+            device["file"] = device.get("file") or "{}.txt".format(
+                RECORDERS[kind] if kinds.count(kind) == 1 else device["id"])
+        named.append(device)
+    files = [Path(device["file"]) for device in named if "file" in device]
+    for name in files:
+        if files.count(name) > 1:
+            raise LabError(f"two devices write {name}")
+    return named
+
+
+def device_options(devices, results, power_on=1):
+    """[[device]] tables as QEMU's -device takes them. A recorder's file has
+    the number of times the machine was switched on in its name."""
+    return [device_option(device, results, power_on)
+            for device in name_files(devices)]
+
+
+def device_option(device, results, power_on):
+    device = dict(device)
+    kind = device.pop("type")
+    if kind in NET_DEVICES:
+        device.setdefault("netdev", CABLE)
+    if kind in RECORDERS:
+        name = Path(device["file"])
+        if power_on > 1:
+            name = name.with_stem(f"{name.stem}-{power_on}")
+        device["file"] = str(results / name)
+    parts = [kind]
+    for key, value in device.items():
+        if isinstance(value, bool):
+            value = "on" if value else "off"
+        parts.append(f"{key}={str(value).replace(',', ',,')}")
+    return ",".join(parts)
+
+
+def load_command(load):
+    """stress-ng for a load = { cpu, memory, disk, seconds } event"""
+    seconds = load.get("seconds", 10)
+    cmd = ["stress-ng", "--quiet", "--timeout", f"{seconds}s"]
+    for key, value in load.items():
+        if key == "cpu":
+            cmd += ["--cpu", str(value)]
+        elif key == "memory":
+            cmd += ["--vm", "1", "--vm-bytes", str(value)]
+        elif key == "disk":
+            cmd += ["--hdd", str(value), "--hdd-bytes", "64M", "--temp-path",
+                    "/var/tmp"]
+        elif key != "seconds":
+            raise LabError(f"a load has no {key}: cpu, memory, disk and "
+                           "seconds")
+    return shlex.join(cmd)
+
+
+NUMBER = (int, float)
+# The options of "start" that a scenario has elsewhere, or not at all
+NOT_IN_MACHINE = ("network", "mac", "device", "qemu")
+# What a scenario may have, by section, and of which type; those of [machine]
+# are checked by MachineOptions
+SCENARIO = {
+    "machine": {item.name: object for item in fields(MachineOptions)
+                if item.name not in NOT_IN_MACHINE},
+    "network": {"eth0": str, "mac": str},
+    "push": None,
+    "device": None,
+    "run": {"command": str, "setup": list, "timeout": NUMBER,
+            "again_after_power_cut": bool},
+    "collect": {"files": list, "commands": dict},
+    "event": None,
+}
+
+
+def check(value, kind, name):
+    # A bool is an int to Python
+    if not isinstance(value, kind) or \
+       isinstance(value, bool) and kind is not bool:
+        raise LabError(f"{name} = {value!r} is no {TYPE_NAMES[kind]}")
+    return value
+
+
+@dataclass
+class Event:
+    """Something to do at a time: the method of Test, and its arguments"""
+
+    at: float
+    action: str
+    arguments: tuple
+    table: dict
+
+
+def read_event(table):
+    """An [[event]], checked: it has a time and one action"""
+    rest = dict(table)
+    if "at" not in rest:
+        raise LabError("an event has no at")
+    at = check(rest.pop("at"), NUMBER, "at")
+    action = rest.keys() & ACTIONS.keys()
+    unknown = rest.keys() - ACTIONS.keys() - {"value", "off"}
+    if unknown:
+        raise LabError(f"what is {', '.join(sorted(unknown))}?")
+    if len(action) != 1:
+        raise LabError(f"the event at {at} needs one of "
+                       f"{', '.join(ACTIONS)}")
+    action, = action
+    method, arguments = ACTIONS[action](rest.pop(action), rest)
+    if rest:
+        raise LabError(f"a {action} event has no {', '.join(sorted(rest))}")
+    return Event(at, method, arguments, table)
+
+
+def read_set(name, rest):
+    Pi.property_path(check(name, str, "set"))
+    if "value" not in rest:
+        raise LabError(f"the event that sets {name} has no value")
+    return "set", (name, rest.pop("value"))
+
+
+def read_link(state, _rest):
+    if state not in ("up", "down"):
+        raise LabError(f"a link is up or down, not {state}")
+    return "link", (state == "up",)
+
+
+def read_command(command, _rest):
+    return "background", (check(command, str, "command"),)
+
+
+def read_load(load, _rest):
+    return "background", (load_command(check(load, dict, "load")),)
+
+
+def read_speed(speed, _rest):
+    check_speed(speed)
+    return "limit", (speed,)
+
+
+def read_power(power, rest):
+    if power != "cut":
+        raise LabError('a power event is "cut"')
+    return "power_cut", (check(rest.pop("off", 1), NUMBER, "off"),)
+
+
+ACTIONS = {"set": read_set, "link": read_link, "command": read_command,
+           "load": read_load, "speed": read_speed, "power": read_power}
+
+
+@dataclass
+class Scenario:
+    base: Path                  # the folder it is in
+    table: dict                 # as it was written
+    machine: MachineOptions
+    events: list
+
+    @property
+    def run(self):
+        return self.table["run"]
+
+    @property
+    def devices(self):
+        return self.table.get("device", [])
+
+    @property
+    def speeds(self):
+        """The limits that it sets"""
+        return {self.machine.speed} - {"off"} | {
+            event.arguments[0] for event in self.events
+            if event.action == "limit"}
+
+
+def read_scenario(path, overrides=None):
+    """The scenario of the file @path, checked as far as it can be with no
+    machine. @overrides are in place of what its [machine] says."""
+    path = Path(path)
+    try:
+        table = tomllib.loads(path.read_text())
+        for section, content in table.items():
+            if section not in SCENARIO:
+                raise LabError(f"what is [{section}]?")
+            check_section(section, content)
+        if "command" not in table.get("run", {}):
+            raise LabError("[run] has no command")
+        network = table.get("network", {})
+        machine = MachineOptions.read({
+            **table.get("machine", {}), **(overrides or {}),
+            "network": network.get("eth0", "none"),
+            **({"mac": network["mac"]} if "mac" in network else {})})
+        events = sorted(map(read_event, table.get("event", [])),
+                        key=lambda event: event.at)
+        scenario = Scenario(path.resolve().parent, table, machine, events)
+        if machine.mode != "fast" and scenario.speeds:
+            raise LabError("a speed needs the fast mode")
+        name_files(scenario.devices)
+        for local in table.get("push", {}):
+            if not (scenario.base / local).exists():
+                raise LabError(f"no {local} to push")
+    except (OSError, tomllib.TOMLDecodeError, LabError) as err:
+        raise LabError(f"{path}: {err}") from None
+    return scenario
+
+
+def check_section(section, content):
+    known = SCENARIO[section]
+    if section in ("device", "event"):
+        if not isinstance(content, list):
+            raise LabError(f"it is [[{section}]], not [{section}]")
+        return
+    check(content, dict, section)
+    if known is None:
+        return
+    unknown = content.keys() - known
+    if unknown:
+        raise LabError(f"what is {', '.join(sorted(unknown))}?")
+    for key, value in content.items():
+        if known[key] is not object:
+            check(value, known[key], key)
+
+
+class Test:
+    """One run of @scenario on @pi, its outcome in @results"""
+
+    GROUP = f"{PROG}-command"       # of the command, in the guest
+
+    def __init__(self, pi, scenario, results):
+        self.pi = pi
+        self.scenario = scenario
+        self.results = results
+        self.power_on = 0
+        self.guest_began = None         # when the command did, by the guest's
+        self.began = None               # clock, and by the host's
+        self.ends = None                # when it is to end at the latest
+        self.command = None
+        self.measuring = False          # whether it has the speed
+        self.loads = []
+        # What goes to result.json
+        self.ended = None               # how the command did
+        self.events = []
+        self.errors = []                # what else went wrong
+        self.speed = None               # the limit now, and how all held
+        self.speed_limits = []
+
+    def trouble(self, message):
+        """Something that spoils a result, but not all of it"""
+        log(message)
+        self.errors.append(str(message))
+
+    def arguments(self):
+        """What the machine is to be switched on with"""
+        return replace(self.scenario.machine, device=device_options(
+            self.scenario.devices, self.results, max(self.power_on, 1)))
+
+    # -- the machine, on and off
+
+    def switch_on(self):
+        self.power_on += 1
+        options = self.arguments()
+        start(self.pi, options)
+        self.speed = options.speed
+
+    def console(self):
+        """What QEMU, and the guest's serial port, said up to now"""
+        try:
+            return (self.pi.path / "console.log").read_bytes()
+        except FileNotFoundError:
+            return b""
+
+    def check_recordings(self, before):
+        """Of a machine that went off: what QEMU said since @before of a
+        recorder that could not write"""
+        for line in self.console()[len(before):].splitlines():
+            if b": the recording ends there" in line:
+                self.trouble(line.decode(errors="replace").strip())
+
+    def begin_speed(self):
+        """Only the time of the command counts"""
+        self.measuring = self.speed not in (None, "off")
+        if self.measuring:
+            measure_speed(self.pi)
+
+    def check_speed(self):
+        """At the end of the command, or of the limit it had"""
+        if not self.measuring:
+            return
+        self.measuring = False
+        status = measure_speed(self.pi)
+        held = all(status.get(name, 100) <= most
+                   for name, most in MOST_PERCENT.items())
+        self.speed_limits.append({"wanted": self.speed, "held": held,
+                                  **status})
+        if not status:
+            self.trouble(f"the speed was not limited to {self.speed}: its "
+                         "library says nothing")
+        elif not held:
+            self.trouble(
+                f"the host could not hold the speed {self.speed}: " +
+                ", ".join(f"{name} {status.get(name)} (at most {most})"
+                          for name, most in MOST_PERCENT.items()))
+
+    # -- the actions of the events
+
+    def set(self, name, value):
+        self.pi.set(name, value)
+
+    def link(self, up):
+        self.pi.link(up)
+
+    def background(self, command):
+        with open(self.results / "events.out", "ab") as out:
+            self.loads.append(self.pi.ssh(command, stdout=out, stderr=out,
+                                          stdin=subprocess.DEVNULL))
+
+    def limit(self, speed):
+        self.check_speed()
+        set_speed(self.pi, speed, self.scenario.machine.period)
+        self.speed = str(speed)
+        if self.command.poll() is None:
+            self.begin_speed()
+
+    def power_cut(self, off):
+        """The test's clock stands still until the machine is on again, and
+        goes by the host's from then on, as the guest's starts over"""
+        self.check_speed()
+        at, cut = self.now(), time.monotonic()
+        running = self.command.poll() is None
+        kill(self.pi)
+        self.command.wait()
+        if running:
+            self.ended = "power cut"
+        time.sleep(off)
+        self.switch_on()
+        self.guest_began = None
+        self.began = time.monotonic() - at
+        self.ends += time.monotonic() - cut
+        if self.scenario.run.get("again_after_power_cut"):
+            self.start_command()
+
+    # -- the test
+
+    def start_command(self):
+        self.begin_speed()
+        name = "command" if self.power_on == 1 else f"command-{self.power_on}"
+        with open(self.results / f"{name}.out", "wb") as out, \
+             open(self.results / f"{name}.err", "wb") as err:
+            self.command = self.pi.ssh(self.scenario.run["command"],
+                                       self.GROUP, stdout=out, stderr=err,
+                                       stdin=subprocess.DEVNULL)
+        self.ended = None
+
+    def now(self):
+        """Seconds since the command began: the guest's while it tells"""
+        if self.guest_began is not None:
+            guest = self.pi.guest_time()
+            if guest is not None:
+                return guest - self.guest_began
+        return time.monotonic() - self.began
+
+    def play(self):
+        """The command and the events, to the end of both; the test's exit
+        code"""
+        pending = list(self.scenario.events)
+        timeout = self.scenario.run.get("timeout", 600)
+        self.start_command()
+        self.guest_began = self.pi.guest_time()
+        self.began = time.monotonic()
+        self.ends = self.began + timeout
+        try:
+            while pending or self.command.poll() is None:
+                self.happen(pending)
+                if self.command.poll() is not None:
+                    self.check_speed()
+                    # What was to come after it does not, but for a power cut
+                    if not any(event.action == "power_cut"
+                               for event in pending):
+                        break
+                if time.monotonic() > self.ends:
+                    return self.no_end(timeout)
+                time.sleep(0.02)
+            self.check_speed()
+        finally:
+            for event in pending:
+                self.trouble(f"did not happen: {event.table}")
+        if self.ended == "power cut":
+            log("the power cut ended the command")
+            return POWER_CUT
+        return self.command_exit()
+
+    def happen(self, pending):
+        """The events that are due"""
+        now = self.now()
+        while pending and pending[0].at <= now:
+            event = pending.pop(0)
+            getattr(self, event.action)(*event.arguments)
+            self.events.append(dict(event.table, happened=round(now, 3)))
+            log(f"{now:.3f} s: {event.table}")
+            now = self.now()
+
+    def command_exit(self):
+        if self.command.returncode == SSH_FAILED:
+            self.pi.need_answer()
+        self.ended = "exit"
+        return self.command.returncode
+
+    def no_end(self, timeout):
+        log(f"no end in {timeout} s")
+        self.check_speed()
+        if self.command.poll() is not None:     # a power cut was to come
+            if self.ended != "power cut":
+                self.command_exit()
+            return NO_END
+        self.ended = "timeout"
+        self.pi.end(self.GROUP)
+        try:
+            self.command.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.command.kill()
+            self.command.wait()
+        return NO_END
+
+    def collect(self):
+        """What the guest has to say; what it does not have, a program that
+        failed may not have made"""
+        wanted = self.scenario.table.get("collect", {})
+        for name, command in {**COLLECT, **wanted.get("commands",
+                                                      {})}.items():
+            try:
+                with open(self.results / name, "wb") as out:
+                    self.pi.shell(command, 300, stdout=out,
+                                  stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL)
+            except (LabError, OSError) as err:
+                self.trouble(err)
+        for name in wanted.get("files", []):
+            try:
+                self.pi.copy([f"{USER}@127.0.0.1:{name}"], str(self.results))
+            except LabError as err:
+                self.trouble(err)
+
+    def prepare(self):
+        for local, remote in self.scenario.table.get("push", {}).items():
+            self.pi.copy([str(self.scenario.base / local)],
+                         f"{USER}@127.0.0.1:{remote}")
+        for command in self.scenario.run.get("setup", []):
+            code, _ = self.pi.shell(command, 1800, stdout=sys.stderr,
+                                    stdin=subprocess.DEVNULL)
+            if code:
+                raise LabError(f"exit code {code}: {command}")
+
+    def run(self):
+        """All of it. The exit code is the command's if there is one: only a
+        pass that was not at the speed asked for counts as a failure."""
+        code, console = FAILED, self.console()
+        try:
+            self.switch_on()
+            self.prepare()
+            code = self.play()
+            for proc in self.loads:
+                proc.terminate()
+                proc.wait()
+            self.collect()
+            try:
+                stop(self.pi)
+            except LabError as err:
+                self.trouble(err)
+            if code == 0 and not all(limit["held"]
+                                     for limit in self.speed_limits):
+                code = FAILED
+        except BaseException as err:
+            self.errors.append(str(err) or type(err).__name__)
+            raise
+        finally:
+            try:
+                if self.pi.state is not None:
+                    kill(self.pi)
+                self.check_recordings(console)
+            finally:
+                self.write_result()
+        return code
+
+    def write_result(self):
+        (self.results / "result.json").write_text(json.dumps({
+            "scenario": self.scenario.table,
+            "ended": self.ended,
+            "exit_code": self.command.returncode if self.ended == "exit"
+            else None,
+            "events": self.events,
+            "speed_limits": self.speed_limits,
+            "errors": self.errors,
+        }, indent=2, default=str) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# The command line
+
+class Parser(argparse.ArgumentParser):
+    """One that does not end the program with an exit code of its own"""
+
+    def error(self, message):
+        raise LabError(f"{message} (see {self.prog} --help)")
+
+
+COMMANDS = []
+
+
+def command(name, text, *arguments):
+    """Make a function the subcommand @name, which takes a Pi and the parsed
+    @arguments, each as add_argument() has them, and returns the exit code"""
+    def add(function):
+        COMMANDS.append((name, text, arguments, function))
+        return function
+    return add
+
+
+def argument(*names, **options):
+    return names, options
+
+
+def parser():
+    main_parser = Parser(
+        prog=PROG, description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = main_parser.add_subparsers(dest="command", required=True,
+                                          metavar="COMMAND")
+    for name, text, arguments, function in COMMANDS:
+        sub = commands.add_parser(name, help=text, description=text)
+        sub.set_defaults(func=function)
+        sub.add_argument("dir", type=Path, metavar="DIR")
+        for names, options in arguments:
+            sub.add_argument(*names, **options)
+        if name == "start":
+            MachineOptions.add_to(sub)
+    return main_parser
+
+
+@command("prepare", "make a Pi from a Raspberry Pi OS image",
+         argument("image", metavar="IMAGE"),
+         argument("--size", type=int, default=8, metavar="GIB",
+                  help="of the card, a power of two (default: 8)"))
+def do_prepare(pi, args):
+    prepare(pi, args.image, args.size)
+
+
+@command("clone", "copy a Pi that is off",
+         argument("new", type=Path, metavar="NEW"))
+def do_clone(pi, args):
+    clone(pi, Pi(args.new))
+
+
+@command("start", "switch it on; options after -- are QEMU's",
+         argument("--no-wait", action="store_true",
+                  help="do not wait for its shell"))
+def do_start(pi, args):
+    start(pi, MachineOptions.of(args), not args.no_wait)
+
+
+@command("push", "copy files in",
+         argument("files", nargs="+", metavar="FILE"),
+         argument("remote", metavar="REMOTE"))
+def do_push(pi, args):
+    pi.copy(args.files, f"{USER}@127.0.0.1:{args.remote}")
+
+
+@command("pull", "copy files out",
+         argument("files", nargs="+", metavar="REMOTE"),
+         argument("local", metavar="LOCAL"))
+def do_pull(pi, args):
+    pi.copy([f"{USER}@127.0.0.1:{file}" for file in args.files], args.local)
+
+
+@command("run", "run a command; all after DIR is the command's, its options "
+         "too",
+         argument("--timeout", type=float, metavar="SECONDS",
+                  help="before DIR"),
+         argument("words", nargs=argparse.REMAINDER, metavar="COMMAND",
+                  help="one word is a line for the shell"))
+def do_run(pi, args):
+    words = args.words
+    if words[:1] == ["--"]:
+        words = words[1:]
+    elif words and words[0].startswith("-"):
+        raise LabError(f"{words[0]}: the options of run go before DIR")
+    if not words:
+        raise LabError("run needs a command")
+    line = words[0] if len(words) == 1 else shlex.join(words)
+    try:
+        code, _ = pi.shell(line, args.timeout,
+                           f"{PROG}-{os.getpid()}" if args.timeout else None)
+    except NoEnd as err:
+        log(err)
+        return NO_END
+    if code == SSH_FAILED:
+        pi.need_answer()
+    return code
+
+
+@command("get", "read a property of an instrument",
+         argument("name", metavar="ID.PROPERTY"))
+def do_get(pi, args):
+    print(json.dumps(pi.get(args.name)))
+
+
+@command("set", "change a property of an instrument",
+         argument("name", metavar="ID.PROPERTY"), argument("value"))
+def do_set(pi, args):
+    pi.set(args.name, parse_value(args.value))
+
+
+@command("link", "plug or unplug the Ethernet cable",
+         argument("state", choices=("up", "down")))
+def do_link(pi, args):
+    pi.link(args.state == "up")
+
+
+@command("speed", "limit the speed",
+         argument("speed", metavar="int|fp|SHARE|off", help=SPEED_HELP),
+         argument("--period", type=int, metavar="US", help=PERIOD_HELP))
+def do_speed(pi, args):
+    set_speed(pi, args.speed, args.period)
+
+
+@command("calibrate", "find the speed limits of this Mac with the machine as "
+         "it is, in some 20 minutes",
+         argument("--runs", type=int, default=3))
+def do_calibrate(pi, args):
+    calibrate(pi, args.runs)
+
+
+@command("status", "whether it is on, and how")
+def do_status(pi, _args):
+    state = pi.need().state
+    print(json.dumps(state, indent=2) if state else "off")
+    return 0 if state else 1
+
+
+@command("stop", "shut it down")
+def do_stop(pi, _args):
+    stop(pi)
+
+
+@command("kill", "cut its power")
+def do_kill(pi, _args):
+    kill(pi)
+
+
+@command("test", "run a scenario",
+         argument("scenario", metavar="SCENARIO"),
+         argument("--results", type=Path, metavar="OUT",
+                  help="a new or empty folder (default: DIR/results-N)"),
+         argument("--mode", choices=("exact", "fast"),
+                  help="in place of the scenario's"))
+def do_test(pi, args):
+    pi.need_off()
+    overrides = {"mode": args.mode} if args.mode else {}
+    scenario = read_scenario(args.scenario, overrides)
+    if scenario.speeds & set(PROFILES) and \
+       not (pi.path / "speed" / "shares.json").exists():
+        raise LabError("the speeds int and fp need a rpi5-lab calibrate first")
+    results = new_results(pi, args.results)
+    log(f"results in {results}")
+    return Test(pi, scenario, results).run()
+
+
+def new_results(pi, path):
+    if path is None:
+        number = 1
+        while (pi.path / f"results-{number}").exists():
+            number += 1
+        path = pi.path / f"results-{number}"
+    path = path.resolve()
+    if path.exists() and any(path.iterdir()):
+        raise LabError(f"{path} is not empty")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def calibrate(pi, runs):
+    state = pi.need_on()
+    if state["accel"] != "hvf":
+        raise LabError("the speed limit needs --mode fast on a Mac")
+    ssh = shlex.join(["ssh", *pi.ssh_options(), "-p", str(state["port"]),
+                      f"{USER}@127.0.0.1"])
+    for step in ("install",), ("calibrate", "--runs", str(runs)):
+        subprocess.run([sys.executable, str(SPEED), "--state",
+                        str(pi.path / "speed"), step[0], "--ssh", ssh,
+                        *step[1:]], check=True)
+
+
+def execute(argv):
+    rest = []
+    # What comes after "--" is QEMU's, or of the command that "run" runs
+    if argv[:1] != ["run"] and "--" in argv:
+        split = argv.index("--")
+        argv, rest = argv[:split], argv[split + 1:]
+    args = parser().parse_args(argv)
+    if args.command == "start":
+        args.qemu_args = rest
+    elif rest:
+        raise LabError(f"{args.command} takes no {shlex.join(rest)}")
+    return args.func(Pi(args.dir), args) or 0
+
+
+def main():
+    """An exit code that is not of a command that was run is FAILED, also
+    when it is this program that is wrong"""
+    try:
+        return execute(sys.argv[1:])
+    except KeyboardInterrupt:
+        return INTERRUPTED
+    except subprocess.CalledProcessError as err:
+        log(f"{err.cmd[0]} ended with {err.returncode}")
+    except (LabError, OSError) as err:
+        log(err)
+    except Exception:
+        traceback.print_exc()
+    return FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

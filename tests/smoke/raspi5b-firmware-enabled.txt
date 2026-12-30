@@ -42,8 +42,11 @@ raspberrypi,firmware-reset
 raspberrypi,gpiomem
 raspberrypi,rp1-adc
 raspberrypi,rp1-clocks
+raspberrypi,rp1-firmware
 raspberrypi,rp1-gem
 raspberrypi,rp1-gpio
+raspberrypi,rp1-mbox
+raspberrypi,rp1-pio
 raspberrypi,rp1-shmem
 raspberrypi,rpi-rtc
 raspberrypi,vcio

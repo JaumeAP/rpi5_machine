@@ -673,7 +673,9 @@ class Rp1Test(unittest.TestCase):
                     qmp.write(json.dumps({"execute": command,
                                           "arguments": arguments}) + "\n")
                     qmp.flush()
-                    reply = json.loads(qmp.readline())
+                    reply = {"event": None}
+                    while "event" in reply:     # it stops, as it moves
+                        reply = json.loads(qmp.readline())
                     self.assertIn("return", reply)
         return reply["return"]
 

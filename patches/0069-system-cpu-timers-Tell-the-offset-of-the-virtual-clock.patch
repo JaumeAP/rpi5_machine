@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:45:14 +0100
+Subject: [PATCH] system/cpu-timers: Tell the offset of the virtual clock
+
+Two QEMU processes on a host have virtual clocks that run at the same rate,
+from different moments. For one to tell the other when a frame left to the
+nanosecond, both need the difference between their QEMU_CLOCK_VIRTUAL and
+the host's clock. Reading the two clocks one after the other gives it only
+to the time between the reads; the timers know it exactly.
+---
+ include/system/cpu-timers.h |  6 ++++++
+ system/cpu-timers.c         | 13 +++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
+index a1abed0d..c28781fb 100644
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -36,6 +36,12 @@ int64_t cpu_get_ticks(void);
+  */
+ int64_t cpu_get_clock(void);
+ 
++/*
++ * While the VM runs without icount, what to add to the host's get_clock() for
++ * QEMU_CLOCK_VIRTUAL. It changes each time the VM stops.
++ */
++int64_t cpu_get_clock_offset(void);
++
+ void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
+ 
+ /* get/set VIRTUAL clock and VM elapsed ticks via the cpus accel interface */
+diff --git a/system/cpu-timers.c b/system/cpu-timers.c
+index 9919b462..d33d33ed 100644
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -100,6 +100,19 @@ int64_t cpu_get_clock(void)
+     return ti;
+ }
+ 
++int64_t cpu_get_clock_offset(void)
++{
++    int64_t offset;
++    unsigned start;
++
++    do {
++        start = seqlock_read_begin(&timers_state.vm_clock_seqlock);
++        offset = timers_state.cpu_clock_offset;
++    } while (seqlock_read_retry(&timers_state.vm_clock_seqlock, start));
++
++    return offset;
++}
++
+ /*
+  * enable cpu_get_ticks()
+  * Caller must hold BQL which serves as mutex for vm_clock_seqlock.

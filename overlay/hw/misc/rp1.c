@@ -125,7 +125,6 @@ static const struct {
     uint32_t size;
 } rp1_unimp[] = {
     { "rp1.tbman",             0x004000, RP1_BLOCK_SIZE },
-    { "rp1.syscfg",            0x008000, RP1_BLOCK_SIZE },
     { "rp1.otp",               0x00c000, RP1_BLOCK_SIZE },
     { "rp1.power",             0x010000, RP1_BLOCK_SIZE },
     { "rp1.resets",            0x014000, RP1_BLOCK_SIZE },
@@ -149,7 +148,6 @@ static const struct {
     { "rp1.rosc0",             0x168000, RP1_BLOCK_SIZE },
     { "rp1.rosc1",             0x16c000, RP1_BLOCK_SIZE },
     { "rp1.vbusctrl",          0x170000, RP1_BLOCK_SIZE },
-    { "rp1.pio",               0x178000, RP1_BLOCK_SIZE },
     /*
      * Under the models, whose DWC3 has no device-mode registers: Linux
      * resets that side in DCTL, and waits for the bit to read as 0
@@ -496,6 +494,30 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
         sysbus_connect_irq(sbd, i, qdev_get_gpio_in(dev, RP1_INT_IO_BANK0 + i));
     }
 
+    sbd = SYS_BUS_DEVICE(&s->pio);
+    object_property_set_link(OBJECT(sbd), "gpio", OBJECT(&s->gpio),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_PIO_BASE);
+    for (int i = 0; i < RP1_PIO_NUM_IRQS; i++) {
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(dev, RP1_INT_PIO_0 + i));
+    }
+
+    sbd = SYS_BUS_DEVICE(&s->firmware);
+    object_property_set_link(OBJECT(sbd), "pio", OBJECT(&s->pio),
+                             &error_abort);
+    object_property_set_link(OBJECT(sbd), "periph", OBJECT(&s->periph),
+                             &error_abort);
+    object_property_set_link(OBJECT(sbd), "sram", OBJECT(&s->sram),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_SYSCFG_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_SYSCFG));
+
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         sbd = SYS_BUS_DEVICE(&s->uart[i]);
         qdev_prop_set_bit(DEVICE(sbd), "r1p5", true);
@@ -596,10 +618,8 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
      */
     sbd = SYS_BUS_DEVICE(&s->gem);
     qdev_prop_set_uint32(DEVICE(sbd), "revision", RP1_GEM_REVISION);
-    qdev_prop_set_uint8(DEVICE(sbd), "phy-addr", RP1_GEM_PHY_ADDR);
-    qdev_prop_set_uint32(DEVICE(sbd), "phy-id", RP1_GEM_PHY_ID);
     qdev_prop_set_bit(DEVICE(sbd), "tsu", true);
-    qdev_prop_set_uint32(DEVICE(sbd), "tsu-clock-frequency", RP1_GEM_TSU_HZ);
+    qdev_prop_set_uint32(DEVICE(sbd), "tsu-hz", RP1_GEM_TSU_HZ);
     object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dma),
                              &error_abort);
     if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
@@ -811,6 +831,8 @@ static void rp1_init(Object *obj)
 
     object_initialize_child(obj, "clocks", &s->clocks, TYPE_RP1_CLOCKS);
     object_initialize_child(obj, "gpio", &s->gpio, TYPE_RP1_GPIO);
+    object_initialize_child(obj, "pio", &s->pio, TYPE_RP1_PIO);
+    object_initialize_child(obj, "firmware", &s->firmware, TYPE_RP1_FIRMWARE);
     for (int i = 0; i < RP1_NUM_UARTS; i++) {
         object_initialize_child(obj, "uart[*]", &s->uart[i], TYPE_PL011);
     }
@@ -832,7 +854,10 @@ static void rp1_init(Object *obj)
     for (int i = 0; i < RP1_NUM_SDIO; i++) {
         object_initialize_child(obj, "sdio[*]", &s->sdio[i], TYPE_RP1_SDIO);
     }
+    /* A board with another PHY changes these */
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
+    qdev_prop_set_uint8(DEVICE(&s->gem), "phy-addr", RP1_GEM_PHY_ADDR);
+    qdev_prop_set_uint32(DEVICE(&s->gem), "phy-id", RP1_GEM_PHY_ID);
     for (int i = 0; i < RP1_NUM_USB; i++) {
         object_initialize_child(obj, "usb[*]", &s->usb[i], TYPE_USB_DWC3);
     }

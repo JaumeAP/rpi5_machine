@@ -9,7 +9,8 @@
 BUILD_DIR   ?= build
 QEMU_SRC    := $(CURDIR)/qemu
 QEMU_BIN    := $(BUILD_DIR)/qemu-system-aarch64
-QTESTS      := raspi5b-test rp1-test rp1-dma-test bcm2711-emmc2-test
+QTESTS      := raspi5b-test rp1-test rp1-dma-test rp1-ptp-test rp1-pio-test \
+               pin-tools-test net-tools-test bcm2711-emmc2-test
 QTEST_BINS  := $(QTESTS:%=$(BUILD_DIR)/tests/qtest/%)
 DTMERGE     := $(BUILD_DIR)/dtmerge
 GUEST_DIR   := tests/guest
@@ -310,10 +311,11 @@ $(FUZZ_RUNS): fuzz-%: fuzz-build
 # The repository's own scripts: the shell ones with shellcheck, the Python
 # ones with ruff, configured in ruff.toml
 SHELL_SCRIPTS  := scripts/qemu-tree scripts/firmware scripts/host-tools \
+                  speed/guest/bench.sh speed/guest/install.sh examples/pps.sh \
                   $(wildcard tests/os/*.sh)
-PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot scripts/rpi5-vm \
-                  tests/fuzz tests/os tests/regstress \
-                  tests/smoke
+PYTHON_SCRIPTS := scripts/qtest-loop scripts/rpi5-boot scripts/rpi5-lab \
+                  scripts/rpi5-vm speed/pi5-speed tests/fuzz tests/os \
+                  tests/regstress tests/smoke
 
 lint:
 	shellcheck $(SHELL_SCRIPTS)

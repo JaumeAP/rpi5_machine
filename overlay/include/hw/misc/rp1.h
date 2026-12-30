@@ -17,6 +17,8 @@
 #include "hw/i2c/designware_i2c.h"
 #include "hw/misc/rp1_adc.h"
 #include "hw/misc/rp1_clocks.h"
+#include "hw/misc/rp1_firmware.h"
+#include "hw/misc/rp1_pio.h"
 #include "hw/misc/rp1_pwm.h"
 #include "hw/misc/rp1_regfile.h"
 #include "hw/net/cadence_gem.h"
@@ -57,6 +59,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_BLOCK_SIZE          (16 * KiB)
 
 #define RP1_SYSINFO_BASE        0x000000
+#define RP1_SYSCFG_BASE         0x008000
 #define RP1_CLOCKS_BASE         0x018000
 #define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
@@ -72,6 +75,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1State, RP1)
 #define RP1_PCIE_CFG_BASE       0x108000
 #define RP1_DMA_TICK_BASE       0x158000
 #define RP1_TICKS_BASE          0x174000
+#define RP1_PIO_BASE            0x178000
 #define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_DMA_BASE            0x188000
 #define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
@@ -95,9 +99,11 @@ enum {
     RP1_INT_DMA = 40,
     RP1_INT_PWM1,
     RP1_INT_UART1,
+    RP1_INT_PIO_0 = 50,
     RP1_INT_ADC_FIFO = 52,
     RP1_INT_SPI6 = 54,
     RP1_INT_SPI8 = 56,
+    RP1_INT_SYSCFG = 58,
 };
 #define RP1_INT_UART(n)         ((n) ? RP1_INT_UART1 + (n) - 1 : RP1_INT_UART0)
 
@@ -159,6 +165,8 @@ struct RP1State {
 
     RP1ClocksState clocks;
     RP1GpioState gpio;
+    RP1PIOState pio;
+    RP1FirmwareState firmware;
     PL011State uart[RP1_NUM_UARTS];
     DesignWareI2CState i2c[RP1_NUM_I2C];
     /* Of the masters: SPI4 and SPI7 are slaves, without a model */

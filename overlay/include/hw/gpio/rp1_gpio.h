@@ -10,7 +10,9 @@
 #define HW_GPIO_RP1_GPIO_H
 
 #include "hw/core/sysbus.h"
+#include "hw/core/timed_irq.h"
 #include "qom/object.h"
+#include "qemu/notify.h"
 #include "qemu/units.h"
 
 #define TYPE_RP1_GPIO "rp1-gpio"
@@ -35,7 +37,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1GpioState, RP1_GPIO)
  * GPIO outputs: the level of each pin.
  * Named GPIO inputs "func-out": the output of the peripheral that function
  * f of a pin selects, number RP1_GPIO_FUNC_OUT(pin, f). A peripheral that
- * has never set its input does not drive the pin.
+ * has never set its input, or that has set it to a negative level, does not
+ * drive the pin.
  * Properties "gpio0" to "gpio53": a pin's level when read; "low", "high"
  * or "open" set what drives it, as the inputs do.
  */
@@ -49,6 +52,9 @@ struct RP1GpioState {
     MemoryRegion pads;
     qemu_irq irq[RP1_GPIO_NUM_BANKS];
     qemu_irq pin[RP1_GPIO_NUM_PINS];
+    /* Of every pin, a TimedEdge: its level, and what the peripherals see */
+    NotifierList watchers;
+    NotifierList input_watchers;
 
     uint32_t ctrl[RP1_GPIO_NUM_PINS];
     uint32_t edges[RP1_GPIO_NUM_PINS];      /* STATUS's latched events */
@@ -66,6 +72,9 @@ struct RP1GpioState {
     uint64_t func_level[RP1_GPIO_NUM_FUNCS];
     uint64_t level;                         /* of the pin */
     uint64_t input;                         /* past its input buffer */
+    uint64_t to_peri;                       /* and past INOVER */
 };
+
+TimedPin rp1_gpio_get_pin(RP1GpioState *s, unsigned pin);
 
 #endif /* HW_GPIO_RP1_GPIO_H */

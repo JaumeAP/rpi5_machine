@@ -16,6 +16,9 @@
  * its own secure firmware instead: an image that owns EL3 from reset
  * (-kernel), or the BL31 the firmware would load (-bios), which the
  * machine hands the kernel and device tree the way the firmware does.
+ *
+ * raspi-cm5 is the same for a Compute Module 5 Lite on its IO Board, which
+ * differs in the Ethernet PHY: a BCM54210PE, with IEEE 1588 hardware.
  */
 
 #include "qemu/osdep.h"
@@ -44,6 +47,7 @@
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/hvf.h"
+#include "system/kvm.h"
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
@@ -53,6 +57,9 @@
 
 /* An obviously made-up serial number, overridden with "serial=" */
 #define RASPI5B_DEFAULT_SERIAL  0x0123456789abcdefULL
+
+/* The CM5's clk_sys, the MAC's pclk, from which it divides the MDIO clock */
+#define RASPI_CM5_GEM_PCLK_HZ           200000000
 
 /* The power LED on RP1's GPIO 44, lit when the line is low */
 #define RASPI5B_RP1_GPIO_PWR_LED        44
@@ -119,16 +126,38 @@ static const uint32_t raspi5b_builtin_stub[] = {
 #define RASPI5B_RSTS_PARTITION_BITS     6
 
 #define REV_TYPE_5B             0x17
+#define REV_TYPE_CM5_LITE       0x1a
 #define REV_PROCESSOR_BCM2712   4
 #define REV_MANUFACTURER_SONY   0
 
+/*
+ * The MDIO address of the PHY is what tells a BCM54210PE from the Pi 5's
+ * BCM54213PE, which has the same ID: Linux takes the one at 0 to have the
+ * PTP hardware.
+ */
+static const Raspi5bBoard raspi5b_board = {
+    .model = "Raspberry Pi 5 Model B",
+    .compat = "raspberrypi,5-model-b",
+    .rev_type = REV_TYPE_5B,
+    .phy_addr = 1,
+};
+
+static const Raspi5bBoard raspi_cm5_board = {
+    .model = "Raspberry Pi Compute Module 5 Lite",
+    .compat = "raspberrypi,5-compute-module",
+    .rev_type = REV_TYPE_CM5_LITE,
+    .phy_addr = 0,
+    .ptp_phy = true,
+};
+
 /* Boards with a D0 are revision 1.1, those with a C1 1.0 */
-static uint32_t raspi5b_board_rev(uint64_t ram_size, BCM2712Stepping stepping)
+static uint32_t raspi5b_board_rev(uint64_t ram_size, BCM2712Stepping stepping,
+                                  uint32_t type)
 {
     uint32_t rev = 0;
 
     rev = FIELD_DP32(rev, REV_CODE, REVISION, stepping == BCM2712_D0);
-    rev = FIELD_DP32(rev, REV_CODE, TYPE, REV_TYPE_5B);
+    rev = FIELD_DP32(rev, REV_CODE, TYPE, type);
     rev = FIELD_DP32(rev, REV_CODE, PROCESSOR, REV_PROCESSOR_BCM2712);
     rev = FIELD_DP32(rev, REV_CODE, MANUFACTURER, REV_MANUFACTURER_SONY);
     /* Encoded as log2(size / 256 MiB) */
@@ -672,6 +701,26 @@ static void raspi5b_carry_reset(Raspi5bMachineState *s)
     s->soc.property.reboot_flags = s->reboot_flags;
 }
 
+/* A PHY that is a device: beside the MAC, and with its reset and interrupt */
+static void raspi5b_add_phy(Raspi5bMachineState *s)
+{
+    DeviceState *gem = DEVICE(&s->rp1.gem);
+    DeviceState *gpio = DEVICE(&s->rp1.gpio);
+    DeviceState *phy;
+
+    object_initialize_child(OBJECT(s), "phy", &s->phy, TYPE_BCM54210PE);
+    phy = DEVICE(&s->phy);
+    qdev_realize(phy, NULL, &error_fatal);
+    qdev_prop_set_uint8(gem, "phy-addr", s->board->phy_addr);
+    qdev_prop_set_uint32(gem, "pclk-hz", RASPI_CM5_GEM_PCLK_HZ);
+    object_property_set_link(OBJECT(gem), "phy", OBJECT(phy), &error_abort);
+    qdev_connect_gpio_out(gpio, RASPI5B_RP1_GPIO_PHY_RESET,
+                          qdev_get_gpio_in_named(phy, "reset", 0));
+    qdev_connect_gpio_out_named(phy, "int", 0,
+                                qdev_get_gpio_in(gpio,
+                                                 RASPI_CM5_RP1_GPIO_PHY_INT));
+}
+
 static void raspi5b_machine_init(MachineState *machine)
 {
     Raspi5bMachineState *s = RASPI5B_MACHINE(machine);
@@ -683,8 +732,8 @@ static void raspi5b_machine_init(MachineState *machine)
         error_report("Raspberry Pi 5 boards have 1, 2, 4, 8 or 16 GiB of RAM");
         exit(EXIT_FAILURE);
     }
-    if (hvf_enabled() && s->secure) {
-        error_report("the hvf accelerator cannot run a guest at EL3");
+    if ((hvf_enabled() || kvm_enabled()) && s->secure) {
+        error_report("hardware acceleration cannot run a guest at EL3");
         exit(EXIT_FAILURE);
     }
     if (machine->firmware && !s->secure) {
@@ -715,7 +764,8 @@ static void raspi5b_machine_init(MachineState *machine)
                      BCM2712_VC_RAM_BASE);
         exit(EXIT_FAILURE);
     }
-    s->board_rev = raspi5b_board_rev(machine->ram_size, s->stepping);
+    s->board_rev = raspi5b_board_rev(machine->ram_size, s->stepping,
+                                     s->board->rev_type);
 
     memory_region_add_subregion(get_system_memory(), BCM2712_RAM_BASE,
                                 machine->ram);
@@ -748,6 +798,9 @@ static void raspi5b_machine_init(MachineState *machine)
     for (int i = 0; machine->audiodev && i < RP1_NUM_I2S; i++) {
         qdev_prop_set_string(DEVICE(&s->rp1.i2s[i]), "audiodev",
                              machine->audiodev);
+    }
+    if (s->board->ptp_phy) {
+        raspi5b_add_phy(s);
     }
     qdev_realize(DEVICE(&s->rp1),
                  BUS(pci_bridge_get_sec_bus(PCI_BRIDGE(&s->soc.pcie[2].root))),
@@ -1028,8 +1081,20 @@ static void raspi5b_machine_instance_init(Object *obj)
 {
     Raspi5bMachineState *s = RASPI5B_MACHINE(obj);
 
+    s->board = &raspi5b_board;
     s->serial = RASPI5B_DEFAULT_SERIAL;
     s->builtin_dtb = true;
+}
+
+static void raspi_cm5_machine_instance_init(Object *obj)
+{
+    RASPI5B_MACHINE(obj)->board = &raspi_cm5_board;
+}
+
+static void raspi_cm5_machine_class_init(ObjectClass *oc, const void *data)
+{
+    MACHINE_CLASS(oc)->desc =
+        "Raspberry Pi Compute Module 5 Lite on its IO Board (BCM2712)";
 }
 
 /*
@@ -1059,8 +1124,8 @@ static int raspi5b_get_physical_address_range(MachineState *ms,
  */
 static const char *raspi5b_get_default_cpu_type(const MachineState *ms)
 {
-    return hvf_enabled() ? ARM_CPU_TYPE_NAME("host")
-                         : ARM_CPU_TYPE_NAME("cortex-a76");
+    return hvf_enabled() || kvm_enabled() ? ARM_CPU_TYPE_NAME("host")
+                                          : ARM_CPU_TYPE_NAME("cortex-a76");
 }
 
 static GPtrArray *raspi5b_get_valid_cpu_types(const MachineState *ms)
@@ -1213,6 +1278,13 @@ static const TypeInfo raspi5b_machine_types[] = {
         .instance_size  = sizeof(Raspi5bMachineState),
         .class_init     = raspi5b_machine_class_init,
         .instance_init  = raspi5b_machine_instance_init,
+        .is_available   = target_aarch64,
+    },
+    {
+        .name           = TYPE_RASPI_CM5_MACHINE,
+        .parent         = TYPE_RASPI5B_MACHINE,
+        .class_init     = raspi_cm5_machine_class_init,
+        .instance_init  = raspi_cm5_machine_instance_init,
         .is_available   = target_aarch64,
     },
 };

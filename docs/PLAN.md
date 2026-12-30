@@ -2154,8 +2154,8 @@ modelled; recorded sound has been tested with silence only.
 ADC and temperature sensor at `0xc8000` (T2, settable value), PWM0/1 at
 `0x98000/0x9c000` (T1), mailbox `0x8000`, SDIO0/1 at `0x180000/0x184000`
 (`rp1-dwcmshc` via `TYPE_SYSBUS_SDHCI`), I²S0–2 (T1), CSI/DSI/DPI/VEC
-(T0), PIO at `0x178000` (T0; a PIO state-machine model is a separate
-project).
+(T0), PIO at `0x178000` (modelled since, with its firmware's mailbox:
+[CM5.md](CM5.md)).
 
 *WS7.11 delivered (in M5):* `rp1_adc.c`, `rp1_pwm.c` and `rp1_sdio.c`. The
 ADC measures its `temperature` and `input0` to `input3` properties and has
@@ -2164,8 +2164,8 @@ outputs' duty cycles as properties; the SD hosts are QEMU's SDHCI on buses
 `rp1-sdio0` and `rp1-sdio1`, with their clock generators. `/rp1/adc/*`,
 `/rp1/pwm` and `/rp1/sdio` test them; in `Rp1Test` Linux reads the ADC, runs
 the fan by the SoC's temperature and reads and writes a card. Deviations:
-the mailbox stays a placeholder, since what answers it is the firmware on
-RP1's processors, which is not modelled; I²S came later, with WS7.10; the
+the mailbox answers only for the PIO, since what answers it is the firmware on
+RP1's processors, which are not modelled; I²S came later, with WS7.10; the
 PWMs' counters do not run.
 
 #### WS7.12 RP1 integration (S)
@@ -2528,3 +2528,15 @@ pin them check the model against itself, not against silicon.
 | P40 | a Pi 5 core's speed at the load that times the host for `cpu-speed=pi5`, now derived from one published 7-Zip 16.02 result (3305 MIPS, one thread; [sbc-bench](https://github.com/ThomasKaiser/sbc-bench/blob/master/results/8-NK.txt)); run the load, and 7-Zip, on a board. On an Apple M5 Max the held guest averaged within 1% of that over four runs, each within 5%; against the same source it ran 23% faster with four threads, 24% faster in floating point and 11 times faster in memory copies | `overlay/hw/arm/raspi5b_speed.c` (`SPEED_PI5`) | — | WS0.4 |
 | P41 | the RP1's DMA controller: `COMPVER` (from the datasheet's 1.02a) and the reset values of the interrupt enables; that software's reset leaves `CFG`; that disabling a channel ends its suspension; and a list item's `status` and cleared `LLI_VALID`, written back as Linux's driver expects | `overlay/hw/dma/dw_axi_dmac.c`, `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |
 | P42 | the RP1's I²S controllers: `COMP_PARAM_1` and `COMP_PARAM_2`, which follow the datasheet's configuration, and the reset values of the FIFOs' thresholds | `overlay/hw/audio/designware_i2s.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |
+| P43 | the RP1 Ethernet MAC's time stamp unit: that the comparison is of the upper 22 bits of the nanoseconds and fires once, that the MAC takes PTP messages of any minor version, and that a frame passes the MAC and the wire at the same moment | `overlay/hw/net/cadence_gem_tsu.c`, `patches/0060-*` | `overlay/tests/qtest/rp1-ptp-test.c` | [CM5.md](CM5.md) |
+| P44 | the BCM54210PE: what [CM5.md](CM5.md) lists as assumptions about it | `overlay/hw/net/bcm54210pe.c` | `overlay/tests/qtest/rp1-ptp-test.c` | [CM5.md](CM5.md) |
+| P45 | the RP1's PIO: that an output's level is on the pin with the cycle of its instruction and an input's in a program two cycles after, and that a tick of the fractional divider is rounded down to a cycle | `overlay/hw/misc/rp1_pio.c` | `overlay/tests/qtest/rp1-pio-test.c` | [CM5.md](CM5.md) |
+| P46 | the RP1's firmware: that its requests do what the Pico SDK's functions of the same names do, its error codes, and the 10 µs it takes to answer | `overlay/hw/misc/rp1_firmware.c` | `overlay/tests/qtest/rp1-pio-test.c` | [CM5.md](CM5.md) |
+| P47 | *deferred:* the RP1's PIO is one file of 1500 lines. Its instruction interpreter could be one of its own, `rp1_pio_exec.c`, with a small internal header | `overlay/hw/misc/rp1_pio.c` | — | — |
+| P48 | *deferred:* the RP1's firmware model has the fields of the GPIO and PIO registers a second time, some as bare numbers; they belong in the two devices' headers | `overlay/hw/misc/rp1_firmware.c` | `overlay/tests/qtest/rp1-pio-test.c` | — |
+| P49 | *deferred:* the qtests of the pins make and read a `pin-recorder`'s file in two places, and `rp1-ptp-test.c` has the network instruments beside the MAC's and the PHY's clocks: a shared `pin-record.h`, and the instruments with `net-tools-test.c` | — | `overlay/tests/qtest/pin-tools-test.c`, `rp1-pio-test.c`, `rp1-ptp-test.c` | — |
+| P50 | *deferred:* `rpi5-lab` is one file of 1400 lines and three programs: the machine, the scenarios and the command line. The first two could be modules beside it | `scripts/rpi5-lab` | `tests/smoke/test_rpi5_lab.py` | — |
+| P51 | *deferred:* `set_speed()` of `rpi5-lab` is for a machine that starts and for one that is on, and that a limit needs the fast mode on a Mac is written four times; its table of commands has `start` and `run` as special cases | `scripts/rpi5-lab` | `tests/smoke/test_rpi5_lab.py` | — |
+| P52 | *deferred:* `rp1_pio_side_set()` sets nothing and returns three things, two of them without a meaning at times; the PHY's pulse output has its four states in four fields, where an enum would do | `overlay/hw/misc/rp1_pio.c`, `overlay/hw/net/bcm54210pe.c` | `rp1-pio-test.c`, `rp1-ptp-test.c` | — |
+| P53 | *deferred:* three smoke tests load a script as a module in three copies of `load_script()`, and those of `rpi5-lab` reset themselves by hand within a loop | — | `tests/smoke/` | — |
+| P54 | *open:* on a host with more to do than processors, `test_replay` fails now and then: QEMU ends the replay with "Missing random event in the replay log", at a reset of the machine | — | `tests/smoke/test_suite.py` | — |

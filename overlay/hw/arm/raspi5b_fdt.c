@@ -22,12 +22,11 @@
 #include <libfdt.h>
 #include "raspi5b_internal.h"
 
-/* RP1's GPIO that resets the Ethernet PHY */
-#define RASPI5B_RP1_GPIO_PHY_RESET  32
-
 /* include/dt-bindings/gpio/gpio.h */
 #define RASPI5B_FDT_GPIO_ACTIVE_HIGH    0
 #define RASPI5B_FDT_GPIO_ACTIVE_LOW     1
+/* include/dt-bindings/interrupt-controller/irq.h */
+#define RASPI5B_FDT_IRQ_LEVEL_LOW       8
 
 /* The SD card's supply and the signalling voltages, in microvolts */
 #define RASPI5B_FDT_SD_3V3              3300000
@@ -96,9 +95,8 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "brcm,syscon-piarbctl",
     "brcm,brcm2711-dvp",
     "brcm,bcm2835-spi",
-    /* Clients of the VideoCore firmware (mailbox) or of RP1's */
+    /* A client of the VideoCore firmware (mailbox) */
     "raspberrypi,rpi-otp",
-    "raspberrypi,rp1-firmware",
     /*
      * The firmware's framebuffer, whose Linux driver (bcm2708_fb) takes a
      * channel of the DMA controller above
@@ -106,8 +104,6 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
     "brcm,bcm2708-fb",
     /* The RP1's peripherals */
     "raspberrypi,rp1-audio-out",
-    "raspberrypi,rp1-mbox",
-    "raspberrypi,rp1-pio",
     /*
      * Behind modelled devices: the Bluetooth radio on UARTA, the Wi-Fi
      * radio on SDIO2
@@ -314,7 +310,7 @@ static void raspi5b_fdt_rp1_pins(void *fdt, const char *gpio,
  * uart0, i2c_arm and spi, since a user cannot do so in this tree. The fan
  * is left out: the tree's thermal zone does not have its trips.
  */
-static void raspi5b_fdt_rp1(void *fdt)
+static void raspi5b_fdt_rp1(void *fdt, const Raspi5bBoard *board)
 {
     g_autofree char *pcie = bcm2712_fdt_node_path(fdt, BCM2712_PCIE2);
     g_autofree char *eth = rp1_fdt_node_path(pcie, "ethernet@40100000");
@@ -325,7 +321,8 @@ static void raspi5b_fdt_rp1(void *fdt)
     g_autofree char *usb0 = rp1_fdt_node_path(pcie, "usb@40200000");
     g_autofree char *usb1 = rp1_fdt_node_path(pcie, "usb@40300000");
     g_autofree char *mdio = g_strdup_printf("%s/mdio", eth);
-    g_autofree char *phy = g_strdup_printf("%s/ethernet-phy@1", mdio);
+    g_autofree char *phy = g_strdup_printf("%s/ethernet-phy@%u", mdio,
+                                           board->phy_addr);
     uint32_t phy_phandle = qemu_fdt_alloc_phandle(fdt);
     uint32_t gpio_phandle;
 
@@ -343,7 +340,13 @@ static void raspi5b_fdt_rp1(void *fdt)
                            RASPI5B_FDT_GPIO_ACTIVE_LOW);
     qemu_fdt_setprop_cell(fdt, mdio, "reset-delay-us", 5000);
     qemu_fdt_add_subnode(fdt, phy);
-    qemu_fdt_setprop_cell(fdt, phy, "reg", 1);
+    qemu_fdt_setprop_cell(fdt, phy, "reg", board->phy_addr);
+    if (board->ptp_phy) {
+        qemu_fdt_setprop_cell(fdt, phy, "interrupt-parent", gpio_phandle);
+        qemu_fdt_setprop_cells(fdt, phy, "interrupts",
+                               RASPI_CM5_RP1_GPIO_PHY_INT,
+                               RASPI5B_FDT_IRQ_LEVEL_LOW);
+    }
     qemu_fdt_setprop_cell(fdt, phy, "phandle", phy_phandle);
     qemu_fdt_setprop_string(fdt, eth, "status", "okay");
 
@@ -471,22 +474,23 @@ static void raspi5b_fdt_sd_slot(void *fdt)
  */
 void *raspi5b_get_dtb(const struct arm_boot_info *info, int *size)
 {
-    static const char compat[] = "raspberrypi,5-model-b\0brcm,bcm2712";
     Raspi5bMachineState *s = container_of(info, Raspi5bMachineState, binfo);
+    char *compat[] = { (char *)s->board->compat, (char *)"brcm,bcm2712" };
     void *fdt = create_device_tree(size);
 
     if (!fdt) {
         return NULL;
     }
-    qemu_fdt_setprop(fdt, "/", "compatible", compat, sizeof(compat));
-    qemu_fdt_setprop_string(fdt, "/", "model", "Raspberry Pi 5 Model B");
+    qemu_fdt_setprop_string_array(fdt, "/", "compatible", compat,
+                                  ARRAY_SIZE(compat));
+    qemu_fdt_setprop_string(fdt, "/", "model", s->board->model);
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 2);
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 2);
 
     bcm2712_fdt_populate(&s->soc, fdt);
     raspi5b_fdt_gpio_users(fdt, s->soc.stepping);
     raspi5b_fdt_sd_slot(fdt);
-    raspi5b_fdt_rp1(fdt);
+    raspi5b_fdt_rp1(fdt, s->board);
 
     qemu_fdt_add_subnode(fdt, "/chosen");
     qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path",
@@ -530,7 +534,7 @@ void *raspi5b_get_dtb(const struct arm_boot_info *info, int *size)
  */
 static void raspi5b_fdt_identity(const Raspi5bMachineState *s, void *fdt)
 {
-    g_autofree char *model = g_strdup_printf("Raspberry Pi 5 Model B Rev 1.%u",
+    g_autofree char *model = g_strdup_printf("%s Rev 1.%u", s->board->model,
         FIELD_EX32(s->board_rev, REV_CODE, REVISION));
     g_autofree char *serial = g_strdup_printf("%016" PRIx64, s->serial);
 
