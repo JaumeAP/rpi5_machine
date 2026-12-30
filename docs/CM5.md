@@ -83,6 +83,10 @@ card on the machine, and QEMU's own options do the rest.
 | Boot to the shell | 1 to 3 minutes | 20 seconds |
 | Hosts | any | with an Arm processor |
 
+In the fast mode the SD card moves data at a Pi 5 card's speed, unless
+`--sd-speed host` says otherwise. In the exact mode it moves at the host's: the
+limit waits on the host's clock, which is not the guest's.
+
 It is one machine and one card in both. What a mode cannot give is refused
 (`--speed` in the exact one, the fast one on a host of another architecture) or
 warned of (instruments that tell the time, in the fast one).
@@ -109,7 +113,7 @@ file is TOML:
 ```toml
 [machine]
 mode = "exact"          # --mode on the command line overrides it
-board = "cm5"           # or "pi5"; and memory, speed, period, shift, append,
+board = "cm5"           # or "pi5"; and memory, speed, period, sd_speed, shift, append,
                         # qemu_args (a list), boot_timeout: as start's options
 [network]
 eth0 = "none"           # as start's --network; and mac, as its --mac

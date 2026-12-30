@@ -25,3 +25,6 @@ Low findings of the reviews that were left for later, one per line.
 - `scripts/rpi5-vm`: no `--sd-speed` to pass to `rpi5-boot`.
 - `patches/0076`: no test of its own, and its message does not say that it also exempts virtio-blk's, SCSI's and NVMe's unmapping zero writes. The machine documentation does not say that `rpi5-boot` holds the SD card's speed.
 - `tests/qtest/raspi5b-test.c`, `/aarch64/raspi5b/rng/seed`: fails on a macOS host (two runs with `-seed 42` read different words), before and after the Compute Module 5 merge; CI passes on Linux. `make check` stops there on a Mac.
+- The SD card's speed lives in `scripts/rpi5-boot`, not in the machine: a plain `-M raspi5b -drive if=sd` runs at the host's speed, and `rpi5-lab`'s exact mode does not time the card. Pacing in the SD model on the virtual clock would give both, and make patch 0076 unnecessary.
+- The card's throttle has a fixed burst of a tenth of a second: about 9 MB read or 7.5 MB written after an idle spell go at the host's speed.
+- `patches/0076`: virtio-blk, SCSI, NVMe and NBD zero writes with unmap bypass the write limits, also when zeros are really written (`discard=ignore`).

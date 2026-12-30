@@ -1002,6 +1002,8 @@ class CommandLineTest(unittest.TestCase):
                     (["start", tmp, "--speed", "fp"],
                      "--speed needs --mode fast"),
                     (["start", tmp, "--mode", "slow"], "--mode"),
+                    (["start", tmp, "--sd-speed", "pi5"],
+                     "--sd-speed pi5 needs --mode fast"),
                     (["fly", tmp], "fly"),
                     (["test", tmp, "nowhere.toml"], "nowhere.toml"),
                     (["test", tmp, "x", "--", "-seed", "1"], "-seed 1"),

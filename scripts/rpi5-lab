@@ -453,6 +453,9 @@ class MachineOptions:
     speed: str = option("off", metavar="int|fp|SHARE|off",
                         help=SPEED_HELP + " (default: off)")
     period: int = option(None, metavar="US", help=PERIOD_HELP)
+    sd_speed: str = option(
+        None, choices=("pi5", "host"), help="fast mode: the SD card at a Pi 5 "
+        "card's speed or at the host's (default: pi5)")
     network: str = option(
         "none", metavar="NETDEV", help="what the cable of eth0 goes to: none "
         "but the instruments, host (the host's network, by address "
@@ -622,6 +625,10 @@ def start(pi, options, wait=True):
     if options.speed != "off" and accel != "hvf":
         raise LabError("--speed needs --mode fast on a Mac: "
                        "Hypervisor.framework is what it limits")
+    if options.sd_speed == "pi5" and options.mode == "exact":
+        # The limit waits on the host's clock, which is not the guest's there
+        raise LabError("--sd-speed pi5 needs --mode fast")
+    sd_speed = options.sd_speed or ("pi5" if accel else "host")
     qemu = options.qemu or os.environ.get("QEMU") or \
         str(TOP / "build" / "qemu-system-aarch64")
     if not shutil.which(qemu):
@@ -641,7 +648,8 @@ def start(pi, options, wait=True):
             # it, a millisecond late; one that goes round and round does not
             append = f"nohlt {append}".strip()
         command = [sys.executable, str(BOOT), "--board", options.board,
-                   "--qemu", qemu, f"--append={append}", str(pi.card), "--",
+                   "--qemu", qemu, f"--append={append}",
+                   "--sd-speed", sd_speed, str(pi.card), "--",
                    *qemu_arguments(options, port, accel)]
         for name in (PIDFILE, RUNNING):
             (pi.path / name).unlink(missing_ok=True)
