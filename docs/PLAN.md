@@ -1936,7 +1936,7 @@ The container everything in WS7.3–7.11 plugs into.
 **Design**
 * `MemoryRegion` `bar1` (4 MiB) with sub-devices added at their
   datasheet offsets; unmodelled blocks are T0 placeholders inside it, so
-  `-d unimp` names them (`rp1.i2s0`, ...).
+  `-d unimp` names them (`rp1.pio`, ...).
 * Interrupt router: sub-device `qemu_irq` outputs → the 61 RP1 interrupt
   lines (numbering from Linux's `include/dt-bindings/mfd/rp1.h`, listed in
   [hardware/rp1.md](hardware/rp1.md)) → `MSIX_CFG` logic (WS7.1).
@@ -2088,7 +2088,7 @@ masters, with buses `rp1-spi0` and so on. A frame takes no time; the file's
 header says how a transfer's end and an overrun follow from that. The chip
 selects go through the GPIO block, which now takes the peripherals' outputs,
 so a device is selected by its pin: the controller's or Linux's `cs-gpios`.
-The tree's SPI nodes lose their `dmas` until WS7.10, because Linux's driver
+The tree's SPI nodes lost their `dmas` until WS7.10, because Linux's driver
 defers its probe for a disabled DMA controller. `/rp1/spi/*` use the loop
 and a flash; in `Rp1Test` Linux identifies, programs and reads the flash
 through `spidev`. Deviations: the interrupts are 19–22, 24, 54 and 56, not
@@ -2136,6 +2136,19 @@ keyboard on the other.
 `snps,axi-dma-1.01a` at `0x188000`: needed only for DMA-driven
 SPI/UART/audio. Defer until a consumer needs it; keep T0.
 
+*WS7.10 delivered (after M5), with the I²S of WS7.11:*
+`overlay/hw/dma/dw_axi_dmac.c` and `overlay/hw/audio/designware_i2s.c`, with
+the handshakes of the SPI masters and of the I²S controllers, `clk_i2s`'s rate
+from the RP1's clocks, and QEMU's audio at the end of the I²S lines. The
+firmware's tree keeps the SPI nodes' `dmas`. `/rp1-dma/*` test both, among
+others with a ramp that comes out whole in a WAV file. By hand, Raspberry Pi OS
+plays 48 kHz and 96 kHz files with `aplay` through `dtoverlay=hifiberry-dac`,
+in the time they last, and transfers through `spidev` by DMA. Deviations: the
+other peripherals' requests are not connected, which Linux's device tree does
+not use; the built-in tree leaves both out, since mainline's `dw-axi-dmac`
+does not translate the peripherals' addresses to the RP1's bus; TDM is not
+modelled; recorded sound has been tested with silence only.
+
 #### WS7.11 Remaining RP1 blocks (S each)
 ADC and temperature sensor at `0xc8000` (T2, settable value), PWM0/1 at
 `0x98000/0x9c000` (T1), mailbox `0x8000`, SDIO0/1 at `0x180000/0x184000`
@@ -2151,9 +2164,8 @@ outputs' duty cycles as properties; the SD hosts are QEMU's SDHCI on buses
 `/rp1/pwm` and `/rp1/sdio` test them; in `Rp1Test` Linux reads the ADC, runs
 the fan by the SoC's temperature and reads and writes a card. Deviations:
 the mailbox stays a placeholder, since what answers it is the firmware on
-RP1's processors, which is not modelled, and so does I²S, which would only
-have been registers without the DMA controller to feed it; the PWMs'
-counters do not run.
+RP1's processors, which is not modelled; I²S came later, with WS7.10; the
+PWMs' counters do not run.
 
 #### WS7.12 RP1 integration (S)
 Board wiring (`serial_hd` map, MAC address, HAT EEPROM), upstream and
@@ -2512,3 +2524,5 @@ pin them check the model against itself, not against silicon.
 | P38 | the BCM2711's EMMC2: its capabilities, which are from the log of one Pi 4, what it does with an access of 8 or 16 bits, and which writes it loses | `overlay/hw/sd/bcm2711_emmc2.c` | `overlay/tests/qtest/bcm2711-emmc2-test.c` | WS5.4 |
 | P39 | the size the Pi 4's firmware writes to `emmc2bus`'s `dma-ranges` for the C0 stepping | `patches/0059-*` (`hw/arm/raspi4b.c`) | — | WS5.4 |
 | P40 | a Pi 5 core's speed at the load that times the host for `cpu-speed=pi5`, now derived from one published 7-Zip 16.02 result (3305 MIPS, one thread; [sbc-bench](https://github.com/ThomasKaiser/sbc-bench/blob/master/results/8-NK.txt)); run the load, and 7-Zip, on a board. On an Apple M5 Max the held guest averaged within 1% of that over four runs, each within 5%; against the same source it ran 23% faster with four threads, 24% faster in floating point and 11 times faster in memory copies | `overlay/hw/arm/raspi5b_speed.c` (`SPEED_PI5`) | — | WS0.4 |
+| P41 | the RP1's DMA controller: `COMPVER` (from the datasheet's 1.02a) and the reset values of the interrupt enables; that software's reset leaves `CFG`; and a list item's `status` and cleared `LLI_VALID`, written back as Linux's driver expects | `overlay/hw/dma/dw_axi_dmac.c`, `overlay/hw/misc/rp1.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |
+| P42 | the RP1's I²S controllers: `COMP_PARAM_1` and `COMP_PARAM_2`, which follow the datasheet's configuration, and the reset values of the FIFOs' thresholds | `overlay/hw/audio/designware_i2s.c` | `overlay/tests/qtest/rp1-dma-test.c` | WS0.4 |

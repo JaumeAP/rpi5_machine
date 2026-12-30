@@ -10,6 +10,7 @@
 #define HW_SSI_DW_APB_SSI_H
 
 #include "hw/core/sysbus.h"
+#include "hw/dma/dw_axi_dmac.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/fifo32.h"
 #include "qom/object.h"
@@ -26,6 +27,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(DWAPBSSIState, DW_APB_SSI)
  * Interrupt output: the combined one.
  * Named GPIO outputs "cs": the "num-cs" chip selects, active low. The board
  * connects them to the devices on the SSI bus.
+ * Named GPIO outputs "dma-tx" and "dma-rx": the requests to a DMA controller,
+ * for a burst and for a single item (DW_DMA_REQ_*).
  * Properties, which are the choices made where the IP is synthesized:
  * "fifo-depth" (of each FIFO, 2 to 256), "num-cs", "id" (IDR),
  * "component-version" (SSI_VERSION_ID), and "bus-name", the SSI bus's.
@@ -39,6 +42,8 @@ struct DWAPBSSIState {
     SSIBus *bus;
     qemu_irq irq;
     qemu_irq cs[DW_APB_SSI_MAX_CS];
+    qemu_irq dma_tx[DW_DMA_NUM_REQ_LINES];
+    qemu_irq dma_rx[DW_DMA_NUM_REQ_LINES];
 
     char *bus_name;
     uint16_t fifo_depth;

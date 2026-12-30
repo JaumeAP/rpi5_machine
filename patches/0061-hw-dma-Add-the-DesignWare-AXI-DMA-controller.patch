@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:27:41 +0100
+Subject: [PATCH] hw/dma: Add the DesignWare AXI DMA controller
+
+The Synopsys DesignWare AXI DMAC, whose channels, version and memory are
+properties. The RP1 of a Raspberry Pi 5 has one, which serves its SPI and
+I2S controllers among others: build their test.
+---
+ hw/dma/Kconfig          | 3 +++
+ hw/dma/meson.build      | 1 +
+ hw/dma/trace-events     | 8 ++++++++
+ tests/qtest/meson.build | 2 +-
+ 4 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/hw/dma/Kconfig b/hw/dma/Kconfig
+index c6077e4d..b9e46c93 100644
+--- a/hw/dma/Kconfig
++++ b/hw/dma/Kconfig
+@@ -34,5 +34,8 @@ config XLNX_CSU_DMA
+ config K230_GSDMA
+     bool
+ 
++config DW_AXI_DMAC
++    bool
++
+ config BCM2835_DMA
+     bool
+diff --git a/hw/dma/meson.build b/hw/dma/meson.build
+index f2ad52d9..62593a36 100644
+--- a/hw/dma/meson.build
++++ b/hw/dma/meson.build
+@@ -12,4 +12,5 @@ system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_dma.c', 'soc_dma.c'))
+ system_ss.add(when: 'CONFIG_BCM2835_DMA', if_true: files('bcm2835_dma.c'))
+ system_ss.add(when: 'CONFIG_SIFIVE_PDMA', if_true: files('sifive_pdma.c'))
+ system_ss.add(when: 'CONFIG_XLNX_CSU_DMA', if_true: files('xlnx_csu_dma.c'))
++system_ss.add(when: 'CONFIG_DW_AXI_DMAC', if_true: files('dw_axi_dmac.c'))
+ system_ss.add(when: 'CONFIG_K230_GSDMA', if_true: files('k230_gsdma.c'))
+diff --git a/hw/dma/trace-events b/hw/dma/trace-events
+index a494755b..eb1b864c 100644
+--- a/hw/dma/trace-events
++++ b/hw/dma/trace-events
+@@ -53,3 +53,11 @@ k230_gsdma_read(uint64_t addr, unsigned int size, uint64_t data) "K230 GSDMA rea
+ k230_gsdma_write(uint64_t addr, unsigned int size, uint64_t data) "K230 GSDMA write: [0x%"PRIx64"] size %u <- 0x%"PRIx64
+ k230_gsdma_read_sdma_llt(uint64_t addr, uint32_t cfg, uint32_t src_addr, uint32_t line_size, uint32_t line_cfg, uint32_t dst_addr, uint32_t next_llt_addr) "K230 GSDMA read SDMA LLT: addr=0x%"PRIx64" cfg=0x%"PRIx32" src=0x%"PRIx32" line_size=0x%"PRIx32" line_cfg=0x%"PRIx32" dst=0x%"PRIx32" next=0x%"PRIx32
+ k230_gsdma_read_sdma_llt_failed(uint64_t addr) "K230 GSDMA read SDMA LLT failed: addr=0x%"PRIx64
++
++# dw_axi_dmac.c
++dw_axi_dmac_read(uint64_t offset, uint32_t value) "[0x%03" PRIx64 "] -> 0x%08" PRIx32
++dw_axi_dmac_write(uint64_t offset, uint64_t value) "[0x%03" PRIx64 "] <- 0x%08" PRIx64
++dw_axi_dmac_block(int channel, uint64_t src, uint64_t dst, uint32_t items, uint64_t ctl) "channel %d: from 0x%" PRIx64 " to 0x%" PRIx64 ", %" PRIu32 " items, control 0x%" PRIx64
++dw_axi_dmac_invalid(int channel, uint64_t lli) "channel %d: waits for the list item at 0x%" PRIx64
++dw_axi_dmac_done(int channel) "channel %d"
++dw_axi_dmac_error(int channel, uint64_t addr, uint32_t result) "channel %d: 0x%" PRIx64 " answered 0x%" PRIx32
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 83193448..9c589aec 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -291,7 +291,7 @@ qtests_aarch64 = \
+   (config_all_devices.has_key('CONFIG_RASPI') ? ['bcm2835-dma-test', 'bcm2835-i2c-test', 'bcm2835-ic-test'] : []) +  \
+   (config_all_devices.has_key('CONFIG_RASPI') and host_os != 'windows' ?
+     ['bcm2711-emmc2-test', 'bcm2838-genet-test'] : []) + \
+-  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test'] : []) +  \
++  (config_all_devices.has_key('CONFIG_RASPI5') ? ['raspi5b-test', 'rp1-test', 'rp1-dma-test'] : []) +  \
+   (config_all_accel.has_key('CONFIG_TCG') and                                            \
+    config_all_devices.has_key('CONFIG_TPM_TIS_I2C') ? ['tpm-tis-i2c-test', 'tpm-tis-i2c-swtpm-test'] : []) + \
+   (config_all_devices.has_key('CONFIG_ASPEED_SOC') ? qtests_aspeed64 : []) + \

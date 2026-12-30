@@ -70,8 +70,8 @@ and M6 (fuzzing, save and restore, record/replay, both steppings) are done.
 | Snapshots, migration, and record/replay with one core: the suite and Linux go on through dozens of moves from one QEMU to the next, and recorded runs replay bit for bit | done |
 | System DMA controller | deferred: no modelled device uses it yet ([docs/PLAN.md](docs/PLAN.md), WS5.2) |
 | PCIe root complexes: the three root ports as a Pi 5 C1 shows them, with PERST# and bridge resets, configuration access, outbound and inbound windows, INTx, the root complex's own MSI target and the MIPs that turn MSIs into SPIs; devices on `pcie1.0`, the external connector, work under Linux: an NVMe root file system and an `igb` network card behind a switch are tested; `pcie2-preinit=on` starts PCIe2 as the firmware leaves it with `pciex4_reset=0`, which `scripts/rpi5-boot` follows | done (M4) |
-| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its SPI masters, for `-device ...,bus=rp1-spi0`; its ADC, whose temperature and voltages the monitor sets; its PWMs, one of which drives the fan; its SD hosts, for `-device sd-card,bus=rp1-sdio0`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers on the firmware's device tree, UART0 as the console and a USB drive as the root file system, and with mainline Linux's on the built-in one | done (M5) |
-| RP1's other peripherals (DMA, I²S, PIO, video), … | see [docs/PLAN.md](docs/PLAN.md) |
+| RP1: its PCI function as a Pi 5 shows it, with the peripheral window, the interrupt lines behind MSI-X and the shared SRAM; its clocks, its 54 GPIOs with interrupts (the 40-pin header's can be driven from the monitor), its six UARTs, from the third serial port on; its seven I²C controllers, for `-device ...,bus=rp1-i2c1`; its SPI masters, for `-device ...,bus=rp1-spi0`; its ADC, whose temperature and voltages the monitor sets; its PWMs, one of which drives the fan; its SD hosts, for `-device sd-card,bus=rp1-sdio0`; its DMA controller, which serves the SPI and I²S controllers; its three I²S controllers, which play and record with `-audio`; its Ethernet, for `-nic`; and its two USB controllers, for `-device usb-...`; tested with the Raspberry Pi kernel's drivers on the firmware's device tree, UART0 as the console and a USB drive as the root file system, and with mainline Linux's on the built-in one | done (M5) |
+| RP1's other peripherals (PIO, analogue audio, video), … | see [docs/PLAN.md](docs/PLAN.md) |
 
 ## Repository layout
 
@@ -89,6 +89,7 @@ overlay/       new files, laid out exactly as in the QEMU tree
   tests/qtest/bcm2711-emmc2-test.c
   tests/qtest/raspi5b-test.c
   tests/qtest/rp1-test.c
+  tests/qtest/rp1-dma-test.c
   docs/system/arm/raspi5b.rst
   hw/misc/bcm2711_rng200.c      RNG200 random number generator
   hw/misc/bcm2711_avs_monitor.c AVS monitor temperature sensor

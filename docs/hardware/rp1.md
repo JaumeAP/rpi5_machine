@@ -93,7 +93,9 @@ use it; only the DMA controller reaches the peripherals.
 registers are those of an RP2040's PLL with separate primary and secondary
 outputs. A clock generator has `CTRL`, `DIV_INT`, `DIV_FRAC` and `SEL`.
 The model starts with `clk_sys` at 200 MHz from `pll_sys` and `clk_uart`
-at 50 MHz from the crystal (inferred, PLAN.md P31).
+at 50 MHz from the crystal (inferred, PLAN.md P31). `clk_i2s`, at
+`0x01_80b4`, comes from the crystal or either output of `pll_audio`, and has
+no `DIV_FRAC`.
 
 ## GPIO
 
@@ -136,6 +138,26 @@ P34).
 The controller drives a chip select only while it has frames to send, so
 Linux drives the pins as GPIOs instead (`cs-gpios`).
 
+## DMA
+
+A DW_axi_dmac v1.02a-lp02 at `0x18_8000`, without the atomic aliases: eight
+channels, a 128-bit bus, blocks of up to 2^18 − 1 items, aborts. It moves data
+between PCIe, the SRAM and the peripherals, paced by 64 handshake interfaces,
+whose numbers Linux has in `include/dt-bindings/mfd/rp1.h`. The databook is
+not public: the registers are those of Linux's `dw-axi-dmac`, with the second
+layout of `CHx_CFG`, for more than 16 interfaces, and their reset values are
+guesses (PLAN.md P41). Of the interfaces, the model connects those of the SPI
+masters and of the I²S controllers.
+
+## I²S
+
+Three DW_apb_i2s v1.11a at `0x0a_0000 + n × 0x4000`, without the atomic
+aliases, with FIFOs of 16 words of 32 bits and one DMA interface each way.
+I²S0 makes the clocks, from `clk_i2s`, and I²S1 takes them, both with four
+data lines each way and on the same pins, GPIO 18 and up; I²S2 takes them, has
+two lines and is not on the header. The registers are those of Linux's
+`dwc-i2s` (PLAN.md P42).
+
 ## ADC
 
 At `0x0c_8000`, with the atomic aliases: 12 bits, 500 kS/s, four of the
@@ -168,8 +190,8 @@ the datasheet leaves out and Linux's `clk-rp1-sdio.c` defines (PLAN.md P36).
 The mailbox at `0x00_8000` leads to the firmware on RP1's own processors:
 Linux's `rp1-mailbox` and `rp1-firmware` ask it for the PIO, whose client is
 `rp1-pio`. Without that firmware there is nobody to answer, so the machine
-disables their nodes. I²S, audio, the video blocks (CSI, DSI, DPI, VEC), the
-PIO and the DMA controller have none either.
+disables their nodes. The analogue audio, the video blocks (CSI, DSI, DPI,
+VEC) and the PIO have none either.
 
 ## Ethernet
 

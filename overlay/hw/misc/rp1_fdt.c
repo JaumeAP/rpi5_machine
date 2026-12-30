@@ -10,6 +10,10 @@
  * bcm2712-rpi-5-b.dts, v7.4): the RP1's PCI function, under its root port,
  * with a bus onto BAR1. The nodes have the RP1's own addresses. The UARTs,
  * which are not in those trees, are as in the Raspberry Pi firmware's.
+ *
+ * The DMA controller and the I2S controllers it feeds are left out: mainline's
+ * driver gives it the peripherals' addresses as the CPU has them, where it
+ * needs those of the RP1's bus.
  */
 
 #include "qemu/osdep.h"

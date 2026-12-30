@@ -7,8 +7,9 @@
  *
  * Three PLLs, fed by a 50 MHz crystal, and the clock generators that divide
  * them down. The registers keep what software writes and report the PLLs as
- * locked and the clocks as switched at once; no modelled device's timing
- * depends on them. The frequency counter does not count.
+ * locked and the clocks as switched at once. Of the clocks, the timing of a
+ * modelled device depends only on clk_i2s. The frequency counter does not
+ * count.
  *
  * Sources: the datasheet has no more than the blocks' addresses and names
  * Linux's driver as the reference (section 2.5.6), so the registers are
@@ -19,6 +20,8 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/host-utils.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/registerfields.h"
 #include "hw/misc/rp1_atomic.h"
 #include "hw/misc/rp1_clocks.h"
@@ -42,6 +45,7 @@ REG32(GPCLK_OE_CTRL,            0x000)
 REG32(CLK_SYS_CTRL,             0x014)
 REG32(CLK_SLOW_SYS_CTRL,        0x024)
 REG32(CLK_UART_CTRL,            0x054)
+REG32(CLK_I2S_CTRL,             0x0b4)
 REG32(CLK_GP5_SEL,              0x1d0)
 REG32(CLK_SYS_RESUS_CTRL,       0x20c)
 REG32(CLK_SLOW_SYS_RESUS_CTRL,  0x214)
@@ -63,6 +67,14 @@ FIELD(CLK_CTRL, AUXSRC, 5, 5)
 FIELD(CLK_CTRL, ENABLE, 11, 1)
 #define CLK_SYS_SRC_PLL_SYS     2
 #define CLK_UART_AUXSRC_XOSC    2
+enum {
+    CLK_I2S_AUXSRC_XOSC,
+    CLK_I2S_AUXSRC_PLL_AUDIO,
+    CLK_I2S_AUXSRC_PLL_AUDIO_SEC,
+};
+#define CLK_I2S_DIV_INT_MAX     0x10000     /* which DIV_INT has as 0 */
+
+#define XOSC_HZ                 (50 * 1000 * 1000)
 
 /* A PLL */
 REG32(PLL_CS,                   0x00)
@@ -126,14 +138,17 @@ static bool rp1_pll_has_reg(int block, hwaddr reg)
     return reg <= A_PLL_SEC || (reg == A_PLL_TERN && block == BLOCK_PLL_AUDIO);
 }
 
-static uint32_t rp1_pll_read(const uint32_t *regs, hwaddr reg)
+static bool rp1_pll_locked(const uint32_t *regs)
 {
     uint32_t pwr = regs[R_PLL_PWR];
 
+    return !FIELD_EX32(pwr, PLL_PWR, PD) && !FIELD_EX32(pwr, PLL_PWR, VCOPD);
+}
+
+static uint32_t rp1_pll_read(const uint32_t *regs, hwaddr reg)
+{
     if (reg == A_PLL_CS) {
-        return FIELD_DP32(regs[R_PLL_CS], PLL_CS, LOCK,
-                          !FIELD_EX32(pwr, PLL_PWR, PD) &&
-                          !FIELD_EX32(pwr, PLL_PWR, VCOPD));
+        return FIELD_DP32(regs[R_PLL_CS], PLL_CS, LOCK, rp1_pll_locked(regs));
     }
     return regs[reg / 4];
 }
@@ -159,6 +174,50 @@ static void rp1_pll_write(uint32_t *regs, hwaddr reg, RP1Atomic op,
         break;
     }
     regs[reg / 4] = value;
+}
+
+/* The rate of a PLL's core, before its outputs' dividers */
+static uint64_t rp1_pll_core_hz(const uint32_t *regs)
+{
+    uint64_t fbdiv = (uint64_t)(uint16_t)regs[R_PLL_FBDIV_INT] << 24 |
+                     regs[R_PLL_FBDIV_FRAC];
+
+    return rp1_pll_locked(regs) ? muldiv64(fbdiv, XOSC_HZ, 1 << 24) : 0;
+}
+
+/* The period of clk_i2s, as a Clock has it: 0 when it is stopped */
+static uint64_t rp1_clk_i2s_period(const RP1ClocksState *s)
+{
+    const uint32_t *gen = &s->main[R_CLK_I2S_CTRL];
+    const uint32_t *pll = s->pll[BLOCK_PLL_AUDIO - BLOCK_PLL_SYS];
+    uint32_t div = gen[CLK_DIV_INT] % CLK_I2S_DIV_INT_MAX ?:
+                   CLK_I2S_DIV_INT_MAX;
+    uint64_t source_hz;
+
+    switch (FIELD_EX32(gen[CLK_CTRL], CLK_CTRL, AUXSRC)) {
+    case CLK_I2S_AUXSRC_XOSC:
+        source_hz = XOSC_HZ;
+        break;
+    case CLK_I2S_AUXSRC_PLL_AUDIO:
+        source_hz = rp1_pll_core_hz(pll);
+        div *= MAX(FIELD_EX32(pll[R_PLL_PRIM], PLL_PRIM, DIV1), 1) *
+               MAX(FIELD_EX32(pll[R_PLL_PRIM], PLL_PRIM, DIV2), 1);
+        break;
+    case CLK_I2S_AUXSRC_PLL_AUDIO_SEC:
+        source_hz = FIELD_EX32(pll[R_PLL_SEC], PLL_SEC, RST) ?
+                    0 : rp1_pll_core_hz(pll);
+        div *= MAX(FIELD_EX32(pll[R_PLL_SEC], PLL_SEC, DIV), 1);
+        break;
+    default:
+        source_hz = 0;
+        break;
+    }
+    /* No PLL is outside of these, and the result fits */
+    if (!FIELD_EX32(gen[CLK_CTRL], CLK_CTRL, ENABLE) || source_hz < 1000000 ||
+        source_hz > UINT32_MAX) {
+        return 0;
+    }
+    return muldiv64(CLOCK_PERIOD_1SEC, div, source_hz);
 }
 
 static uint64_t rp1_clocks_read(void *opaque, hwaddr offset, unsigned size)
@@ -249,6 +308,7 @@ static void rp1_clocks_write(void *opaque, hwaddr offset, uint64_t value,
         qemu_log_mask(LOG_UNIMP, "%s: unmodelled register 0x%05" HWADDR_PRIx
                       "\n", __func__, offset);
     }
+    clock_update(s->clk_i2s, rp1_clk_i2s_period(s));
 }
 
 static const MemoryRegionOps rp1_clocks_ops = {
@@ -308,6 +368,8 @@ static void rp1_clocks_reset_hold(Object *obj, ResetType type)
     sys[R_PLL_PRIM] = 5 << R_PLL_PRIM_DIV1_SHIFT |
                       1 << R_PLL_PRIM_DIV2_SHIFT | R_PLL_PRIM_PH_EN_MASK;
     sys[R_PLL_SEC] = R_PLL_SEC_IMPL_MASK | 8 << R_PLL_SEC_DIV_SHIFT;
+
+    clock_update(s->clk_i2s, rp1_clk_i2s_period(s));
 }
 
 static void rp1_clocks_init(Object *obj)
@@ -317,12 +379,23 @@ static void rp1_clocks_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &rp1_clocks_ops, s, "rp1.clocks",
                           RP1_CLOCKS_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+    s->clk_i2s = qdev_init_clock_out(DEVICE(obj), "i2s");
+}
+
+/* The clock's user has migrated its own copy */
+static int rp1_clocks_post_load(void *opaque, int version_id)
+{
+    RP1ClocksState *s = RP1_CLOCKS(opaque);
+
+    clock_set(s->clk_i2s, rp1_clk_i2s_period(s));
+    return 0;
 }
 
 static const VMStateDescription vmstate_rp1_clocks = {
     .name = TYPE_RP1_CLOCKS,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = rp1_clocks_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(main, RP1ClocksState, RP1_CLOCKS_MAIN_REGS / 4),
         VMSTATE_UINT32_ARRAY(video, RP1ClocksState, RP1_CLOCKS_VIDEO_REGS / 4),

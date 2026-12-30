@@ -111,10 +111,11 @@ ahead of a Pi 5. Its state is not migrated. On other hosts it is empty.
 
 **RP1** (`overlay/hw/misc/rp1.c`). A PCIe endpoint: BAR0 MSI-X, BAR1
 peripheral window, BAR2 SRAM. It has its own `rp1` bus with clocks, GPIO,
-six PL011s, I2C, SPI, ADC, PWM, SDIO, a Cadence GEM and two DWC3 USB
-controllers. Peripheral interrupt lines feed `rp1_update_vector`, which
+six PL011s, I2C, SPI, I2S, a DMA controller, ADC, PWM, SDIO, a Cadence GEM
+and two DWC3 USB controllers. Peripheral interrupt lines feed `rp1_update_vector`, which
 raises MSI-X. Bus masters see an `rp1.dma` address space: PCI memory below
-512 GiB and the SRAM at `0xc020000000`. `overlay/hw/misc/rp1_fdt.c` writes
+512 GiB and the SRAM at `0xc020000000`; the DMA controller sees the
+peripherals too, at `0xc040000000`. `overlay/hw/misc/rp1_fdt.c` writes
 its device-tree nodes.
 
 **Device models** are one file each under `overlay/hw/<subsystem>/`.
@@ -122,7 +123,7 @@ its device-tree nodes.
 | Models | Origin |
 | --- | --- |
 | `brcmstb_{l2_intc,gpio,pinctrl,i2c,reset,pcie}`, `bcm2712_{mip,sdhci,property}`, `bcm2711_{rng200,avs_monitor,emmc2}` | new, in `overlay/` |
-| `rp1*`, `dw_apb_ssi`, `cadence_gem_tsu` | new, in `overlay/` |
+| `rp1*`, `dw_apb_ssi`, `dw_axi_dmac`, `designware_i2s`, `cadence_gem_tsu` | new, in `overlay/` |
 | PL011, 16550, GIC, SDHCI, GEM, DWC3, DesignWare I2C, BCM283x systimer/PM/mbox/FB/OTP | QEMU's, some patched |
 
 `bcm2712-property` is a subclass of QEMU's `bcm2835-property`. The hook

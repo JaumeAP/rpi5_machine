@@ -51,5 +51,6 @@ regulator-fixed
 regulator-gpio
 shared-dma-pool
 simple-bus
+snps,axi-dma-1.01a
 snps,dwc3
 usb-nop-xceiv

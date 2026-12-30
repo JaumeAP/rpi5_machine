@@ -27,6 +27,7 @@
 #include "qemu/log.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
 #include "hw/misc/rp1.h"
@@ -82,6 +83,10 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_BUS_SIZE            (1 * TiB)
 #define RP1_BUS_PCIE_SIZE       (512 * GiB)     /* outbound, unchanged */
 #define RP1_BUS_SRAM_BASE       0xc020000000ULL
+#define RP1_BUS_PERIPH_BASE     0xc040000000ULL
+
+/* The DMA controller, DW_axi_dmac v1.02a-lp02: datasheet, chapter 9 */
+#define RP1_DMAC_VERSION        0x3130322a      /* "102*" */
 
 /* The SPI controllers, DW_apb_ssi v4.02a: datasheet, section 3.6 */
 #define RP1_SPI_VERSION         0x3430322a      /* "402*" */
@@ -128,9 +133,6 @@ static const struct {
     { "rp1.spi7",              0x06c000, RP1_BLOCK_SIZE },
     { "rp1.audio-in",          0x090000, RP1_BLOCK_SIZE },
     { "rp1.audio-out",         0x094000, RP1_BLOCK_SIZE },
-    { "rp1.i2s0",              0x0a0000, RP1_BLOCK_SIZE },
-    { "rp1.i2s1",              0x0a4000, RP1_BLOCK_SIZE },
-    { "rp1.i2s2",              0x0a8000, RP1_BLOCK_SIZE },
     { "rp1.timer",             0x0ac000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-monitor", 0x0c0000, RP1_BLOCK_SIZE },
     { "rp1.busfabric-axishim", 0x0c4000, RP1_BLOCK_SIZE },
@@ -151,7 +153,6 @@ static const struct {
     { "rp1.vbusctrl",          0x170000, RP1_BLOCK_SIZE },
     { "rp1.ticks",             0x174000, RP1_BLOCK_SIZE },
     { "rp1.pio",               0x178000, RP1_BLOCK_SIZE },
-    { "rp1.dma",               0x188000, RP1_BLOCK_SIZE },
     /*
      * Under the models, whose DWC3 has no device-mode registers: Linux
      * resets that side in DCTL, and waits for the bit to read as 0
@@ -161,13 +162,13 @@ static const struct {
 };
 
 const RP1SPIInfo rp1_spi_info[RP1_NUM_SPI] = {
-    [0] = { 0x050000, RP1_INT_SPI0, 4 },
-    [1] = { 0x054000, RP1_INT_SPI1, 3 },
-    [2] = { 0x058000, RP1_INT_SPI2, 2 },
-    [3] = { 0x05c000, RP1_INT_SPI3, 2 },
-    [5] = { 0x064000, RP1_INT_SPI5, 2 },
-    [6] = { 0x068000, RP1_INT_SPI6, 3 },
-    [8] = { 0x04c000, RP1_INT_SPI8, 2 },
+    [0] = { 0x050000, RP1_INT_SPI0, 4, RP1_DMA_SPI0_RX },
+    [1] = { 0x054000, RP1_INT_SPI1, 3, RP1_DMA_SPI1_RX },
+    [2] = { 0x058000, RP1_INT_SPI2, 2, RP1_DMA_SPI2_RX },
+    [3] = { 0x05c000, RP1_INT_SPI3, 2, RP1_DMA_SPI3_RX },
+    [5] = { 0x064000, RP1_INT_SPI5, 2, RP1_DMA_SPI5_RX },
+    [6] = { 0x068000, RP1_INT_SPI6, 3, RP1_DMA_SPI6_RX },
+    [8] = { 0x04c000, RP1_INT_SPI8, 2, RP1_DMA_SPI8_RX },
 };
 
 /*
@@ -378,6 +379,26 @@ static void rp1_map(RP1State *s, SysBusDevice *sbd, int n, hwaddr base)
                                 sysbus_mmio_get_region(sbd, n));
 }
 
+/*
+ * Connect the requests of @dev to interfaces @rx, which moves what it
+ * receives, and @rx + 1, which gives it what to transmit
+ */
+static void rp1_connect_dma(RP1State *s, DeviceState *dev, unsigned rx)
+{
+    static const char *const lines[DW_DMA_NUM_REQ_LINES] = {
+        [DW_DMA_REQ_BURST] = DW_AXI_DMAC_BURST_REQ,
+        [DW_DMA_REQ_SINGLE] = DW_AXI_DMAC_SINGLE_REQ,
+    };
+    DeviceState *dmac = DEVICE(&s->dmac);
+
+    for (int i = 0; i < DW_DMA_NUM_REQ_LINES; i++) {
+        qdev_connect_gpio_out_named(dev, "dma-rx", i,
+            qdev_get_gpio_in_named(dmac, lines[i], rx));
+        qdev_connect_gpio_out_named(dev, "dma-tx", i,
+            qdev_get_gpio_in_named(dmac, lines[i], rx + 1));
+    }
+}
+
 static bool rp1_realize_peripherals(RP1State *s, Error **errp)
 {
     DeviceState *dev = DEVICE(s);
@@ -457,6 +478,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
             }
             qdev_connect_gpio_out_named(DEVICE(sbd), "cs", cs, select);
         }
+        rp1_connect_dma(s, DEVICE(sbd), rp1_spi_info[i].dma_rx);
     }
 
     sbd = SYS_BUS_DEVICE(&s->adc);
@@ -528,6 +550,30 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
             sysbus_connect_irq(SYS_BUS_DEVICE(xhci), v, qdev_get_gpio_in(dev,
                 (i ? RP1_INT_USBHOST1_0 : RP1_INT_USBHOST0_0) + v));
         }
+    }
+
+    sbd = SYS_BUS_DEVICE(&s->dmac);
+    qdev_prop_set_uint32(DEVICE(sbd), "component-version", RP1_DMAC_VERSION);
+    object_property_set_link(OBJECT(sbd), "dma", OBJECT(&s->dmac_bus),
+                             &error_abort);
+    if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+        return false;
+    }
+    rp1_map(s, sbd, 0, RP1_DMA_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_DMA));
+
+    for (int i = 0; i < RP1_NUM_I2S; i++) {
+        sbd = SYS_BUS_DEVICE(&s->i2s[i]);
+        /* Datasheet, section 3.7: only the first makes the clocks */
+        qdev_prop_set_bit(DEVICE(sbd), "producer", i == 0);
+        qdev_prop_set_uint8(DEVICE(sbd), "channels", i == 2 ? 2 : 4);
+        qdev_connect_clock_in(DEVICE(sbd), "i2sclk", s->clocks.clk_i2s);
+        if (!qdev_realize(DEVICE(sbd), &s->bus, errp)) {
+            return false;
+        }
+        rp1_map(s, sbd, 0, RP1_I2S_BASE(i));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_I2S0 + i));
+        rp1_connect_dma(s, DEVICE(sbd), RP1_DMA_I2S_RX(i));
     }
     return true;
 }
@@ -631,6 +677,16 @@ static void rp1_realize(PCIDevice *pdev, Error **errp)
                              RP1_SRAM_SIZE);
     memory_region_add_subregion(&s->dma, RP1_BUS_SRAM_BASE, &s->dma_sram);
 
+    /* Of the masters, only the DMA controller has to do with peripherals */
+    memory_region_init(&s->dmac_bus, obj, "rp1.dmac-bus", RP1_BUS_SIZE);
+    memory_region_init_alias(&s->dmac_dma, obj, "rp1.dmac-dma", &s->dma, 0,
+                             RP1_BUS_SIZE);
+    memory_region_add_subregion_overlap(&s->dmac_bus, 0, &s->dmac_dma, 0);
+    memory_region_init_alias(&s->dmac_periph, obj, "rp1.dmac-periph",
+                             &s->periph, 0, RP1_PERIPH_SIZE);
+    memory_region_add_subregion_overlap(&s->dmac_bus, RP1_BUS_PERIPH_BASE,
+                                        &s->dmac_periph, 1);
+
     if (!rp1_realize_peripherals(s, errp) || !rp1_realize_unimp(s, errp)) {
         goto err_msix;
     }
@@ -693,6 +749,10 @@ static void rp1_init(Object *obj)
     object_initialize_child(obj, "gem", &s->gem, TYPE_CADENCE_GEM);
     for (int i = 0; i < RP1_NUM_USB; i++) {
         object_initialize_child(obj, "usb[*]", &s->usb[i], TYPE_USB_DWC3);
+    }
+    object_initialize_child(obj, "dmac", &s->dmac, TYPE_DW_AXI_DMAC);
+    for (int i = 0; i < RP1_NUM_I2S; i++) {
+        object_initialize_child(obj, "i2s[*]", &s->i2s[i], TYPE_DESIGNWARE_I2S);
     }
 }
 

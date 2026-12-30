@@ -9,6 +9,7 @@
 #ifndef HW_MISC_RP1_CLOCKS_H
 #define HW_MISC_RP1_CLOCKS_H
 
+#include "hw/core/clock.h"
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 #include "qemu/units.h"
@@ -24,13 +25,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(RP1ClocksState, RP1_CLOCKS)
 #define RP1_CLOCKS_PLL_REGS     0x1c
 #define RP1_CLOCKS_NUM_PLLS     3
 
-/* MMIO region 0: the five blocks, one after the other as in RP1's map */
+/*
+ * MMIO region 0: the five blocks, one after the other as in RP1's map.
+ * Clock output "i2s": clk_i2s, the I2S producer's bit clock.
+ */
 struct RP1ClocksState {
     /*< private >*/
     SysBusDevice parent_obj;
 
     /*< public >*/
     MemoryRegion iomem;
+    Clock *clk_i2s;
 
     uint32_t main[RP1_CLOCKS_MAIN_REGS / 4];
     uint32_t video[RP1_CLOCKS_VIDEO_REGS / 4];

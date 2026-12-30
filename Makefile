@@ -9,7 +9,7 @@
 BUILD_DIR   ?= build
 QEMU_SRC    := $(CURDIR)/qemu
 QEMU_BIN    := $(BUILD_DIR)/qemu-system-aarch64
-QTESTS      := raspi5b-test rp1-test bcm2711-emmc2-test
+QTESTS      := raspi5b-test rp1-test rp1-dma-test bcm2711-emmc2-test
 QTEST_BINS  := $(QTESTS:%=$(BUILD_DIR)/tests/qtest/%)
 DTMERGE     := $(BUILD_DIR)/dtmerge
 GUEST_DIR   := tests/guest
@@ -229,8 +229,8 @@ check-functional: build
 # Leaks are not checked: QEMU leaves its machine to the exit.
 FUZZ_BUILD_DIR ?= build-fuzz
 FUZZ_TIME      ?= 60
-FUZZ_TARGETS   := mbox pcie rp1 rp1-ethernet rp1-i2c rp1-sdio rp1-spi \
-                  rp1-uart rp1-usb sdhci soc
+FUZZ_TARGETS   := mbox pcie rp1 rp1-dma rp1-ethernet rp1-i2c rp1-sdio \
+                  rp1-spi rp1-uart rp1-usb sdhci soc
 FUZZ_RUNS      := $(FUZZ_TARGETS:%=fuzz-%)
 FUZZ_CONFIGURE_FLAGS := --cc=clang --cxx=clang++ --enable-fuzzing \
 	--enable-asan --enable-ubsan --without-default-devices \

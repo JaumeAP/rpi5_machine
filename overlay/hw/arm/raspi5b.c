@@ -745,6 +745,10 @@ static void raspi5b_machine_init(MachineState *machine)
         qdev_prop_set_chr(DEVICE(&s->rp1.uart[i]), "chardev",
                           serial_hd(RASPI5B_RP1_UART_SERIAL + i));
     }
+    for (int i = 0; machine->audiodev && i < RP1_NUM_I2S; i++) {
+        qdev_prop_set_string(DEVICE(&s->rp1.i2s[i]), "audiodev",
+                             machine->audiodev);
+    }
     qdev_realize(DEVICE(&s->rp1),
                  BUS(pci_bridge_get_sec_bus(PCI_BRIDGE(&s->soc.pcie[2].root))),
                  &error_fatal);
@@ -1089,6 +1093,8 @@ static void raspi5b_machine_class_init(ObjectClass *oc, const void *data)
     mc->auto_create_sdcard = true;
     /* PCI address 0 is decoded: RP1's peripherals are there on PCIe2 */
     mc->pci_allow_0_address = true;
+    /* What the RP1's I2S controllers play and record */
+    machine_add_audiodev_property(mc);
 
     object_class_property_add_bool(oc, "secure", raspi5b_get_secure,
                                    raspi5b_set_secure);

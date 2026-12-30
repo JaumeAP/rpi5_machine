@@ -95,6 +95,78 @@ def rp1():
     ]
 
 
+def dma():
+    spi, i2s, consumer, dmac = 2, 7, 8, 10      # SPI1, I2S0 and I2S1
+    # What the peripherals' registers are on the RP1's bus
+    spi_data, i2s_out, i2s_in = 0x40054060, 0x400a01c8, 0x400a41c0
+    bus = 0xc0 << 32
+    valid, last, notify = 1 << 63, 1 << 62, 1 << 58
+    to_peripheral, from_peripheral = 1 << 32, 2 << 32
+    keep_source, keep_destination = 1 << 4, 1 << 6
+
+    def item(source, destination, count, control):
+        return struct.pack("<QQQQQ", source, destination, count - 1,
+                           RAM + 0x10000, control | valid) + bytes(24)
+
+    def start(channel, *items, config=0):
+        base = 0x100 * (channel + 1)
+        config |= 15
+        return [*memory(*items), write(dmac, 0x10, 3),
+                write(dmac, base + 0x20, config),
+                write(dmac, base + 0x24, config >> 32),
+                write(dmac, base + 0x28, 0x10000),
+                write(dmac, base + 0x2c, RAM >> 32),
+                write(dmac, 0x18, 0x101 << channel)]
+
+    def status(channel):
+        base = 0x100 * (channel + 1)
+        return [read(dmac, offset) for offset in
+                (0x18, 0x30, *range(base, base + 0xa0, 4))]
+
+    loop = [write(spi, 0x00, 7 << 16 | 1 << 11), write(spi, 0x14, 20),
+            write(spi, 0x50, 32), write(spi, 0x54, 7), write(spi, 0x4c, 3),
+            write(spi, 0x08, 1), write(spi, 0x10, 1)]
+    play = [write(i2s, 0x34, 2), write(i2s, 0x4c, 11), write(i2s, 0x00, 1),
+            write(i2s, 0x08, 1), write(i2s, 0x200, 1 << 17),
+            write(i2s, 0x0c, 1)]
+    record = [write(consumer, 0x48, 3), write(consumer, 0x00, 1),
+              write(consumer, 0x04, 1), write(consumer, 0x200, 1 << 16)]
+    return [
+        *sweep(11, 0x80), *sweep(4, 0x100, (0x100,)),
+        # Memory to memory: one block, and a list with several widths
+        [write(dmac, 0x10, 3), write(dmac, 0x104, RAM >> 32),
+         write(dmac, 0x10c, RAM >> 32), write(dmac, 0x100, 0x20000),
+         write(dmac, 0x108, 0x30000), write(dmac, 0x110, 63),
+         write(dmac, 0x118, 4 << 8 | 2 << 11), write(dmac, 0x18, 0x101),
+         STEP, *status(0), write(dmac, 0x198, 0xffffffff)],
+        [*start(3, item(RAM + 0x20000, RAM + 0x30000, 13, notify | 3 << 11),
+                item(RAM + 0x20000, RAM + 0x40000, 9, last | 3 << 8)),
+         STEP, STEP, *status(3)],
+        # Suspended, resumed and aborted
+        [*start(1, item(RAM + 0x20000, RAM + 0x30000, 1 << 20, 0)),
+         write(dmac, 0x18, 0x2020000), STEP, write(dmac, 0x18, 0x2000000),
+         STEP, write(dmac, 0x248, 1), write(dmac, 0x1c, 0x202), *status(1)],
+        # Both ways through an SPI controller's loop
+        [*start(0, item(bus | spi_data, RAM + 0x30000, 100,
+                        last | keep_source | 2 << 14),
+                config=from_peripheral | 0x0e << 4),
+         *start(1, item(RAM + 0x20000, bus | spi_data, 100,
+                        last | keep_destination | 2 << 18),
+                config=to_peripheral | 0x0f << 11),
+         STEP, *loop, STEP, STEP, STEP, *status(0), *status(1)],
+        # Sound out and in, with codec clocks
+        [*start(2, item(RAM + 0x20000, bus | i2s_out, 200,
+                        last | keep_destination | 1 << 8 | 1 << 11 | 1 << 18),
+                config=to_peripheral | 0x20 << 11),
+         *play, STEP, STEP, *status(2), read(i2s, 0x38), write(i2s, 0, 0)],
+        [*start(4, item(bus | i2s_in, RAM + 0x30000, 200,
+                        last | keep_source | 2 << 8 | 2 << 11 | 1 << 14),
+                config=from_peripheral | 0x21 << 4),
+         *record, *[STEP] * 5, *status(4), read(consumer, 0x38),
+         read(consumer, 0x20), read(consumer, 0x24), read(consumer, 0x40)],
+    ]
+
+
 def ethernet():
     enable, start = 0x1c, 0x21c         # with the MDIO port
     setup = [write(0, 0x04, 1 << 17 | 1 << 4 | 1 << 1),
@@ -531,7 +603,8 @@ def pcie():
     ]
 
 
-TARGETS = {"mbox": mbox, "pcie": pcie, "rp1": rp1, "rp1-ethernet": ethernet,
+TARGETS = {"mbox": mbox, "pcie": pcie, "rp1": rp1, "rp1-dma": dma,
+           "rp1-ethernet": ethernet,
            "rp1-i2c": i2c, "rp1-sdio": sdio, "rp1-spi": spi,
            "rp1-uart": uart, "rp1-usb": usb, "sdhci": sdhci, "soc": soc}
 

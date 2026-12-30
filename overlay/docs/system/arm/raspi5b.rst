@@ -132,7 +132,8 @@ Implemented devices
   for an acknowledgement. Peripherals without a model are placeholders
   named ``rp1.*`` under ``-d unimp``
 * The RP1's clocks: the three PLLs, which lock at once, and the clock
-  generators, as registers Linux's clock driver sets and reads back
+  generators, as registers Linux's clock driver sets and reads back; of
+  their rates, only that of the I2S clock has an effect
 * The RP1's 54 GPIOs, 0 to 27 on the 40-pin header, with their pads'
   pulls, overrides and edge and level interrupts; see `RP1 GPIO`_
 * The RP1's six PL011 UARTs, as the third to eighth serial ports: UART0,
@@ -140,7 +141,10 @@ Implemented devices
   them disabled until ``config.txt`` says ``dtparam=uart0`` or the like
 * The RP1's seven I2C controllers, for master transfers without DMA; see
   `RP1 I2C`_
-* The RP1's SPI masters, SPI0 to 3, 5, 6 and 8, without DMA; see `RP1 SPI`_
+* The RP1's SPI masters, SPI0 to 3, 5, 6 and 8; see `RP1 SPI`_
+* The RP1's DMA controller, with the requests of the SPI and I2S controllers
+* The RP1's three I2S controllers, with QEMU's audio as their codecs; see
+  `RP1 I2S`_
 * The RP1's ADC with its temperature sensor, its two PWMs, whose outputs do
   not reach the pins, and its two SD hosts; see `RP1 ADC and PWM`_ and
   `RP1 SD cards`_
@@ -157,8 +161,9 @@ with ``-d unimp``.
 Missing devices
 ---------------
 
-* The RP1's other peripherals: the SPI slaves (SPI4 and 7), DMA, I2S, the PIO,
-  video and the mailbox to its own processors
+* The RP1's other peripherals: the SPI slaves (SPI4 and 7), the PIO,
+  analogue audio, video and the mailbox to its own processors; and the DMA
+  requests of its UARTs, I2C, PWM and ADC
 * The Bluetooth radio on UARTA and the Wi-Fi radio on SDIO2
 * Power domains (only V3D's is driven by Linux on this SoC)
 * Display (HVS, HDMI), V3D and ISP
@@ -399,6 +404,35 @@ A frame takes no time. The controller ends a transfer, and deasserts its own
 chip select, when software reads the status register twice in a row, as it
 does to wait for the transfer's end; a real one does so as soon as the
 transmit FIFO is empty.
+
+RP1 I2S
+-------
+
+What the three controllers send is played by QEMU's audio, and what they
+receive is what it records. ``-audio`` chooses the host's sound system for
+the machine::
+
+    -audio driver=coreaudio
+    -audio driver=wav,path=out.wav,out.frequency=48000
+
+or ``-machine audiodev=`` one of several ``-audiodev``. Without any, QEMU
+takes the host's default as the guest starts to play; with ``-nodefaults``
+there is silence.
+
+I2S0, on GPIO 18 to 21 of the header, makes the bit and word clocks, at the
+rate that the RP1's clocks give it. I2S1 and I2S2 take them from a codec,
+whose rate is 48 kHz unless ``-global designware-i2s.sample-rate=`` says
+otherwise. Each of a controller's data lines is a stereo voice of its own.
+The codec itself, and its I2C control, have no model: a sound card without
+control, such as ``dtoverlay=hifiberry-dac`` in ``config.txt``, works with
+``scripts/rpi5-boot``.
+
+The sound keeps to the guest's clock, in steps of a millisecond. Where a real
+controller has silence or an overrun as soon as its FIFOs run out, the model
+lets the guest be up to 20 ms late.
+
+The built-in device tree describes neither the I2S controllers nor the DMA
+controller.
 
 RP1 ADC and PWM
 ---------------
@@ -684,11 +718,9 @@ firmware does before it starts the OS:
   default, for that supply;
 * the node ``ethernet0`` names gets the board's Ethernet address in
   ``local-mac-address``;
-* the RP1's SPI controllers lose their ``dmas``, since Linux's driver waits
-  for the RP1's DMA controller, which has no model, while they name it
 * nodes of devices that are not modelled yet get ``status = "disabled"``,
   as does the firmware's framebuffer, whose Linux driver takes a channel
-  of the DMA controller, and CPU nodes of cores ``-smp`` leaves out
+  of the system DMA controller, and CPU nodes of cores ``-smp`` leaves out
   ``status = "fail"``.
 
 Every reset gives the next boot its own tree, as the firmware writes one

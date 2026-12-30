@@ -105,9 +105,9 @@ static const char *const raspi5b_unmodelled_compatibles[] = {
      */
     "brcm,bcm2708-fb",
     /* The RP1's peripherals */
+    "raspberrypi,rp1-audio-out",
     "raspberrypi,rp1-mbox",
     "raspberrypi,rp1-pio",
-    "snps,axi-dma-1.01a",
     /*
      * Behind modelled devices: the Bluetooth radio on UARTA, the Wi-Fi
      * radio on SDIO2
@@ -724,23 +724,6 @@ static void raspi5b_fdt_mac(const Raspi5bMachineState *s, void *fdt)
 }
 
 /*
- * The RP1's SPI controllers do without DMA while the tree names no channel,
- * but Linux's driver waits for a named one whose controller is disabled.
- */
-static void raspi5b_fdt_spi_dma(void *fdt)
-{
-    g_auto(GStrv) paths = qemu_fdt_node_path(fdt, NULL, "snps,dw-apb-ssi",
-                                             &error_fatal);
-
-    for (char **path = paths; *path; path++) {
-        int node = fdt_path_offset(fdt, *path);
-
-        fdt_delprop(fdt, node, "dmas");
-        fdt_delprop(fdt, node, "dma-names");
-    }
-}
-
-/*
  * A tree for the other stepping boots, but with UART10's interrupt and pin
  * settings that go nowhere: say so
  */
@@ -788,5 +771,4 @@ void raspi5b_modify_dtb(const struct arm_boot_info *info, void *fdt)
             qemu_fdt_setprop_string(fdt, *path, "status", "disabled");
         }
     }
-    raspi5b_fdt_spi_dma(fdt);
 }

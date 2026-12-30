@@ -23,9 +23,10 @@
  *   read many times in a row, as by software that sends and ignores what it
  *   receives.
  *
- * Not modelled: DMA requests, the dual and quad SPI formats, the Microwire
- * control frames, slave operation, and other masters on the bus. The clock's
- * rate, polarity and phase make no difference to a QEMU device.
+ * Not modelled: EEPROM reads whose data a DMA controller takes, the dual and
+ * quad SPI formats, the Microwire control frames, slave operation, and other
+ * masters on the bus. The clock's rate, polarity and phase make no difference
+ * to a QEMU device.
  */
 
 #include "qemu/osdep.h"
@@ -89,6 +90,9 @@ REG32(RXUICR,                   0x40)
 REG32(MSTICR,                   0x44)
 REG32(ICR,                      0x48)
 REG32(DMACR,                    0x4c)
+    FIELD(DMACR, RDMAE, 0, 1)
+    FIELD(DMACR, TDMAE, 1, 1)
+#define DMACR_WMASK             0x3
 REG32(DMATDLR,                  0x50)
 REG32(DMARDLR,                  0x54)
 REG32(IDR,                      0x58)
@@ -116,9 +120,19 @@ static uint32_t dw_apb_ssi_risr(DWAPBSSIState *s)
     return risr;
 }
 
-static void dw_apb_ssi_update_irq(DWAPBSSIState *s)
+/* Drive the interrupt and the DMA requests, which follow the FIFOs' levels */
+static void dw_apb_ssi_update(DWAPBSSIState *s)
 {
+    bool tx = s->enabled && FIELD_EX32(s->dmacr, DMACR, TDMAE);
+    bool rx = s->enabled && FIELD_EX32(s->dmacr, DMACR, RDMAE);
+    uint32_t tx_used = fifo32_num_used(&s->tx_fifo);
+    uint32_t rx_used = fifo32_num_used(&s->rx_fifo);
+
     qemu_set_irq(s->irq, !!(dw_apb_ssi_risr(s) & s->imr));
+    qemu_set_irq(s->dma_tx[DW_DMA_REQ_BURST], tx && tx_used <= s->dmatdlr);
+    qemu_set_irq(s->dma_tx[DW_DMA_REQ_SINGLE], tx && tx_used < s->fifo_depth);
+    qemu_set_irq(s->dma_rx[DW_DMA_REQ_BURST], rx && rx_used > s->dmardlr);
+    qemu_set_irq(s->dma_rx[DW_DMA_REQ_SINGLE], rx && rx_used);
 }
 
 static void dw_apb_ssi_update_cs(DWAPBSSIState *s)
@@ -230,7 +244,7 @@ static void dw_apb_ssi_run(DWAPBSSIState *s)
             break;
         }
     }
-    dw_apb_ssi_update_irq(s);
+    dw_apb_ssi_update(s);
 }
 
 /*
@@ -258,7 +272,7 @@ static uint32_t dw_apb_ssi_read_dr(DWAPBSSIState *s)
                       __func__);
         if (s->enabled) {
             s->latched |= R_INT_RXU_MASK;
-            dw_apb_ssi_update_irq(s);
+            dw_apb_ssi_update(s);
         }
         return 0;
     }
@@ -314,7 +328,7 @@ static uint32_t dw_apb_ssi_clear(DWAPBSSIState *s, uint32_t bits)
     bool active = s->latched & bits;
 
     s->latched &= ~bits;
-    dw_apb_ssi_update_irq(s);
+    dw_apb_ssi_update(s);
     return active;
 }
 
@@ -436,7 +450,7 @@ static void dw_apb_ssi_enable(DWAPBSSIState *s, bool enable)
         s->polls = 0;
         dw_apb_ssi_set_transferring(s, false);
     }
-    dw_apb_ssi_update_irq(s);
+    dw_apb_ssi_update(s);
 }
 
 static void dw_apb_ssi_write(void *opaque, hwaddr offset, uint64_t value,
@@ -479,30 +493,30 @@ static void dw_apb_ssi_write(void *opaque, hwaddr offset, uint64_t value,
         /* A level the FIFO cannot reach leaves the old one, for both */
         if (value < s->fifo_depth) {
             s->txftlr = value;
-            dw_apb_ssi_update_irq(s);
+            dw_apb_ssi_update(s);
         }
         break;
     case A_RXFTLR:
         if (value < s->fifo_depth) {
             s->rxftlr = value;
-            dw_apb_ssi_update_irq(s);
+            dw_apb_ssi_update(s);
         }
         break;
     case A_IMR:
         s->imr = value & IMR_RESET;
-        dw_apb_ssi_update_irq(s);
+        dw_apb_ssi_update(s);
         break;
     case A_DMACR:
-        s->dmacr = value & 3;
-        if (s->dmacr) {
-            qemu_log_mask(LOG_UNIMP, "%s: DMA requests\n", __func__);
-        }
+        s->dmacr = value & DMACR_WMASK;
+        dw_apb_ssi_update(s);
         break;
     case A_DMATDLR:
         s->dmatdlr = value % s->fifo_depth;
+        dw_apb_ssi_update(s);
         break;
     case A_DMARDLR:
         s->dmardlr = value % s->fifo_depth;
+        dw_apb_ssi_update(s);
         break;
     case A_DR0 ... A_DR35:
         dw_apb_ssi_write_dr(s, value);
@@ -574,7 +588,7 @@ static void dw_apb_ssi_reset_hold(Object *obj, ResetType type)
     DWAPBSSIState *s = DW_APB_SSI(obj);
 
     dw_apb_ssi_update_cs(s);
-    dw_apb_ssi_update_irq(s);
+    dw_apb_ssi_update(s);
 }
 
 static void dw_apb_ssi_realize(DeviceState *dev, Error **errp)
@@ -607,6 +621,10 @@ static void dw_apb_ssi_init(Object *obj)
                           DW_APB_SSI_SIZE);
     sysbus_init_mmio(sbd, &s->mmio);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), s->dma_tx, "dma-tx",
+                             DW_DMA_NUM_REQ_LINES);
+    qdev_init_gpio_out_named(DEVICE(obj), s->dma_rx, "dma-rx",
+                             DW_DMA_NUM_REQ_LINES);
 }
 
 static void dw_apb_ssi_finalize(Object *obj)

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jaume Puig <67775269+JaumeAP@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:27:42 +0100
+Subject: [PATCH] hw/audio: Add the DesignWare I2S controller
+
+The Synopsys DesignWare I2S controller, whose channels, FIFO depth and
+clock role are properties. It plays and records with QEMU's audio. The
+RP1 of a Raspberry Pi 5 has three.
+---
+ hw/audio/Kconfig      | 3 +++
+ hw/audio/meson.build  | 1 +
+ hw/audio/trace-events | 7 +++++++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/hw/audio/Kconfig b/hw/audio/Kconfig
+index ed93fa26..9d18bb59 100644
+--- a/hw/audio/Kconfig
++++ b/hw/audio/Kconfig
+@@ -51,3 +51,6 @@ config VIRTIO_SND
+     bool
+     default y
+     depends on VIRTIO
++
++config DESIGNWARE_I2S
++    bool
+diff --git a/hw/audio/meson.build b/hw/audio/meson.build
+index 3312bcec..cb9fa73c 100644
+--- a/hw/audio/meson.build
++++ b/hw/audio/meson.build
+@@ -4,6 +4,7 @@ system_ss.add(when: 'CONFIG_ADLIB', if_true: files('fmopl.c', 'adlib.c'))
+ system_ss.add(when: 'CONFIG_ASC', if_true: files('asc.c'))
+ system_ss.add(when: 'CONFIG_CS4231', if_true: files('cs4231.c'))
+ system_ss.add(when: 'CONFIG_CS4231A', if_true: files('cs4231a.c'))
++system_ss.add(when: 'CONFIG_DESIGNWARE_I2S', if_true: files('designware_i2s.c'))
+ system_ss.add(when: 'CONFIG_ES1370', if_true: files('es1370.c'))
+ system_ss.add(when: 'CONFIG_GUS', if_true: files('gus.c', 'gusemu_hal.c', 'gusemu_mixer.c'))
+ system_ss.add(when: 'CONFIG_HDA', if_true: files('intel-hda.c', 'hda-codec.c'))
+diff --git a/hw/audio/trace-events b/hw/audio/trace-events
+index 30f59215..9856c13e 100644
+--- a/hw/audio/trace-events
++++ b/hw/audio/trace-events
+@@ -61,3 +61,10 @@ virtio_snd_handle_event(void) "event queue callback called"
+ virtio_snd_pcm_stream_flush(uint32_t stream) "flushing stream %"PRIu32
+ virtio_snd_handle_tx_xfer(void) "tx queue callback called"
+ virtio_snd_handle_rx_xfer(void) "rx queue callback called"
++
++# designware_i2s.c
++designware_i2s_read(uint64_t offset, uint32_t value) "[0x%03" PRIx64 "] -> 0x%08" PRIx32
++designware_i2s_write(uint64_t offset, uint64_t value) "[0x%03" PRIx64 "] <- 0x%08" PRIx64
++designware_i2s_rate(uint32_t rate) "%" PRIu32 " frames a second"
++designware_i2s_transmit(int channel, uint32_t left, uint32_t right) "channel %d: 0x%08" PRIx32 " 0x%08" PRIx32
++designware_i2s_receive(int channel, uint32_t left, uint32_t right) "channel %d: 0x%08" PRIx32 " 0x%08" PRIx32
