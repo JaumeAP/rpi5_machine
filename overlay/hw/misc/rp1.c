@@ -128,8 +128,8 @@ static const struct {
     { "rp1.otp",               0x00c000, RP1_BLOCK_SIZE },
     { "rp1.power",             0x010000, RP1_BLOCK_SIZE },
     { "rp1.resets",            0x014000, RP1_BLOCK_SIZE },
-    { "rp1.spi4",              0x060000, RP1_BLOCK_SIZE },
-    { "rp1.spi7",              0x06c000, RP1_BLOCK_SIZE },
+    { "rp1.spi4",              RP1_SPI4_BASE, RP1_BLOCK_SIZE },
+    { "rp1.spi7",              RP1_SPI7_BASE, RP1_BLOCK_SIZE },
     { "rp1.audio-in",          0x090000, RP1_BLOCK_SIZE },
     { "rp1.audio-out",         0x094000, RP1_BLOCK_SIZE },
     { "rp1.timer",             0x0ac000, RP1_BLOCK_SIZE },
@@ -547,7 +547,7 @@ static bool rp1_realize_peripherals(RP1State *s, Error **errp)
             return false;
         }
         rp1_map(s, sbd, 0, RP1_UART_BASE(i));
-        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_INT_UART(i)));
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dev, RP1_UART_IRQ(i)));
     }
 
     for (int i = 0; i < RP1_NUM_I2C; i++) {

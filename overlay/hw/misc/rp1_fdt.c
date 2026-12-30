@@ -193,7 +193,7 @@ static void rp1_fdt_uart(void *fdt, const char *pcie, uint32_t clocks, int n)
                                          RP1_UART_BASE(n), RP1_FDT_BLOCK_SIZE);
 
     qemu_fdt_setprop(fdt, path, "compatible", compatible, sizeof(compatible));
-    qemu_fdt_setprop_cells(fdt, path, "interrupts", RP1_INT_UART(n),
+    qemu_fdt_setprop_cells(fdt, path, "interrupts", RP1_UART_IRQ(n),
                            IRQ_TYPE_LEVEL_HIGH);
     qemu_fdt_setprop_cells(fdt, path, "clocks", clocks, RP1_CLK_UART,
                            clocks, RP1_CLK_SYS);

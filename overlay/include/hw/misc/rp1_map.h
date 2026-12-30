@@ -44,6 +44,9 @@
 #define RP1_SYSCFG_BASE         0x008000
 #define RP1_CLOCKS_BASE         0x018000
 #define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
+/* The SPI slaves, which have no model */
+#define RP1_SPI4_BASE           0x060000
+#define RP1_SPI7_BASE           0x06c000
 #define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_PWM_BASE(n)         (0x098000 + (n) * RP1_BLOCK_SIZE)
 #define RP1_I2S_BASE(n)         (0x0a0000 + (n) * RP1_BLOCK_SIZE)
@@ -87,7 +90,8 @@ enum {
     RP1_INT_SPI8 = 56,
     RP1_INT_SYSCFG = 58,
 };
-#define RP1_INT_UART(n)         ((n) ? RP1_INT_UART1 + (n) - 1 : RP1_INT_UART0)
+/* UART0 has RP1_INT_UART0; UARTs 1 to 5 follow RP1_INT_UART1 */
+#define RP1_UART_IRQ(n)         ((n) ? RP1_INT_UART1 + (n) - 1 : RP1_INT_UART0)
 
 /*
  * The DMA controller's handshake interface that receives from each I2S and
