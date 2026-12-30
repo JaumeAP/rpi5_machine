@@ -1,0 +1,13 @@
+{
+  "enabledPlugins": {
+    "architecture-skills@claude-architecture-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-architecture-skills": {
+      "source": {
+        "source": "directory",
+        "path": "./vendor/claude-architecture-skills"
+      }
+    }
+  }
+}
