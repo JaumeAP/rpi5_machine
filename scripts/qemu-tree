@@ -57,9 +57,11 @@ overlay_list() {
     (cd "$OVERLAY" && find . -name __pycache__ -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort)
 }
 
-# Relative link target from qemu/<rel> to overlay/<rel>
+# Relative link target from qemu/<rel> to overlay/<rel>: one "../" for each
+# directory of <rel> and one for qemu/ itself (macOS has no 'realpath -m')
 link_target() {
-    realpath -m --relative-to="$(dirname "$QEMU/$1")" "$OVERLAY/$1"
+    local slashes=${1//[!\/]/}
+    printf '%s../overlay/%s\n' "${slashes//\//../}" "$1"
 }
 
 is_applied() {
@@ -73,15 +75,16 @@ is_applied() {
 # lines are skipped: their hash abbreviation length depends on the clone.
 has_local_edits() {
     local -a files trees
-    local staged
-    mapfile -t files < <(patch_files "$1")
+    local staged f
+    files=()
+    while IFS= read -r f; do files+=("$f"); done < <(patch_files "$1")
     # Failing to stage means a later patch's lines were edited
-    staged=$(stage_trees "$(basename "$1")" "${files[@]}" 2>/dev/null) ||
+    staged=$(stage_trees "$(basename "$1")" ${files[@]+"${files[@]}"} 2>/dev/null) ||
         return 0
     read -ra trees <<<"$staged"
     ! cmp -s <(sed -n '/^diff --git /,$p' "$1" | grep -v '^index ') \
              <(qgit diff --no-color --no-ext-diff "${trees[@]}" -- \
-                   "${files[@]}" | grep -v '^index ')
+                   ${files[@]+"${files[@]}"} | grep -v '^index ')
 }
 
 # applied_revision <patch>: the recorded revision of <patch>, if any
@@ -122,7 +125,7 @@ stage_trees() {
             GIT_INDEX_FILE=$idx qgit apply --cached "$r"
         elif [ "$(basename "$p")" != "$name" ] &&
              r=$(applied_revision "$p") && touches_any "$r" "$@"; then
-            later=("$r" "${later[@]}")  # newest first, for reverting
+            later=("$r" ${later[@]+"${later[@]}"})  # newest first, for reverting
         fi
     done < <(patch_list)
     base=$(GIT_INDEX_FILE=$idx qgit write-tree)
@@ -138,8 +141,8 @@ stage_trees() {
             GIT_INDEX_FILE=$idx qgit update-index --force-remove -- "$f"
         fi
     done
-    for r in "${later[@]}"; do
-        GIT_INDEX_FILE=$idx qgit apply --cached --reverse "${inc[@]}" "$r" ||
+    for r in ${later[@]+"${later[@]}"}; do
+        GIT_INDEX_FILE=$idx qgit apply --cached --reverse ${inc[@]+"${inc[@]}"} "$r" ||
             die "cannot separate $name from the later $(basename "$r")," \
                 "which changes the same lines; edit the later patch instead"
     done
@@ -190,17 +193,17 @@ revert_carried() {
 # holds, together with every later recorded patch that shares a file with
 # one being undone (its hunks were made on top of it)
 revert_stale_records() {
-    local revert=${1:-revert_recorded} r p
+    local revert=${1:-revert_recorded} r p f
     local -a out=() files=()
     while IFS= read -r r; do
         p="$PATCHES/$(basename "$r")"
         if [ ! -f "$p" ] || ! cmp -s "$r" "$p" ||
            { [ ${#files[@]} -gt 0 ] && touches_any "$r" "${files[@]}"; }; then
-            out=("$r" "${out[@]}")
-            mapfile -t -O "${#files[@]}" files < <(patch_files "$r")
+            out=("$r" ${out[@]+"${out[@]}"})
+            while IFS= read -r f; do files+=("$f"); done < <(patch_files "$r")
         fi
     done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort)
-    for r in "${out[@]}"; do
+    for r in ${out[@]+"${out[@]}"}; do
         "$revert" "$r"
     done
 }
@@ -275,13 +278,13 @@ cmd_apply() {
     done < <(overlay_list)
 }
 
-# Symlinks in qemu/ that resolve into overlay/, including stale ones
+# Symlinks in qemu/ that 'apply' made into overlay/, including stale ones
 overlay_links() {
-    local link
+    local link rel
     while IFS= read -r -d '' link; do
-        case "$(realpath -m "$link")" in
-        "$OVERLAY"/*) printf '%s\n' "${link#"$QEMU"/}" ;;
-        esac
+        rel=${link#"$QEMU"/}
+        [ "$(readlink "$link")" != "$(link_target "$rel")" ] ||
+            printf '%s\n' "$rel"
     done < <(find "$QEMU" -path "$QEMU/.git" -prune -o -type l -print0)
 }
 
@@ -401,9 +404,11 @@ cmd_refresh() {
     { printf '%s\n\n' "$subject"; cat "$tmp/body"; } >"$tmp/msg"
 
     local -a files
-    mapfile -t files < <({ patch_files "$p"; [ $# -eq 0 ] ||
+    local f
+    files=()
+    while IFS= read -r f; do files+=("$f"); done < <({ patch_files "$p"; [ $# -eq 0 ] ||
                            printf '%s\n' "$@"; } | LC_ALL=C sort -u)
-    GIT_AUTHOR_DATE="$date" write_patch "$p" "$tmp/msg" "$author" "${files[@]}"
+    GIT_AUTHOR_DATE="$date" write_patch "$p" "$tmp/msg" "$author" ${files[@]+"${files[@]}"}
     record "$p"
     info refresh "$(basename "$p")"
 }
