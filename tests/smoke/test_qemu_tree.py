@@ -72,15 +72,19 @@ class QemuTreeTest(unittest.TestCase):
         self.git('add', 'other')
         self.git('commit', '-q', '-m', 'release')
 
+    def move_patched(self):
+        """Move HEAD with the patched files carried over."""
+        self.git('stash', '-q')
+        self.move()
+        self.git('stash', 'pop', '-q')
+
     def apply_old(self):
         self.patch(lines('one', 'old', 'three'))
         saved = os.path.join(self.root, 'patches', '0001-f.patch')
         with open(saved) as f:
             text = f.read()
         self.tree('apply')
-        self.git('stash', '-q')
-        self.move()
-        self.git('stash', 'pop', '-q')
+        self.move_patched()
         return saved, text
 
     def test_changed_patch_replaces_the_old_one(self):
@@ -126,17 +130,14 @@ class QemuTreeTest(unittest.TestCase):
         """Of two patches to neighbouring lines, which git cannot revert
         one by one, and of one changed or removed since"""
         self.patch(lines('one', 'old', 'three'))
-        self.tree('apply')
+        self.write('qemu/f', lines('one', 'old', 'three'))
+        self.git('add', 'f')
         self.write('qemu/f', lines('one', 'old', 'last'))
-        later = self.git('diff', '--', 'f').replace('-two\n', ' old\n')
-        later = later.replace('-three\n+old\n', '-three\n')
-        self.write('patches/0002-f.patch', later)
-        self.git('checkout', '--', 'f')
+        self.write('patches/0002-f.patch', self.git('diff', '--', 'f'))
+        self.git('reset', '-q', '--hard')
         self.tree('apply')
         self.assertEqual(self.read(), lines('one', 'old', 'last'))
-        self.git('stash', '-q')
-        self.move()
-        self.git('stash', 'pop', '-q')
+        self.move_patched()
         status = self.tree('status')
         self.assertRegex(status, r'applied +0001-f\.patch\n')
         self.assertRegex(status, r'applied +0002-f\.patch\n')

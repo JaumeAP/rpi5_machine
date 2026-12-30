@@ -6,6 +6,8 @@
 #
 #   python3 tests/smoke/fdt.py DTB          print the tree
 #   python3 tests/smoke/fdt.py OLD NEW      print what NEW changes in OLD
+#   python3 tests/smoke/fdt.py --enabled DTB
+#                                           list the devices left enabled
 
 import struct
 import sys

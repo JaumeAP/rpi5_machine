@@ -126,7 +126,7 @@ rebases cleanly onto new releases:
 | Register-level device tests | `overlay/tests/qtest/*-test.c` | `make check-qtest` |
 | Bare-metal guests and test suite over UART ([format](../tests/guest/README.md)) | `tests/guest/`, `tests/smoke/test_hello.py`, `test_suite.py` | `make check-smoke` |
 | The `-bios` handoff: firmware started at EL3 with the kernel, initrd and device tree where the Pi's firmware puts them | `tests/smoke/test_bios.py` | `make check-smoke` |
-| The machine on a Mac's own cores (`-accel hvf`): its entry level, CPU type and speed option; skipped on other hosts but for the option's range | `tests/smoke/test_hvf.py` | `make check-smoke` |
+| The machine on a Mac's own cores (`-accel hvf`): its entry level, CPU type and speed option; skipped on other hosts but for the ratio option's range and what it reads | `tests/smoke/test_hvf.py` | `make check-smoke` |
 | Kconfig resolves the machine's devices in a QEMU whose only board is `raspi5b` (configure only) | `tests/configs/raspi5b-only.mak` | `make check-minimal` |
 | The device tree the guest gets: each firmware change, the built-in tree against a checked-in dump (`raspi5b-builtin-tree.txt`), and what each boot gets across resets and migration | `tests/smoke/test_dtb.py` | `make check-smoke` |
 | Built-in device tree against the Linux bindings (dt-schema) | `tests/smoke/test_dt_schema.py` | `make check-dt` |
