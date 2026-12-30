@@ -1,0 +1,3 @@
+# Read by the firmware of the Raspberry Pi 5, and by rpi5-boot in the emulator.
+kernel=Image
+arm_64bit=1

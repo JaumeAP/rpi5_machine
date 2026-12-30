@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Image
+
+# By hand: builds the image without an application, boots it, and keeps the
+# compiler, the downloads and what was compiled in the release image-cache,
+# where scripts/rpi5-image takes them from.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build python3-venv device-tree-compiler mtools \
+            libglib2.0-dev libpixman-1-dev libfdt-dev libslirp-dev \
+            bc cmake cpio file rsync unzip
+
+      - name: Build the image
+        run: scripts/rpi5-image build "$RUNNER_TEMP/image"
+
+      - name: Boot it
+        run: make check-image IMAGE="$RUNNER_TEMP/image/buildroot/images/sdcard.img"
+
+      - name: Save the build in the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/rpi5-image pack "$RUNNER_TEMP/image"
+          gh release view image-cache >/dev/null 2>&1 ||
+            gh release create image-cache --prerelease --latest=false \
+              --title "Compiler and build cache of the image" \
+              --notes "Taken by scripts/rpi5-image. Not a release of the machine."
+          gh release upload image-cache --clobber \
+            "$RUNNER_TEMP/image/rpi5-image-cache.tar"

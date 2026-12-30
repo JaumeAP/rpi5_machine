@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Jaume Puig
+#
+# Build a Linux SD card image for a Raspberry Pi 5, the machine's or a real
+# one, with an application or without. See image/README.md.
+#
+#   scripts/rpi5-image build OUT [APP]    the image, OUT/buildroot/images/sdcard.img
+#   scripts/rpi5-image fetch OUT          what a release saved of a build, into OUT
+#   scripts/rpi5-image pack OUT           save it: OUT/rpi5-image-cache.tar
+#
+# OUT is a directory outside the repository. APP is a Buildroot external
+# tree, with an app.config whose lines are added to image/base.config and
+# win over it.
+set -eu
+
+usage() {
+    sed -n 's/^#   //p' "$0" >&2
+    exit 2
+}
+
+[ $# -ge 2 ] || usage
+top=$(cd "$(dirname "$0")/.." && pwd)
+command=$1
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+archive=rpi5-image-cache.tar
+url=https://github.com/JaumeAP/rpi5_machine/releases/download/image-cache/$archive
+
+fetch() {
+    # A pipe would hide that curl failed
+    curl -fsSL --retry 3 -o "$out/$archive" "$url" &&
+        tar -xf "$out/$archive" -C "$out"
+}
+
+case $command in
+build)
+    [ $# -le 3 ] || usage
+    # The compiler and the other downloads, and what is already compiled:
+    # ccache compiles again whatever has changed since.
+    export BR2_DL_DIR="$out/downloads" BR2_CCACHE_DIR="$out/ccache"
+    if [ ! -d "$BR2_DL_DIR" ]; then
+        fetch || echo "$0: no saved build: compiling everything" >&2
+    fi
+    mkdir -p "$BR2_DL_DIR" "$BR2_CCACHE_DIR"
+
+    git -C "$top" submodule update --init --depth 1 image/buildroot
+    external=$top/image
+    cp "$top/image/base.config" "$out/defconfig"
+    if [ $# -eq 3 ]; then
+        app=$(cd "$3" && pwd)
+        external=$external:$app
+        cat "$app/app.config" >>"$out/defconfig"
+        touch "$out/ccache/application"
+    fi
+    make -C "$top/image/buildroot" O="$out/buildroot" BR2_EXTERNAL="$external" \
+        BR2_DEFCONFIG="$out/defconfig" defconfig
+    make -C "$out/buildroot"
+    echo "image: $out/buildroot/images/sdcard.img"
+    ;;
+fetch)
+    fetch
+    ;;
+pack)
+    # The release is public, and an application may not be
+    if [ -e "$out/ccache/application" ]; then
+        echo "$0: $out has built an application, not packing it" >&2
+        exit 1
+    fi
+    tar -cf "$out/$archive" -C "$out" downloads ccache
+    echo "$out/$archive"
+    ;;
+*)
+    usage
+    ;;
+esac

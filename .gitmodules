@@ -13,3 +13,7 @@
 	path = rpi-utils
 	url = https://github.com/raspberrypi/utils.git
 	shallow = true
+[submodule "image/buildroot"]
+	path = image/buildroot
+	url = https://github.com/buildroot/buildroot.git
+	shallow = true
