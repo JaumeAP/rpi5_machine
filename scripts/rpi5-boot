@@ -404,6 +404,9 @@ def partitions(path):
         return parts + logical
 
 
+XZ_MAGIC = b"\xfd7zXZ\0"
+
+
 def check_image(path):
     """Refuse what QEMU's SD card cannot take, saying what to do"""
     if "@@" in path:
@@ -415,7 +418,7 @@ def check_image(path):
             size = image_size(image)
     except OSError as err:
         raise BootError(f"cannot read {path}: {err.strerror}") from None
-    for signature, what, fix in ((b"\xfd7zXZ\0", "xz", "xz -dk"),
+    for signature, what, fix in ((XZ_MAGIC, "xz", "xz -dk"),
                                  (b"\x1f\x8b", "gzip", "gunzip -k"),
                                  (b"PK\x03\x04", "zip", "unzip"),
                                  (b"QFI\xfb", "qcow2", "qemu-img convert "

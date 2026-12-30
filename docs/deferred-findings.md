@@ -18,3 +18,4 @@ Low findings of the reviews that were left for later, one per line.
 - `tests/os/sound.py`: a class for one instance, and another way of choosing the card than `stress.sh`.
 - `overlay/tests/qtest/raspi5b-test.c`: the `adma2` loop over 1 and 2 blocks tests one path twice, and the FIFO's error path is untested; pass a length in bytes, one block and 100.
 - `scripts/qtest-loop`: each TEST lists every program again; a test that hangs for good blocks its worker and prints nothing; the documented `raspi5b-test -l` needs `QTEST_QEMU_BINARY`.
+- `scripts/rpi5-vm`: a SIGHUP or SIGTERM while the card is made leaves the partial file behind; handle both as `rpi5-boot`'s `stop` does.

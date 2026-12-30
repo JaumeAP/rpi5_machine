@@ -275,8 +275,9 @@ the script says so and emulates the machine, which is slower.
 
 A Mac without Homebrew's `dtc` and `mtools` gets them built in `build-tools/`
 (`make tools`). The other build requirements above (a compiler, Python, ninja,
-pkg-config, GLib, pixman) still have to be there, as does libslirp on Linux, and the first build and
-`make vm` need the network.
+pkg-config, GLib, pixman) still have to be there, and on Linux libslirp if the
+machine is to have a network. The first build and `make vm` need the
+network.
 
 ### Booting an SD card image
 

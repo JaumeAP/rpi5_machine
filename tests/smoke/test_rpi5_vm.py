@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -65,6 +66,16 @@ class Card(Temporary):
         self.assertEqual(list(self.tmp.glob("card.img*")), [])
 
 
+class Redirects(unittest.TestCase):
+    def test_no_redirect_away_from_https(self):
+        request = urllib.request.Request("https://example.org/latest")
+        with self.assertRaisesRegex(vm.BootError, "https"):
+            vm.HttpsOnly().redirect_request(
+                request, None, 302, "Found", {}, "http://example.org/os")
+        self.assertIsNotNone(vm.HttpsOnly().redirect_request(
+            request, None, 302, "Found", {}, "https://example.org/os"))
+
+
 class Options(unittest.TestCase):
     def test_the_user_s_options_win(self):
         cases = [
@@ -73,7 +84,8 @@ class Options(unittest.TestCase):
             (["-M", "raspi5b,accel=tcg"], ["-m", "-audio"]),
             (["--machine", "raspi5b,secure=on"], ["-m", "-audio"]),
             (["-icount", "shift=auto"], ["-m", "-audio"]),
-            (["-audiodev", "none,id=a"], ["-m", "-accel"]),
+            (["-audio", "none"], ["-m", "-accel"]),
+            (["-M", "raspi5b,secure=yes"], ["-m", "-audio"]),
         ]
         with mock.patch.object(sys, "platform", "darwin"), \
                 mock.patch.object(vm, "virtualization_error",
