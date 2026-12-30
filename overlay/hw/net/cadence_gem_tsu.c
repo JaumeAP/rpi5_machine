@@ -18,9 +18,11 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "hw/core/registerfields.h"
 #include "hw/net/cadence_gem_tsu.h"
+#include "net/eth.h"
 
 REG32(TSU_CMP_NS,               0x0dc)
 REG32(TSU_CMP_SEC,              0x0e0)
@@ -144,6 +146,41 @@ void gem_tsu_set_error(CadenceGEMTSU *tsu, int64_t ppt)
     tsu->error_ppt = ppt;
     ptp_clock_set_oscillator(&tsu->clock, gem_tsu_now(), tsu->hz, ppt);
     gem_tsu_arm(tsu);
+}
+
+unsigned gem_ts_class(const uint8_t *buf, size_t len)
+{
+    size_t l3 = ETH_HLEN, l4;
+    uint16_t type, port;
+    uint8_t proto;
+
+    if (len < ETH_HLEN) {
+        return GEM_BD_TS_ALL;
+    }
+    type = lduw_be_p(buf + 12);
+    if (type == ETH_P_VLAN && len >= l3 + 4) {
+        type = lduw_be_p(buf + l3 + 2);
+        l3 += 4;
+    }
+    if (type == ETH_P_PTP && len > l3) {
+        /* PTP over Ethernet: message types below 8 are events */
+        return (buf[l3] & 0xf) < 8 ? GEM_BD_TS_PTP_EVENT : GEM_BD_TS_PTP;
+    }
+    if (type == ETH_P_IP && len >= l3 + 20) {
+        proto = buf[l3 + 9];
+        l4 = l3 + (buf[l3] & 0xf) * 4;
+    } else if (type == ETH_P_IPV6 && len >= l3 + 40) {
+        proto = buf[l3 + 6];
+        l4 = l3 + 40;
+    } else {
+        return GEM_BD_TS_ALL;
+    }
+    if (proto != IP_PROTO_UDP || len < l4 + 4) {
+        return GEM_BD_TS_ALL;
+    }
+    port = lduw_be_p(buf + l4 + 2);
+    return port == PTP_EVENT_PORT ? GEM_BD_TS_PTP_EVENT :
+           port == PTP_GENERAL_PORT ? GEM_BD_TS_PTP : GEM_BD_TS_ALL;
 }
 
 bool gem_tsu_has_reg(uint32_t offset)

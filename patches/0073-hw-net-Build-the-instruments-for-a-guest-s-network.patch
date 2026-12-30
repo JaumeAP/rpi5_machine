@@ -53,7 +53,7 @@ index f54b3808..049830b9 100644
      bool
  
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index b56b9920..3b63aa2a 100644
+index 3777d5c8..10e2cb11 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -29,6 +29,7 @@
@@ -64,7 +64,7 @@ index b56b9920..3b63aa2a 100644
  #include "migration/vmstate.h"
  #include "qapi/error.h"
  #include "qapi/qapi-builtin-type-infos.h"
-@@ -1202,7 +1203,7 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1196,7 +1197,7 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
      bool first_desc = true;
      int maf;
      int q = 0;
@@ -73,7 +73,7 @@ index b56b9920..3b63aa2a 100644
      size_t frame_len = size;
      bool stamped = false;
      PTPTime time;
-@@ -1573,9 +1574,12 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1567,9 +1568,12 @@ static void gem_transmit(CadenceGEMState *s)
                      qemu_receive_packet(qemu_get_queue(s->nic), s->tx_packet,
                                          total_bytes);
                  } else {

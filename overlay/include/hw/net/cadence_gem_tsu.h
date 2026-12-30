@@ -12,6 +12,21 @@
 #include "hw/net/ptp_message.h"
 #include "qemu/timer.h"
 
+/* Which frames have their time stored in their descriptors */
+enum {
+    GEM_BD_TS_NONE,
+    GEM_BD_TS_PTP_EVENT,
+    GEM_BD_TS_PTP,
+    GEM_BD_TS_ALL,
+};
+
+/*
+ * The first of these modes that takes a multicast frame, by its EtherType or
+ * its UDP port alone: also in a VLAN, after IPv4 options, and whatever the
+ * version of the message
+ */
+unsigned gem_ts_class(const uint8_t *buf, size_t len);
+
 /* The event registers: event and peer event messages, each way */
 #define GEM_TSU_NUM_EVENTS      4
 

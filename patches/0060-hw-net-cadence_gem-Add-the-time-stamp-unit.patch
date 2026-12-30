@@ -18,14 +18,14 @@ they are at 0x1f0 to 0x1fc.
 is, also while the machine runs, and "tsu-time" reads the unit's time with
 the virtual time it was read at, for tests that compare the two.
 ---
- hw/net/cadence_gem.c         | 229 ++++++++++++++++++++++++++++++++++++++++-
+ hw/net/cadence_gem.c         | 223 ++++++++++++++++++++++++++++++++++++++++-
  hw/net/meson.build           |   2 +-
  include/hw/net/cadence_gem.h |   6 ++
  tests/qtest/meson.build      |   2 +-
- 4 files changed, 233 insertions(+), 6 deletions(-)
+ 4 files changed, 227 insertions(+), 6 deletions(-)
 
 diff --git a/hw/net/cadence_gem.c b/hw/net/cadence_gem.c
-index d7b46ce8..6b2f0d40 100644
+index d7b46ce8..b3822633 100644
 --- a/hw/net/cadence_gem.c
 +++ b/hw/net/cadence_gem.c
 @@ -31,8 +31,12 @@
@@ -84,25 +84,17 @@ index d7b46ce8..6b2f0d40 100644
  REG32(RBQPH, 0x4d4)
  
  REG32(INT_Q1_ENABLE, 0x600)
-@@ -408,7 +419,17 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
+@@ -408,7 +419,9 @@ REG32(TYPE2_COMPARE_0_WORD_1, 0x704)
  
  #define DESC_1_TX_WRAP 0x40000000
  #define DESC_1_TX_LAST 0x00008000
 +#define DESC_1_TX_TS_VALID 0x00800000
-+
-+/* Which frames have their time stored in their descriptors */
-+enum {
-+    GEM_BD_TS_NONE,
-+    GEM_BD_TS_PTP_EVENT,
-+    GEM_BD_TS_PTP,
-+    GEM_BD_TS_ALL,
-+};
  
 +#define DESC_0_RX_TS_VALID 0x00000004
  #define DESC_0_RX_WRAP 0x00000002
  #define DESC_0_RX_OWNERSHIP 0x00000001
  
-@@ -495,6 +516,24 @@ static inline int gem_get_desc_len(CadenceGEMState *s, bool rx_n_tx)
+@@ -495,6 +508,24 @@ static inline int gem_get_desc_len(CadenceGEMState *s, bool rx_n_tx)
      return ret;
  }
  
@@ -127,7 +119,7 @@ index d7b46ce8..6b2f0d40 100644
  static inline unsigned rx_desc_get_wrap(uint32_t *desc)
  {
      return desc[0] & DESC_0_RX_WRAP ? 1 : 0;
-@@ -633,6 +672,13 @@ static void gem_init_register_masks(CadenceGEMState *s)
+@@ -633,6 +664,13 @@ static void gem_init_register_masks(CadenceGEMState *s)
          s->regs_wo[R_INT_Q1_ENABLE + i] = 0x00000CE6;
          s->regs_wo[R_INT_Q1_DISABLE + i] = 0x00000CE6;
      }
@@ -141,7 +133,7 @@ index d7b46ce8..6b2f0d40 100644
  }
  
  /*
-@@ -716,6 +762,64 @@ static void gem_update_int_status(CadenceGEMState *s)
+@@ -716,6 +754,66 @@ static void gem_update_int_status(CadenceGEMState *s)
      }
  }
  
@@ -164,6 +156,7 @@ index d7b46ce8..6b2f0d40 100644
 +{
 +    PTPFrame ptp;
 +    bool known = ptp_frame_parse(buf, len, &ptp);
++    unsigned class = GEM_BD_TS_ALL;
 +
 +    if (known && !ptp.multicast) {
 +        known = FIELD_EX32(s->regs[R_NWCTRL], NWCTRL, PTP_UNICAST_ENA) &&
@@ -176,16 +169,17 @@ index d7b46ce8..6b2f0d40 100644
 +    }
 +
 +    *time = ptp_clock_get(&s->tsu.clock, when);
-+    switch (mode) {
-+    case GEM_BD_TS_ALL:
-+        return true;
-+    case GEM_BD_TS_PTP:
-+        return known;
-+    case GEM_BD_TS_PTP_EVENT:
-+        return known && ptp.event;
-+    default:
++    if (mode == GEM_BD_TS_NONE) {
 +        return false;
 +    }
++    if (known) {
++        class = ptp.event ? GEM_BD_TS_PTP_EVENT : GEM_BD_TS_PTP;
++    }
++    if (len && (buf[0] & 1)) {
++        /* The descriptors take more for PTP than the event registers do */
++        class = MIN(class, gem_ts_class(buf, len));
++    }
++    return class <= mode;
 +}
 +
 +/* One-step operation: a Sync takes the time it leaves along */
@@ -206,7 +200,7 @@ index d7b46ce8..6b2f0d40 100644
  /*
   * gem_receive_updatestats:
   * Increment receive statistics.
-@@ -1089,6 +1193,10 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1089,6 +1187,10 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
      bool first_desc = true;
      int maf;
      int q = 0;
@@ -217,7 +211,7 @@ index d7b46ce8..6b2f0d40 100644
  
      /* Is this destination MAC address "for us" ? */
      maf = gem_mac_address_filter(s, buf);
-@@ -1174,6 +1282,13 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1174,6 +1276,13 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
          return -1;
      }
  
@@ -231,7 +225,7 @@ index d7b46ce8..6b2f0d40 100644
      while (bytes_to_copy) {
          hwaddr desc_addr;
  
-@@ -1195,6 +1310,10 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1195,6 +1304,10 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
          bytes_to_copy -= MIN(bytes_to_copy, rxbufsize);
  
          rx_desc_clear_control(s->rx_desc[q]);
@@ -242,7 +236,7 @@ index d7b46ce8..6b2f0d40 100644
  
          /* Update the descriptor.  */
          if (first_desc) {
-@@ -1204,6 +1323,9 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
+@@ -1204,6 +1317,9 @@ static ssize_t gem_receive(NetClientState *nc, const uint8_t *buf, size_t size)
          if (bytes_to_copy == 0) {
              rx_desc_set_eof(s->rx_desc[q]);
              rx_desc_set_length(s->rx_desc[q], size);
@@ -252,7 +246,7 @@ index d7b46ce8..6b2f0d40 100644
          }
          rx_desc_set_ownership(s->rx_desc[q]);
  
-@@ -1377,6 +1499,8 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1377,6 +1493,8 @@ static void gem_transmit(CadenceGEMState *s)
              if (tx_desc_get_last(desc)) {
                  uint32_t desc_first[DESC_MAX_NUM_WORDS];
                  hwaddr desc_addr = gem_get_tx_desc_addr(s, q);
@@ -261,7 +255,7 @@ index d7b46ce8..6b2f0d40 100644
  
                  /* Modify the 1st descriptor of this packet to be owned by
                   * the processor.
-@@ -1384,6 +1508,14 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1384,6 +1502,14 @@ static void gem_transmit(CadenceGEMState *s)
                  address_space_read(&s->dma_as, desc_addr,
                                     MEMTXATTRS_UNSPECIFIED, desc_first,
                                     sizeof(desc_first));
@@ -276,7 +270,7 @@ index d7b46ce8..6b2f0d40 100644
                  tx_desc_set_used(desc_first);
                  address_space_write(&s->dma_as, desc_addr,
                                      MEMTXATTRS_UNSPECIFIED, desc_first,
-@@ -1403,6 +1535,10 @@ static void gem_transmit(CadenceGEMState *s)
+@@ -1403,6 +1529,10 @@ static void gem_transmit(CadenceGEMState *s)
                  /* Handle interrupt consequences */
                  gem_update_int_status(s);
  
@@ -287,7 +281,7 @@ index d7b46ce8..6b2f0d40 100644
                  /* Is checksum offload enabled? */
                  if (FIELD_EX32(s->regs[R_DMACFG], DMACFG, TX_PBUF_CSUM_OFFLOAD)) {
                      net_checksum_calculate(s->tx_packet, total_bytes, CSUM_ALL);
-@@ -1523,6 +1659,12 @@ static void gem_reset(DeviceState *d)
+@@ -1523,6 +1653,12 @@ static void gem_reset(DeviceState *d)
          s->regs[R_DESCONF6] |= queues_mask;
      }
  
@@ -300,7 +294,7 @@ index d7b46ce8..6b2f0d40 100644
      /* Set MAC address */
      a = &s->conf.macaddr.a[0];
      s->regs[R_SPADDR1LO] = a[0] | (a[1] << 8) | (a[2] << 16) | (a[3] << 24);
-@@ -1639,6 +1781,9 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
+@@ -1639,6 +1775,9 @@ static uint64_t gem_read(void *opaque, hwaddr offset, unsigned size)
      s = opaque;
  
      shift = (offset & 3) * 8;
@@ -310,7 +304,7 @@ index d7b46ce8..6b2f0d40 100644
      offset >>= 2;
      retval = s->regs[offset];
  
-@@ -1693,6 +1838,10 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1693,6 +1832,10 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
      shift = (offset & 3) * 8;
      access_mask = MAKE_64BIT_MASK(shift, size * 8);
      write_val = (uint32_t)val << shift;
@@ -321,7 +315,7 @@ index d7b46ce8..6b2f0d40 100644
      offset >>= 2;
  
      /* Squash bits which are read only in write value */
-@@ -1750,6 +1899,9 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1750,6 +1893,9 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
          break;
      case R_IER:
          s->regs[R_IMR] &= ~write_val;
@@ -331,7 +325,7 @@ index d7b46ce8..6b2f0d40 100644
          gem_update_int_status(s);
          break;
      case R_JUMBO_MAX_LEN:
-@@ -1760,6 +1912,10 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
+@@ -1760,6 +1906,10 @@ static void gem_write(void *opaque, hwaddr offset, uint64_t val,
          gem_update_int_status(s);
          break;
      case R_IDR:
@@ -342,7 +336,7 @@ index d7b46ce8..6b2f0d40 100644
          s->regs[R_IMR] |= write_val;
          gem_update_int_status(s);
          break;
-@@ -1851,6 +2007,37 @@ static void gem_realize(DeviceState *dev, Error **errp)
+@@ -1851,6 +2001,37 @@ static void gem_realize(DeviceState *dev, Error **errp)
                    MAX_FRAME_SIZE);
          return;
      }
@@ -380,7 +374,7 @@ index d7b46ce8..6b2f0d40 100644
  }
  
  static void gem_init(Object *obj)
-@@ -1866,6 +2053,25 @@ static void gem_init(Object *obj)
+@@ -1866,6 +2047,25 @@ static void gem_init(Object *obj)
      sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
  }
  
@@ -406,7 +400,7 @@ index d7b46ce8..6b2f0d40 100644
  static const VMStateDescription vmstate_cadence_gem = {
      .name = "cadence_gem",
      .version_id = 5,
-@@ -1882,6 +2088,10 @@ static const VMStateDescription vmstate_cadence_gem = {
+@@ -1882,6 +2082,10 @@ static const VMStateDescription vmstate_cadence_gem = {
          VMSTATE_UINT32_2DARRAY_V(rx_desc, CadenceGEMState,
                                   MAX_PRIORITY_QUEUES, DESC_MAX_NUM_WORDS, 5),
          VMSTATE_END_OF_LIST(),
@@ -417,7 +411,7 @@ index d7b46ce8..6b2f0d40 100644
      }
  };
  
-@@ -1901,6 +2111,8 @@ static const Property gem_properties[] = {
+@@ -1901,6 +2105,8 @@ static const Property gem_properties[] = {
                         jumbo_max_len, 10240),
      DEFINE_PROP_BOOL("pcs-enabled", CadenceGEMState,
                         pcs_enabled, false),
@@ -426,7 +420,7 @@ index d7b46ce8..6b2f0d40 100644
      DEFINE_PROP_BOOL("phy-connected", CadenceGEMState, phy_connected, true),
      DEFINE_PROP_LINK("phy-consumer", CadenceGEMState, phy_consumer,
                       TYPE_CADENCE_GEM, CadenceGEMState *),
-@@ -1917,6 +2129,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
+@@ -1917,6 +2123,15 @@ static void gem_class_init(ObjectClass *klass, const void *data)
      device_class_set_props(dc, gem_properties);
      dc->vmsd = &vmstate_cadence_gem;
      device_class_set_legacy_reset(dc, gem_reset);

@@ -583,6 +583,29 @@ static void test_tsu_frames(void)
     ptp_test_quit(&t);
 }
 
+/* In a VLAN a descriptor takes the time, and the event registers do not */
+static void test_tsu_vlan(void)
+{
+    uint8_t frame[256];
+    uint64_t desc;
+    size_t len;
+    PTPTest t;
+
+    ptp_test_init(&t, PI5, "");
+    ring_setup(&t);
+    tsu_start(&t, 0x75, 0);
+    gem_writel(&t, IER, 0x03fc0000);
+    gem_writel(&t, RXBDCTRL, BDCTRL_TS_PTP_EVENT);
+    len = ptp_message(frame, L2_HDR, SYNC, 2, 1);
+    memmove(frame + 16, frame + 12, len - 12);
+    stw_be_p(frame + 12, 0x8100);
+    stw_be_p(frame + 14, 5);
+    desc = peer_send(&t, frame, len + 4);
+    g_assert_true(qtest_readl(t.qts, desc) & RX_TS_VALID);
+    g_assert_cmphex(gem_readl(&t, ISR), ==, 0);
+    ptp_test_quit(&t);
+}
+
 /* The time; asking for it takes 1 ns, since qtest only tells after a step */
 static int64_t time_now(PTPTest *t)
 {
@@ -1436,6 +1459,7 @@ int main(int argc, char **argv)
     qtest_add_func("/rp1-ptp/tsu/frequency", test_tsu_frequency);
     qtest_add_func("/rp1-ptp/tsu/interrupts", test_tsu_interrupts);
     qtest_add_func("/rp1-ptp/tsu/frames", test_tsu_frames);
+    qtest_add_func("/rp1-ptp/tsu/vlan", test_tsu_vlan);
     qtest_add_func("/rp1-ptp/fcs", test_fcs);
     qtest_add_func("/rp1-ptp/moving", test_moving);
     qtest_add_func("/rp1-ptp/master", test_master);

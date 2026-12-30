@@ -993,7 +993,9 @@ class ConfigTest(unittest.TestCase):
         """What rpi5-boot and the machine both have to know"""
         board = (ROOT / "overlay/hw/arm/raspi5b.c").read_text()
         for name, value in (("RASPI5B_DEFAULT_SERIAL", rb.MACHINE_SERIAL),
-                            ("REV_TYPE_5B", rb.BOARD_TYPE),
+                            ("REV_TYPE_5B", rb.BOARDS["pi5"].board_type),
+                            ("REV_TYPE_CM5_LITE",
+                             rb.BOARDS["cm5"].board_type),
                             ("RASPI5B_RSTS_PARTITION_BITS",
                              rb.RSTS_PARTITION_BITS)):
             with self.subTest(name=name):
