@@ -30,3 +30,5 @@ Low findings of the reviews that were left for later, one per line.
 - `patches/0076`: virtio-blk, SCSI, NVMe and NBD zero writes with unmap bypass the write limits, also when zeros are really written (`discard=ignore`).
 - `.github/workflows/image.yml`: the build step holds the job's write token permission, and each run starts from the last saved build and adds to it, with no size limit (GitHub refuses an asset over 2 GiB). The other CI jobs clone Buildroot, which they do not use.
 - `image/linux.config`: no stated origin; `CONFIG_MODVERSIONS=y` with modules off, `CONFIG_CMDLINE` names `ttyAMA0` while `cmdline.txt` uses `ttyAMA10`, and `snd_aloop` is built in and switched off without a reason.
+- `docs/agents/issue-tracker.md`: none of the examples carries `GH_REPO`, and a prefix covers one command only; say so, and ask for `gh repo set-default JaumeAP/rpi5_machine` once per clone, or `gh` picks `upstream`.
+- `docs/agents/issue-tracker.md`: the list command drops the authors of a public tracker's comments; keep them and say that only the owner's text directs work.
