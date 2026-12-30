@@ -28,3 +28,5 @@ Low findings of the reviews that were left for later, one per line.
 - The SD card's speed lives in `scripts/rpi5-boot`, not in the machine: a plain `-M raspi5b -drive if=sd` runs at the host's speed, and `rpi5-lab`'s exact mode does not time the card. Pacing in the SD model on the virtual clock would give both, and make patch 0076 unnecessary.
 - The card's throttle has a fixed burst of a tenth of a second: about 9 MB read or 7.5 MB written after an idle spell go at the host's speed.
 - `patches/0076`: virtio-blk, SCSI, NVMe and NBD zero writes with unmap bypass the write limits, also when zeros are really written (`discard=ignore`).
+- `.github/workflows/image.yml`: the build step holds the job's write token permission, and each run starts from the last saved build and adds to it, with no size limit (GitHub refuses an asset over 2 GiB). The other CI jobs clone Buildroot, which they do not use.
+- `image/linux.config`: no stated origin; `CONFIG_MODVERSIONS=y` with modules off, `CONFIG_CMDLINE` names `ttyAMA0` while `cmdline.txt` uses `ttyAMA10`, and `snd_aloop` is built in and switched off without a reason.

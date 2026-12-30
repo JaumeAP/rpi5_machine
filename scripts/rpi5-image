@@ -27,10 +27,18 @@ out=$(cd "$2" && pwd)
 archive=rpi5-image-cache.tar
 url=https://github.com/JaumeAP/rpi5_machine/releases/download/image-cache/$archive
 
+# The objects of the cache end up in programs that run here and in the image,
+# and a release's file can be replaced: only the one image/cache.sha256 names
+# is unpacked.
 fetch() {
+    if [ ! -f "$top/image/cache.sha256" ]; then
+        echo "$0: no image/cache.sha256 to check a saved build against" >&2
+        return 1
+    fi
     # A pipe would hide that curl failed
     curl -fsSL --retry 3 -o "$out/$archive" "$url" &&
-        tar -xf "$out/$archive" -C "$out"
+        (cd "$out" && sha256sum -c "$top/image/cache.sha256") &&
+        tar -xf "$out/$archive" -C "$out" downloads ccache
 }
 
 case $command in
@@ -51,7 +59,7 @@ build)
         app=$(cd "$3" && pwd)
         external=$external:$app
         cat "$app/app.config" >>"$out/defconfig"
-        touch "$out/ccache/application"
+        touch "$out/application"
     fi
     make -C "$top/image/buildroot" O="$out/buildroot" BR2_EXTERNAL="$external" \
         BR2_DEFCONFIG="$out/defconfig" defconfig
@@ -63,12 +71,13 @@ fetch)
     ;;
 pack)
     # The release is public, and an application may not be
-    if [ -e "$out/ccache/application" ]; then
+    if [ -e "$out/application" ]; then
         echo "$0: $out has built an application, not packing it" >&2
         exit 1
     fi
     tar -cf "$out/$archive" -C "$out" downloads ccache
     echo "$out/$archive"
+    (cd "$out" && sha256sum "$archive")
     ;;
 *)
     usage

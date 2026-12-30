@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   image:
+    # What is saved is for everybody: only what main builds
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     steps:
@@ -19,6 +21,7 @@ jobs:
         with:
           submodules: true
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -38,7 +41,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/rpi5-image pack "$RUNNER_TEMP/image"
+          # To be committed as image/cache.sha256
+          scripts/rpi5-image pack "$RUNNER_TEMP/image" | tee -a "$GITHUB_STEP_SUMMARY"
           gh release view image-cache >/dev/null 2>&1 ||
             gh release create image-cache --prerelease --latest=false \
               --title "Compiler and build cache of the image" \

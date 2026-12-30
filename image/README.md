@@ -10,7 +10,7 @@ Cortex-A76, to put an application in. `scripts/rpi5-image` builds it, and an app
 
 ```sh
 scripts/rpi5-image build ../image                  # the image alone
-scripts/rpi5-image build ../image path/to/app      # with an application
+scripts/rpi5-image build ../image-app path/to/app  # with an application
 make check-image IMAGE=../image/buildroot/images/sdcard.img
 ```
 
@@ -38,3 +38,12 @@ The release `image-cache` of this repository holds the compiler, the other downl
 without an application. `rpi5-image build` takes them when `OUT` is new, and compiles everything if there are none. The
 workflow *Image*, run by hand on GitHub, makes them again; run it after a change in this directory. `rpi5-image pack`
 refuses an `OUT` that has built an application, whose objects would be published.
+
+The saved build is used only if its SHA-256 is the one in `image/cache.sha256`: commit there the line that the workflow
+prints in its summary. Without that file, or with another sum, everything is compiled.
+
+## Updating
+
+The Buildroot submodule, the kernel commit in `base.config` and the patches and script that `base.config` takes from
+Buildroot's `board/` move together; `BR2_DOWNLOAD_FORCE_CHECK_HASHES` asks for the hash of the new kernel tarball. To
+save a changed kernel configuration to `linux.config`, run `make -C OUT/buildroot linux-update-defconfig`.
