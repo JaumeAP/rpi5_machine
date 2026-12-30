@@ -259,17 +259,12 @@ static void rp1_fdt_bridges(void *fdt, const char *pcie)
 
 void rp1_fdt_populate(void *fdt, const char *pcie)
 {
-    /* In the order of their addresses; SPI4 and SPI7 have no model */
-    static const uint8_t spi[] = { 8, 0, 1, 2, 3, 5, 6 };
+#define RP1_SPI_INDEX(n, base, irq, num_cs, dma_rx) n,
+    static const uint8_t spi[] = { RP1_SPI_CONTROLLERS(RP1_SPI_INDEX) };
+#undef RP1_SPI_INDEX
     const char *xosc_path = "/clock-50000000";
     uint32_t xosc = qemu_fdt_alloc_phandle(fdt);
     uint32_t clocks = qemu_fdt_alloc_phandle(fdt);
-    unsigned modelled = 0;
-
-    for (int i = 0; i < RP1_NUM_SPI; i++) {
-        modelled += rp1_spi_info[i].num_cs > 0;
-    }
-    assert(modelled == ARRAY_SIZE(spi));
 
     qemu_fdt_add_subnode(fdt, xosc_path);
     qemu_fdt_setprop_string(fdt, xosc_path, "compatible", "fixed-clock");
@@ -292,7 +287,6 @@ void rp1_fdt_populate(void *fdt, const char *pcie)
     for (int i = ARRAY_SIZE(spi) - 1; i >= 0; i--) {
         const RP1SPIInfo *info = &rp1_spi_info[spi[i]];
 
-        assert(info->num_cs);
         rp1_fdt_spi(fdt, pcie, clocks, info->base, info->irq, info->num_cs);
     }
     for (int i = RP1_NUM_UARTS - 1; i >= 0; i--) {

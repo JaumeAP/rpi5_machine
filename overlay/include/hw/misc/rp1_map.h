@@ -105,7 +105,29 @@ enum {
 /* RP1_CLK_ETH_TSU's rate in the Raspberry Pi's device tree */
 #define RP1_GEM_TSU_HZ          (50 * 1000 * 1000)
 
-/* The SPI controllers; the slaves, without a model, have no chip selects */
+#define RP1_SPI0_NUM_CS         4
+#define RP1_SPI1_NUM_CS         3
+#define RP1_SPI2_NUM_CS         2
+#define RP1_SPI3_NUM_CS         2
+#define RP1_SPI5_NUM_CS         2
+#define RP1_SPI6_NUM_CS         3
+#define RP1_SPI8_NUM_CS         2
+
+/*
+ * The SPI controllers, as X(index, base, interrupt, chip selects, DMA
+ * receive request), in the order of their addresses, which the device tree
+ * keeps. SPI4 and SPI7 are slaves, without a model.
+ */
+#define RP1_SPI_CONTROLLERS(X)                                               \
+    X(8, 0x04c000, RP1_INT_SPI8, RP1_SPI8_NUM_CS, RP1_DMA_SPI8_RX)           \
+    X(0, 0x050000, RP1_INT_SPI0, RP1_SPI0_NUM_CS, RP1_DMA_SPI0_RX)           \
+    X(1, 0x054000, RP1_INT_SPI1, RP1_SPI1_NUM_CS, RP1_DMA_SPI1_RX)           \
+    X(2, 0x058000, RP1_INT_SPI2, RP1_SPI2_NUM_CS, RP1_DMA_SPI2_RX)           \
+    X(3, 0x05c000, RP1_INT_SPI3, RP1_SPI3_NUM_CS, RP1_DMA_SPI3_RX)           \
+    X(5, 0x064000, RP1_INT_SPI5, RP1_SPI5_NUM_CS, RP1_DMA_SPI5_RX)           \
+    X(6, 0x068000, RP1_INT_SPI6, RP1_SPI6_NUM_CS, RP1_DMA_SPI6_RX)
+
+/* The same by index; the slaves have no chip selects */
 typedef struct RP1SPIInfo {
     uint32_t base;
     uint8_t irq;

@@ -156,36 +156,52 @@ static const struct {
     { "rp1.usbhost1",          RP1_USB_BASE(1), 1 * MiB },
 };
 
+#define RP1_SPI_INFO(n, base, irq, num_cs, dma_rx) \
+    [n] = { base, irq, num_cs, dma_rx },
 const RP1SPIInfo rp1_spi_info[RP1_NUM_SPI] = {
-    [0] = { 0x050000, RP1_INT_SPI0, 4, RP1_DMA_SPI0_RX },
-    [1] = { 0x054000, RP1_INT_SPI1, 3, RP1_DMA_SPI1_RX },
-    [2] = { 0x058000, RP1_INT_SPI2, 2, RP1_DMA_SPI2_RX },
-    [3] = { 0x05c000, RP1_INT_SPI3, 2, RP1_DMA_SPI3_RX },
-    [5] = { 0x064000, RP1_INT_SPI5, 2, RP1_DMA_SPI5_RX },
-    [6] = { 0x068000, RP1_INT_SPI6, 3, RP1_DMA_SPI6_RX },
-    [8] = { 0x04c000, RP1_INT_SPI8, 2, RP1_DMA_SPI8_RX },
+    RP1_SPI_CONTROLLERS(RP1_SPI_INFO)
 };
+#undef RP1_SPI_INFO
 
 /*
- * The header's pin for each chip select of an SPI controller and the pin's
- * function (datasheet, tables in sections 3.1 and 3.6.1). Those of SPI6 and
- * SPI8 are on banks 1 and 2, whose functions are not documented.
+ * The header's pin for each chip select of the controllers on the header,
+ * and the pin's function (datasheet, tables in sections 3.1 and 3.6.1).
+ * Those of SPI6 and SPI8 are on banks 1 and 2, whose functions are not
+ * documented, so they have none here.
  */
-static const struct {
+typedef struct RP1SPIPin {
     uint8_t pin;
     uint8_t func;
-} rp1_spi_cs[RP1_NUM_SPI][RP1_SPI_MAX_CS] = {
-    [0] = { { 8, 0 }, { 7, 0 }, { 3, 0 }, { 2, 0 } },
-    [1] = { { 18, 0 }, { 17, 0 }, { 16, 0 } },
-    [2] = { { 0, 8 }, { 24, 8 } },
-    [3] = { { 4, 8 }, { 25, 8 } },
-    [5] = { { 12, 8 }, { 26, 8 } },
+} RP1SPIPin;
+
+static const RP1SPIPin rp1_spi0_cs[] = {
+    { 8, 0 }, { 7, 0 }, { 3, 0 }, { 2, 0 },
+};
+static const RP1SPIPin rp1_spi1_cs[] = { { 18, 0 }, { 17, 0 }, { 16, 0 } };
+static const RP1SPIPin rp1_spi2_cs[] = { { 0, 8 }, { 24, 8 } };
+static const RP1SPIPin rp1_spi3_cs[] = { { 4, 8 }, { 25, 8 } };
+static const RP1SPIPin rp1_spi5_cs[] = { { 12, 8 }, { 26, 8 } };
+
+/* One pin for each chip select the controller has */
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(rp1_spi0_cs) != RP1_SPI0_NUM_CS);
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(rp1_spi1_cs) != RP1_SPI1_NUM_CS);
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(rp1_spi2_cs) != RP1_SPI2_NUM_CS);
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(rp1_spi3_cs) != RP1_SPI3_NUM_CS);
+QEMU_BUILD_BUG_ON(ARRAY_SIZE(rp1_spi5_cs) != RP1_SPI5_NUM_CS);
+
+/* NULL: not on the header */
+static const RP1SPIPin *const rp1_spi_cs[RP1_NUM_SPI] = {
+    [0] = rp1_spi0_cs,
+    [1] = rp1_spi1_cs,
+    [2] = rp1_spi2_cs,
+    [3] = rp1_spi3_cs,
+    [5] = rp1_spi5_cs,
 };
 
 /* Whether the controller's chip selects are at pins of the header */
 static bool rp1_spi_on_header(int i)
 {
-    return i <= 5;
+    return rp1_spi_cs[i] != NULL;
 }
 
 /*
