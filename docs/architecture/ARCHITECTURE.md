@@ -38,7 +38,7 @@ flowchart LR
 | --- | --- | --- |
 | `qemu/`, `rpi-utils/` submodules | `make setup` | `scripts/qemu-tree` stops if `qemu/` is not checked out (`check_tree`) |
 | Firmware and kernels | `scripts/firmware` | pinned by tag and commit, or SHA-256 |
-| Device-tree bindings | `Makefile` (`check-dt`) | refuses a directory it did not create |
+| Device-tree bindings | `Makefile` (`check-dt`) | refuses a non-empty directory it did not create |
 | Raspberry Pi OS image | `scripts/rpi5-vm` | SHA-256 published beside it |
 | dtc and mtools sources (macOS) | `scripts/host-tools` | pinned commit and SHA-256 |
 | mtools, libfdt, `fdtput` | `scripts/rpi5-boot` | raises `BootError`, exit status 1 |
@@ -117,7 +117,9 @@ and two DWC3 USB controllers. Peripheral interrupt lines feed `rp1_update_vector
 raises MSI-X. Bus masters see an `rp1.dma` address space: PCI memory below
 512 GiB and the SRAM at `0xc020000000`; the DMA controller sees the
 peripherals too, at `0xc040000000`. `overlay/hw/misc/rp1_fdt.c` writes
-its device-tree nodes.
+its device-tree nodes. The RP1's block offsets, interrupts and SPI
+controllers are in `overlay/include/hw/misc/rp1_map.h`, which `rp1_fdt.c` and
+the board also use; a new RP1 block goes there, not in `bcm2712_memmap`.
 
 **Device models** are one file each under `overlay/hw/<subsystem>/`.
 
@@ -150,7 +152,7 @@ the SD card image, and in build directories.
 | Reset status `PM_RSTS` | `bcm2835_powermgt` | yes | board overrides it for the first boot |
 | Reboot flags | `bcm2712-property` | until `raspi5b_bootloader` takes them | copied into `/chosen/bootloader/tryboot` |
 | Boot count | `Raspi5bMachineState` | yes, migrated | |
-| RTC time, alarm | `bcm2712-property` | yes | starts from QEMU's `-rtc` |
+| RTC time, alarm | `bcm2712-property` | yes, in a run; no across an `rpi5-boot` reboot | starts from QEMU's `-rtc` |
 | Clock rates, power domains | `bcm2712-property` | no | storage only; no device depends on the domains |
 | Device tree | built by `bcm2712_fdt_populate`, `raspi5b_fdt_*`, `rp1_fdt_populate`, or `-dtb` | copy restored each reset, then patched in place | |
 | SD card image | guest; `rpi5-boot` reads it between boots | persistent | the only persistent guest data |
@@ -304,8 +306,8 @@ models' trace points, `-s -S` for gdb (`docs/DEVELOPMENT.md`).
 * A guessed value is marked `Unverified (PLAN.md Pnn)` and a postponed fix
   `Deferred (PLAN.md Pnn)`; each names a row of `docs/PLAN.md` section 10.
 * A new source file needs: the file in `overlay/`, a patch with its build
-  glue, a qtest. A new SoC block also needs a `bcm2712_memmap` entry, wiring
-  in `bcm2712.c` and a device-tree node.
+  glue, a qtest. A new BCM2712 block also needs a `bcm2712_memmap` entry,
+  wiring in `bcm2712.c` and a device-tree node.
 
 ## 9. Unknowns
 

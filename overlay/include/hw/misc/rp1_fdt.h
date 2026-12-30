@@ -23,4 +23,11 @@ void rp1_fdt_populate(void *fdt, const char *pcie);
  */
 char *rp1_fdt_node_path(const char *pcie, const char *name);
 
+/*
+ * The path of the node of the peripheral at @offset in BAR1, of @type such
+ * as "serial" or "ethernet", as rp1_fdt_populate() names it; to be freed
+ */
+char *rp1_fdt_peripheral_path(const char *pcie, const char *type,
+                              uint32_t offset);
+
 #endif /* HW_MISC_RP1_FDT_H */
