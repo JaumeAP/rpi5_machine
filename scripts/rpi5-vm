@@ -13,26 +13,30 @@ and who has neither a password nor needs one for sudo, SPI, and a HiFiBerry
 DAC on the 40-pin header, for the sound. A card that is there is started as
 it is, never made again: to have a newer Raspberry Pi OS, name another DIR.
 
-The machine has 4 GiB of memory and the host's network. On a Mac it plays
+The machine has 4 GiB of memory and, on QEMU's default network, the
+host's. On a Mac it plays
 its sound, and is virtualized if the Mac can; elsewhere it is emulated,
 which is slower. Options after "--" go to QEMU after these, and win.
 """
 
 import argparse
 import hashlib
+import http.client
 import importlib.machinery
 import importlib.util
 import lzma
+import os
 import platform
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 PROG = "rpi5-vm"
 LATEST = "https://downloads.raspberrypi.com/raspios_lite_arm64_latest"
-XZ_MAGIC = b"\xfd7zXZ\0"
 CHUNK = 1 << 20
 CARD_SIZE = 4 << 30
 
@@ -61,10 +65,11 @@ CONFIG = b"\n[all]\ndtparam=spi=on\ndtoverlay=hifiberry-dac\n"
 
 # The calls that give the guest 40-bit addresses (qemu/target/arm/hvf) came
 # with macOS 13
+# QEMU needs the SDK of macOS 15.2 to have hvf, which takes macOS 14.5
 VIRTUALIZATION_NEEDS = (
-    "virtualization needs an Apple silicon Mac with macOS 13 or later, whose "
-    "hypervisor offers 40-bit addresses (a base M1 is reported to offer 36), "
-    "and a QEMU built with the SDK of macOS 15.2 or later")
+    "virtualization needs an Apple silicon Mac with macOS 14.5 or later, "
+    "whose hypervisor offers 40-bit addresses (a base M1 is reported to offer "
+    "36), and a QEMU built with the SDK of macOS 15.2 or later")
 
 
 def load_rpi5_boot():
@@ -97,38 +102,31 @@ class Hashed:
         return data
 
 
-def copy(source, card):
-    while chunk := source.read(CHUNK):
-        card.write(chunk)
-
-
 def download(card):
     """Write the latest Raspberry Pi OS Lite to @card"""
     with urllib.request.urlopen(LATEST, timeout=60) as response:
         # LATEST leads to the image by its name, whose own SHA-256 stays the
         # right one if a newer image comes meanwhile
         url = response.geturl()
+        if LATEST.startswith("https:") and not url.startswith("https:"):
+            raise BootError(f"{LATEST} leads away from https, to {url}")
         with urllib.request.urlopen(url + ".sha256", timeout=60) as published:
             expected = published.read().split()[0].decode()
-        size = int(response.headers["Content-Length"])
+        size = int(response.headers.get("Content-Length", 0))
         name = urllib.parse.urlsplit(url).path.rpartition("/")[2]
         log(f"downloading {name}, {size >> 20} MiB")
         source = Hashed(response)
         with lzma.open(source) as image:
-            copy(image, card)
+            shutil.copyfileobj(image, card, CHUNK)
     if source.sha256.hexdigest() != expected:
         raise BootError(f"{url} does not have the SHA-256 published for it")
 
 
 def copy_image(path, card):
     with open(path, "rb") as source:
-        compressed = source.read(len(XZ_MAGIC)) == XZ_MAGIC
-        source.seek(0)
-        if compressed:
-            with lzma.open(source) as image:
-                copy(image, card)
-        else:
-            copy(source, card)
+        compressed = source.read(6) == b"\xfd7zXZ\0"
+    with (lzma.open if compressed else open)(path, "rb") as source:
+        shutil.copyfileobj(source, card, CHUNK)
 
 
 def set_up(card):
@@ -146,9 +144,10 @@ def set_up(card):
 
 def make_card(card, image):
     """Make @card, from the file @image if there is one"""
-    partial = card.with_name(card.name + ".partial")
+    handle, partial = tempfile.mkstemp(dir=card.parent, suffix=".partial")
+    partial = Path(partial)
     try:
-        with open(partial, "wb") as out:
+        with open(handle, "wb") as out:
             if image:
                 copy_image(image, out)
             else:
@@ -157,7 +156,9 @@ def make_card(card, image):
                 raise BootError("the image does not fit in the card")
             out.truncate(CARD_SIZE)
         set_up(str(partial))
-        partial.rename(card)
+        if card.exists():
+            raise BootError(f"{card} appeared while it was being made")
+        os.replace(partial, card)
     finally:
         partial.unlink(missing_ok=True)
     log(f"{card} is ready; its first boot takes longer, to set it up")
@@ -165,8 +166,8 @@ def make_card(card, image):
 
 def virtualization_error(qemu):
     """Why @qemu cannot virtualize the machine on this Mac, or None"""
-    if platform.machine() != "arm64":
-        return "this is not an Apple silicon Mac"
+    # cpu-speed=host only spares the probe the timing of the Mac: the machine
+    # itself is held to a Pi 5's speed
     try:
         proc = subprocess.run(
             [qemu, "-M", "raspi5b,cpu-speed=host", "-accel", "hvf", "-S",
@@ -185,14 +186,20 @@ def virtualization_error(qemu):
 
 def host_options(qemu, options):
     """QEMU's options for this host, but for what @options choose"""
+    # QEMU takes "--name" for "-name"
+    names = {option.lstrip("-") for option in options if option[:1] == "-"}
+    # What chooses the accelerator, or needs the emulated machine
+    accel = names & {"accel", "icount"} or any(
+        name.lstrip("-") in ("M", "machine")
+        and ("accel=" in value or "secure=on" in value)
+        for name, value in zip(options, options[1:]))
+    # The network is QEMU's default one, the host's, if it has libslirp
     chosen = ["-m", "4G"]
-    if "-nic" not in options:
-        chosen += ["-nic", "user"]
     if sys.platform != "darwin":
         return chosen
-    if "-audio" not in options:
+    if not names & {"audio", "audiodev"}:
         chosen += ["-audio", "driver=coreaudio"]
-    if "-accel" not in options:
+    if not accel:
         error = virtualization_error(qemu)
         if error is None:
             chosen += ["-accel", "hvf"]
@@ -224,7 +231,8 @@ def parse_args(argv):
 
 def main():
     args = parse_args(sys.argv[1:])
-    card = args.dir.absolute() / "card.img"
+    # make passes a VM_DIR=~/... as it is
+    card = args.dir.expanduser().absolute() / "card.img"
     try:
         rpi5_boot.use_repo_tools()
         if not card.exists():
@@ -234,9 +242,10 @@ def main():
             raise BootError(f"{card} exists: name another directory")
         if args.no_start:
             return 0
-        qemu = rpi5_boot.parse_args([str(card)]).qemu
+        qemu = rpi5_boot.default_qemu()
         options = host_options(qemu, args.qemu_options)
-    except (BootError, OSError, EOFError, lzma.LZMAError) as err:
+    except (BootError, OSError, EOFError, ValueError, IndexError,
+            http.client.HTTPException, lzma.LZMAError) as err:
         log(err)
         return 1
     except KeyboardInterrupt:

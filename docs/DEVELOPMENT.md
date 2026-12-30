@@ -150,12 +150,11 @@ failure that is seldom, and samples a QEMU that hangs on macOS.
 ### Raspberry Pi OS under load
 
 `tests/os/run.py` boots an SD card with `scripts/rpi5-boot`, runs a script in
-it as root and ends with the script's status. `scripts/rpi5-vm --no-start DIR`
-makes such a card. It is one of Raspberry Pi
+it as root and ends with the script's status. The card is one of Raspberry Pi
 OS (Lite) that logs a user in on the serial console by itself, with `sudo`
 without a password; `dtparam=spi=on` and `dtoverlay=hifiberry-dac` in its
-`config.txt` add the SPI and sound checks. The scripts write to it, so give
-them a copy:
+`config.txt` add the SPI and sound checks; `scripts/rpi5-vm --no-start DIR`
+makes such a card. The scripts write to it, so give them a copy:
 
 ```
 cp card.img copy.img

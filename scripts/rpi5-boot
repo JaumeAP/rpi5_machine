@@ -1410,6 +1410,10 @@ def repo_qemu():
     return path if os.access(path, os.X_OK) else None
 
 
+def default_qemu():
+    return os.environ.get("QEMU") or repo_qemu() or "qemu-system-aarch64"
+
+
 def parse_args(argv):
     qemu_args = []
     if "--" in argv:
@@ -1422,8 +1426,7 @@ def parse_args(argv):
     parser.add_argument("image", metavar="IMAGE",
                         help="raw SD card image, which the guest writes to")
     parser.add_argument("--qemu", metavar="PATH",
-                        default=os.environ.get("QEMU") or repo_qemu() or
-                        "qemu-system-aarch64",
+                        default=default_qemu(),
                         help="QEMU to run (default: $QEMU, else this "
                         "checkout's build/qemu-system-aarch64, else "
                         "qemu-system-aarch64)")

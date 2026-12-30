@@ -124,7 +124,7 @@ $(RPI_UTILS_STAMP): FORCE
 $(RPI_UTILS_SRCS): $(RPI_UTILS_STAMP) ;
 
 # The libfdt of 'make tools', where the host may have none
-TOOLS_DIR   := build-tools
+override TOOLS_DIR := build-tools
 TOOLS_FLAGS  = $(if $(wildcard $(TOOLS_DIR)/include), \
                     -I$(TOOLS_DIR)/include -L$(TOOLS_DIR)/lib)
 
@@ -143,7 +143,8 @@ vm:
 	@command -v fdtput >/dev/null && command -v mcopy >/dev/null || \
 		$(MAKE) tools
 	$(MAKE) build
-	scripts/rpi5-vm '$(VM_DIR)'
+	QEMU=$(abspath $(QEMU_BIN)) DTMERGE=$(abspath $(DTMERGE)) \
+		scripts/rpi5-vm '$(VM_DIR)'
 
 # After 'build', never beside it: two ninja processes must not share a
 # build directory (make -j would otherwise run both at once)

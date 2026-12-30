@@ -139,7 +139,8 @@ Requirements: the usual QEMU build dependencies (a C compiler, Python 3 with
 `dtc`/`fdtget`/`fdtput` and the libfdt library for `scripts/rpi5-boot` and
 the device-tree tests,
 and mtools, which `scripts/rpi5-boot` reads SD card images with; `make
-lint` needs shellcheck and ruff. libslirp is optional: with it the machine's
+lint` needs shellcheck and ruff. libslirp is optional (on a Mac the
+first build fetches it if it is not there): with it the machine's
 Ethernet reaches the host's network without setup (`-nic user`, the default).
 On Debian/Ubuntu:
 
@@ -268,13 +269,13 @@ VM_DIR=...`). Nothing here removes `vm/`. `scripts/rpi5-vm --help` has the
 rest, such as an image already downloaded (`--image`) and QEMU's own options.
 
 On a Mac it is virtualized and plays its sound. Virtualization needs an Apple
-silicon Mac with macOS 13 or later whose hypervisor offers 40-bit addresses,
+silicon Mac with macOS 14.5 or later whose hypervisor offers 40-bit addresses,
 and a QEMU built with the SDK of macOS 15.2 or later; without any of these
 the script says so and emulates the machine, which is slower.
 
 A Mac without Homebrew's `dtc` and `mtools` gets them built in `build-tools/`
-(`make tools`). The other build requirements below (a compiler, Python, ninja,
-pkg-config, GLib, pixman) still have to be there, and the first build and
+(`make tools`). The other build requirements above (a compiler, Python, ninja,
+pkg-config, GLib, pixman) still have to be there, as does libslirp on Linux, and the first build and
 `make vm` need the network.
 
 ### Booting an SD card image

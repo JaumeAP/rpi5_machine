@@ -39,6 +39,8 @@ flowchart LR
 | `qemu/`, `rpi-utils/` submodules | `make setup` | `scripts/qemu-tree` stops if `qemu/` is not checked out (`check_tree`) |
 | Firmware and kernels | `scripts/firmware` | pinned by tag and commit, or SHA-256 |
 | Device-tree bindings | `Makefile` (`check-dt`) | refuses a directory it did not create |
+| Raspberry Pi OS image | `scripts/rpi5-vm` | SHA-256 published beside it |
+| dtc and mtools sources (macOS) | `scripts/host-tools` | pinned commit and SHA-256 |
 | mtools, libfdt, `fdtput` | `scripts/rpi5-boot` | raises `BootError`, exit status 1 |
 | Guest images for functional tests | `overlay/tests/functional/aarch64/test_raspi5b.py` | downloaded by QEMU's test runner |
 
@@ -166,7 +168,7 @@ and prose in `docs/hardware/bcm2712.md`. The code is what runs.
 | --- | --- |
 | `-M raspi5b,...` options: `secure`, `soc-stepping`, `builtin-dtb`, `pcie2-preinit`, `dtb-address`, `dtb-end`, `kernel-address`, `serial`, `cpu-speed`, `cpu-speed-ratio`, `boot-partition`, `reset-status`, `reboot-flags`, `boot-count` | `raspi5b_machine_class_init` |
 | Device types instantiated by the machine | `DEFINE_TYPES` in each model |
-| `scripts/rpi5-boot`, `scripts/qemu-tree`, `scripts/firmware` | `scripts/` |
+| `scripts/rpi5-vm`, `scripts/host-tools`, `scripts/rpi5-boot`, `scripts/qemu-tree`, `scripts/firmware` | `scripts/` |
 | `make` targets | `Makefile` (`make help`) |
 | CI jobs `build-and-test`, `macos`, `fuzz` | `.github/workflows/ci.yml` |
 

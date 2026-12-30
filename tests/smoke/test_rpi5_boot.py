@@ -45,20 +45,11 @@ OVERLAYS = FIRMWARE / "overlays"
 KERNEL = FIRMWARE / "kernel_2712.img"
 FIRMWARE_DTB = FIRMWARE / "bcm2712-rpi-5-b.dtb"
 
-HAVE_MTOOLS = all(shutil.which(tool) for tool in ("mformat", "mcopy",
-                                                  "mmd", "mdir"))
-HAVE_DTC = all(shutil.which(tool) for tool in ("dtc", "fdtget", "fdtput"))
-HAVE_DTMERGE = HAVE_DTC and os.access(DTMERGE, os.X_OK)
-
-# How long rpi5-boot may take to run a bare-metal guest, and Linux twice
-RUN_TIMEOUT = 60
-LINUX_TIMEOUT = 300
-
-
-def load_script():
-    """scripts/rpi5-boot as a module, for its parts, leaving no bytecode
-    beside it"""
-    loader = importlib.machinery.SourceFileLoader("rpi5_boot", str(SCRIPT))
+def load_script(script=SCRIPT):
+    """@script as a module, for its parts, leaving no bytecode beside it or
+    beside what it loads"""
+    loader = importlib.machinery.SourceFileLoader(
+        script.name.replace("-", "_"), str(script))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     dont_write = sys.dont_write_bytecode
@@ -71,6 +62,16 @@ def load_script():
 
 
 rb = load_script()
+# The tools 'make tools' built count, as they do for the script
+rb.use_repo_tools()
+HAVE_MTOOLS = all(shutil.which(tool) for tool in ("mformat", "mcopy",
+                                                  "mmd", "mdir"))
+HAVE_DTC = all(shutil.which(tool) for tool in ("dtc", "fdtget", "fdtput"))
+HAVE_DTMERGE = HAVE_DTC and os.access(DTMERGE, os.X_OK)
+
+# How long rpi5-boot may take to run a bare-metal guest, and Linux twice
+RUN_TIMEOUT = 60
+LINUX_TIMEOUT = 300
 
 
 def dtc(source):

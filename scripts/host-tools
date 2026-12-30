@@ -35,6 +35,11 @@ wrap=$top/qemu/subprojects/dtc.wrap
 dtc_url=$(sed -n 's/^url = //p' "$wrap")
 dtc_commit=$(sed -n 's/^revision = //p' "$wrap")
 
+# git's own variables, as a hook's, would turn the clone below on the
+# caller's repository
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 dir=$1
 if [ -e "$dir" ] && [ ! -f "$dir/.host-tools" ] &&
    [ -n "$(find -H "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>&1)" ]; then

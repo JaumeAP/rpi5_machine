@@ -5,81 +5,94 @@
 # image: here from a small image made with mtools, so that nothing is
 # downloaded and nothing boots. Needs mtools.
 
-import importlib.machinery
-import importlib.util
 import lzma
-import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_rpi5_boot import HAVE_MTOOLS, fat_files, mtools
+from test_rpi5_boot import (HAVE_MTOOLS, ROOT, load_script, make_card,
+                            read_card_file)
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "rpi5-vm"
-SECTOR = 512
-START, SECTORS = 2048, 32768
-
-
-def load_script():
-    """scripts/rpi5-vm as a module, leaving no bytecode beside it or
-    beside the rpi5-boot it loads"""
-    loader = importlib.machinery.SourceFileLoader("rpi5_vm", str(SCRIPT))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    with mock.patch.object(sys, "dont_write_bytecode", True):
-        loader.exec_module(module)
-    return module
+vm = load_script(ROOT / "scripts" / "rpi5-vm")
+FILES = {"config.txt": b"arm_64bit=1\n", "user-data": b"#cloud-config\n"}
 
 
-vm = load_script()
-
-
-def make_image(path, files):
-    """An image at @path with one FAT partition that holds @files"""
-    with open(path, "wb") as image:
-        image.truncate((START + SECTORS) * SECTOR)
-        image.seek(446)
-        image.write(struct.pack("<4xB3xII", 0x0c, START, SECTORS))
-        image.seek(510)
-        image.write(b"\x55\xaa")
-    spec = f"{path}@@{START * SECTOR}"
-    mtools("mformat", "-i", spec, "-T", str(SECTORS), "::")
-    fat_files(spec, files, path.parent)
-
-
-@unittest.skipUnless(HAVE_MTOOLS, "needs mtools")
-class Card(unittest.TestCase):
+class Temporary(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+
+
+@unittest.skipUnless(HAVE_MTOOLS, "needs mtools")
+class Card(Temporary):
+    def setUp(self):
+        super().setUp()
         self.image = self.tmp / "os.img"
         self.card = self.tmp / "card.img"
+        patch = mock.patch.object(vm, "log")
+        patch.start()
+        self.addCleanup(patch.stop)
 
-    def read(self, name):
-        boot = vm.rpi5_boot
-        return boot.BootFs(str(self.card),
-                           boot.fat_partitions(str(self.card))[0]).read(name)
-
-    def test_card_from_a_compressed_image(self):
-        make_image(self.image, {"config.txt": b"arm_64bit=1\n",
-                                "user-data": b"#cloud-config\n"})
+    def pack(self, files):
+        make_card(self.image, files)
         packed = self.tmp / "os.img.xz"
         packed.write_bytes(lzma.compress(self.image.read_bytes()))
-        with mock.patch.object(vm, "log"):
-            vm.make_card(self.card, packed)
+        return packed
+
+    def test_card_from_a_compressed_image(self):
+        vm.make_card(self.card, self.pack(FILES))
         self.assertEqual(self.card.stat().st_size, vm.CARD_SIZE)
-        self.assertEqual(self.read("user-data"), vm.USER_DATA)
-        self.assertEqual(self.read("config.txt"),
-                         b"arm_64bit=1\n" + vm.CONFIG)
+        self.assertEqual(read_card_file(self.card, "user-data"), vm.USER_DATA)
+        self.assertEqual(read_card_file(self.card, "config.txt"),
+                         FILES["config.txt"] + vm.CONFIG)
 
     def test_no_card_from_an_image_without_cloud_init(self):
-        make_image(self.image, {"config.txt": b""})
+        make_card(self.image, {"config.txt": b""})
         with self.assertRaisesRegex(vm.BootError, "cloud-init"):
             vm.make_card(self.card, self.image)
         self.assertEqual(list(self.tmp.glob("card.img*")), [])
+
+    def test_no_card_from_a_download_with_another_hash(self):
+        packed = self.pack(FILES)
+        Path(f"{packed}.sha256").write_text("0" * 64 + "  os.img.xz\n")
+        with mock.patch.object(vm, "LATEST", packed.as_uri()), \
+                self.assertRaisesRegex(vm.BootError, "SHA-256"):
+            vm.make_card(self.card, None)
+        self.assertEqual(list(self.tmp.glob("card.img*")), [])
+
+
+class Options(unittest.TestCase):
+    def test_the_user_s_options_win(self):
+        cases = [
+            ([], ["-m", "-audio", "-accel"]),
+            (["--accel", "tcg"], ["-m", "-audio"]),
+            (["-M", "raspi5b,accel=tcg"], ["-m", "-audio"]),
+            (["--machine", "raspi5b,secure=on"], ["-m", "-audio"]),
+            (["-icount", "shift=auto"], ["-m", "-audio"]),
+            (["-audiodev", "none,id=a"], ["-m", "-accel"]),
+        ]
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(vm, "virtualization_error",
+                                  return_value=None):
+            for options, chosen in cases:
+                with self.subTest(options=options):
+                    self.assertEqual(
+                        vm.host_options("qemu", options)[::2], chosen)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "host-tools is for macOS")
+class HostTools(Temporary):
+    def test_a_directory_not_made_here_is_refused(self):
+        (self.tmp / "mine").write_text("")
+        proc = subprocess.run([ROOT / "scripts" / "host-tools", self.tmp],
+                              capture_output=True, check=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"was not made here", proc.stderr)
+        self.assertEqual([p.name for p in self.tmp.iterdir()], ["mine"])
 
 
 if __name__ == "__main__":
