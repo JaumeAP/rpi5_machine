@@ -48,7 +48,6 @@
 #define RP1_CAP_AER             0x100
 #define RP1_MSIX_PBA            0x2000
 
-#define RP1_BLOCK_SIZE          (16 * KiB)
 /* Below the placeholders of create_unimplemented_device()'s priority */
 #define RP1_PLACEHOLDER_PRIORITY    -1000
 
@@ -78,21 +77,6 @@ REG32(INTSTATH,                 0x10c)
                                  R_MSIX_CFG_TEST_MASK | \
                                  R_MSIX_CFG_IACK_EN_MASK | \
                                  R_MSIX_CFG_TC_MASK | R_MSIX_CFG_FUNC_MASK)
-
-#define RP1_SYSINFO_BASE        0x000000
-#define RP1_CLOCKS_BASE         0x018000
-#define RP1_UART_BASE(n)        (0x030000 + (n) * RP1_BLOCK_SIZE)
-#define RP1_I2C_BASE(n)         (0x070000 + (n) * RP1_BLOCK_SIZE)
-#define RP1_PWM_BASE(n)         (0x098000 + (n) * RP1_BLOCK_SIZE)
-#define RP1_SDIO_CFG_BASE(n)    (0x0b0000 + (n) * RP1_BLOCK_SIZE)
-#define RP1_ADC_BASE            0x0c8000
-#define RP1_IO_BANK_BASE        0x0d0000
-#define RP1_SYS_RIO_BASE        0x0e0000
-#define RP1_PADS_BASE           0x0f0000
-#define RP1_ETH_BASE            0x100000
-#define RP1_PCIE_CFG_BASE       0x108000
-#define RP1_SDIO_BASE(n)        (0x180000 + (n) * RP1_BLOCK_SIZE)
-#define RP1_USB_BASE(n)         (0x200000 + (n) * MiB)
 
 /* The RP1's 40-bit bus: datasheet, section 2.3 */
 #define RP1_BUS_SIZE            (1 * TiB)
@@ -127,28 +111,6 @@ REG32(INTSTATH,                 0x10c)
 #define RP1_USB_SLOTS           64
 #define RP1_USB2_PORTS          2
 #define RP1_USB3_PORTS          1
-
-/* include/dt-bindings/mfd/rp1.h */
-enum {
-    RP1_INT_IO_BANK0 = 0,
-    RP1_INT_PWM0 = 5,
-    RP1_INT_ETH,
-    RP1_INT_I2C0,
-    RP1_INT_SDIO0 = 17,
-    RP1_INT_SPI0 = 19,
-    RP1_INT_SPI1,
-    RP1_INT_SPI2,
-    RP1_INT_SPI3,
-    RP1_INT_SPI5 = 24,
-    RP1_INT_UART0 = 25,
-    RP1_INT_USBHOST0_0 = 31,
-    RP1_INT_USBHOST1_0 = 36,
-    RP1_INT_PWM1 = 41,
-    RP1_INT_UART1,
-    RP1_INT_ADC_FIFO = 52,
-    RP1_INT_SPI6 = 54,
-    RP1_INT_SPI8 = 56,
-};
 
 /*
  * The blocks of BAR1 without a model, which log their accesses under
@@ -215,14 +177,18 @@ static const struct {
         uint8_t func;
     } cs[RP1_SPI_MAX_CS];
 } rp1_spi[RP1_NUM_SPI] = {
-    [0] = { 0x050000, RP1_INT_SPI0, 4, { { 8, 0 }, { 7, 0 }, { 3, 0 },
-                                         { 2, 0 } } },
-    [1] = { 0x054000, RP1_INT_SPI1, 3, { { 18, 0 }, { 17, 0 }, { 16, 0 } } },
-    [2] = { 0x058000, RP1_INT_SPI2, 2, { { 0, 8 }, { 24, 8 } } },
-    [3] = { 0x05c000, RP1_INT_SPI3, 2, { { 4, 8 }, { 25, 8 } } },
-    [5] = { 0x064000, RP1_INT_SPI5, 2, { { 12, 8 }, { 26, 8 } } },
-    [6] = { 0x068000, RP1_INT_SPI6, 3 },
-    [8] = { 0x04c000, RP1_INT_SPI8, 2 },
+    [0] = { RP1_SPI0_BASE, RP1_INT_SPI0, RP1_SPI0_NUM_CS,
+            { { 8, 0 }, { 7, 0 }, { 3, 0 }, { 2, 0 } } },
+    [1] = { RP1_SPI1_BASE, RP1_INT_SPI1, RP1_SPI1_NUM_CS,
+            { { 18, 0 }, { 17, 0 }, { 16, 0 } } },
+    [2] = { RP1_SPI2_BASE, RP1_INT_SPI2, RP1_SPI2_NUM_CS,
+            { { 0, 8 }, { 24, 8 } } },
+    [3] = { RP1_SPI3_BASE, RP1_INT_SPI3, RP1_SPI3_NUM_CS,
+            { { 4, 8 }, { 25, 8 } } },
+    [5] = { RP1_SPI5_BASE, RP1_INT_SPI5, RP1_SPI5_NUM_CS,
+            { { 12, 8 }, { 26, 8 } } },
+    [6] = { RP1_SPI6_BASE, RP1_INT_SPI6, RP1_SPI6_NUM_CS },
+    [8] = { RP1_SPI8_BASE, RP1_INT_SPI8, RP1_SPI8_NUM_CS },
 };
 
 /* Whether the controller's chip selects are at pins of the header */
