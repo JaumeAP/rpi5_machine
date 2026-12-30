@@ -58,6 +58,11 @@ def run(qemu, assets, extra):
             proc.stdin.write(f'{command}; echo E""ND-{n}\n'.encode())
             seen = wait_for(proc, mark, seen)
             times[name] = time.monotonic() - start
+        # A clean exit, which a build for profiling needs to write its counts
+        proc.stdin.write(b"poweroff\n")
+        while proc.stdout.read(65536):
+            pass
+        proc.wait(timeout=600)
         return times
     finally:
         proc.kill()

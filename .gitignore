@@ -2,6 +2,7 @@
 /build/
 /build-minimal/
 /build-fuzz/
+/build-fast/
 
 # Bare-metal guest objects
 /tests/guest/build/
