@@ -16,6 +16,11 @@ content, and most of this repository was written with an AI assistant
 (Claude). The model still follows QEMU's coding conventions, which keep
 it readable to QEMU developers and cheap to rebase onto new releases.
 
+**Not yet validated on hardware.** The tests check the model against its
+sources and against itself, not against a Raspberry Pi 5; the values
+still to be measured are listed in [docs/PLAN.md](docs/PLAN.md),
+section 10.
+
 ```
 $ make setup build guest
 $ build/qemu-system-aarch64 -M raspi5b -nographic -kernel tests/guest/build/hello.elf

@@ -538,6 +538,11 @@ one that reset would have started. They can only be set then, as can
 ``boot-partition``, which names the partition of the card that the boot
 files come from.
 
+Nothing else is carried from one run to the next: RAM is lost, and the
+real-time clock starts again from ``-rtc``, without the time a guest set
+or the alarm it armed. ``scripts/rpi5-boot``, which runs QEMU afresh for
+each boot, has this limit.
+
 The monitor's ``system_powerdown`` presses the board's power button for
 200 ms, as a user would; a press carries on through a reset. Linux's
 ``gpio-keys`` reports it as ``KEY_POWER``, which systemd-logind takes as

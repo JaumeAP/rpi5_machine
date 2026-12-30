@@ -1,7 +1,8 @@
 # Bare-metal test guests
 
-Freestanding AArch64 programs that run on `raspi5b` and, unchanged, on a
-real Raspberry Pi 5. They are built with clang and lld (`make guest` from
+Freestanding AArch64 programs that run on `raspi5b` and are meant to run,
+unchanged, on a real Raspberry Pi 5, which has not been tried yet. They are
+built with clang and lld (`make guest` from
 the repository root) and booted by the smoke tests in `tests/smoke/`. The
 runtime below is the bare-metal guests'; `linux/` holds a program for
 Linux.
