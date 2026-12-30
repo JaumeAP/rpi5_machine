@@ -48,6 +48,11 @@ usage: scripts/qemu-tree <command> [args]
 EOF
 }
 
+# applied_list [sort option]...: the records of the applied revisions
+applied_list() {
+    find "$APPLIED" -name '*.patch' | LC_ALL=C sort "$@"
+}
+
 patch_list() {
     find "$PATCHES" -maxdepth 1 -name '*.patch' | LC_ALL=C sort
 }
@@ -225,7 +230,7 @@ revert_stale_records() {
             out=("$r" ${out[@]+"${out[@]}"})
             while IFS= read -r f; do files+=("$f"); done < <(patch_files "$r")
         fi
-    done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort)
+    done < <(applied_list)
     for r in ${out[@]+"${out[@]}"}; do
         "$revert" "$r"
     done
@@ -273,6 +278,16 @@ follow_head() {
         rm -f "$APPLIED"/*.patch
     fi
     echo "$head" >"$STATE/head"
+}
+
+# stay_on_head: for new and refresh, which build patches from the records and
+# leave qemu/ as it is. After a move only apply and unapply bring the records
+# up to date, since that changes the tree.
+stay_on_head() {
+    check_tree
+    ! head_moved ||
+        die "qemu/ moved since the last 'apply'; run 'make apply' first"
+    qgit rev-parse HEAD >"$STATE/head"
 }
 
 cmd_apply() {
@@ -337,7 +352,7 @@ cmd_unapply() {
 
     while IFS= read -r p; do
         revert_recorded "$p"
-    done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort -r)
+    done < <(applied_list -r)
 
     # Trees patched before revisions were recorded, unless upstream has the
     # change now
@@ -383,7 +398,7 @@ cmd_status() {
         [ -z "$moved" ] || carried "$r" || continue
         [ -f "$PATCHES/$(basename "$r")" ] ||
             info removed "$(basename "$r") (still applied)"
-    done < <(find "$APPLIED" -name '*.patch' | LC_ALL=C sort)
+    done < <(applied_list)
 
     echo "overlay:"
     while IFS= read -r rel; do
@@ -406,7 +421,7 @@ cmd_status() {
 
 cmd_new() {
     [ $# -ge 2 ] || die "usage: new <slug> <file>..."
-    follow_head
+    stay_on_head
 
     local slug=$1 last num out
     shift
@@ -436,7 +451,7 @@ cmd_refresh() {
     shift
     [ -f "$p" ] || p="$PATCHES/$p"
     [ -f "$p" ] || die "no such patch: $p"
-    follow_head
+    stay_on_head
 
     # git mailinfo splits the mail into headers (stdout), body and diff,
     # unfolding wrapped Subject lines and stripping the [PATCH] prefix.

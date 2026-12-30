@@ -189,6 +189,35 @@ class QemuTreeTest(unittest.TestCase):
         self.tree('unapply')
         self.assertEqual(self.read(), lines('one', 'old', 'three'))
 
+    def run_tree(self, *args):
+        return subprocess.run(
+            [os.path.join(self.root, 'scripts', 'qemu-tree'), *args],
+            env=dict(ENV, GIT_EDITOR='true'), capture_output=True, text=True)
+
+    def test_new_and_refresh_refuse_a_moved_tree(self):
+        saved, text = self.apply_old()
+        with open(saved, 'w') as f:
+            f.write(text.replace('+old', '+new'))
+        for args in (('new', 'more', 'f'), ('refresh', '0001-f.patch')):
+            done = self.run_tree(*args)
+            self.assertNotEqual(done.returncode, 0, args)
+            self.assertIn("run 'make apply' first", done.stderr)
+            # Not reverted to the pristine file, as following the move would
+            self.assertEqual(self.read(), lines('one', 'old', 'three'))
+        self.assertEqual(os.listdir(os.path.join(self.root, 'patches')),
+                         ['0001-f.patch'])
+
+    def test_refresh_and_new_work_on_an_unmoved_tree(self):
+        self.tree('apply')
+        self.write('qemu/f', lines('one', 'new', 'three'))
+        made = self.run_tree('new', 'f', 'f')
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.write('qemu/f', lines('one', 'newer', 'three'))
+        done = self.run_tree('refresh', '0001-f.patch')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.root, 'patches', '0001-f.patch')) as f:
+            self.assertIn('+newer\n', f.read())
+
     def test_removed_new_file_patch_is_reverted(self):
         self.write('qemu/n', 'hello\n')
         self.git('add', '-N', 'n')
